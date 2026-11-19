@@ -55,6 +55,9 @@ describe("YOCINEMA API client", () => {
 
   it("throws 401 YocinemaApiError without exposing key when YOCINEMA_API_KEY is missing", async () => {
     delete process.env["YOCINEMA_API_KEY"];
+    globalThis.fetch = vi.fn(async () =>
+      jsonRes({ success: true, data: { stats: { totalMovies: 10 } } }),
+    ) as unknown as typeof fetch;
     await expect(listMovies()).rejects.toMatchObject({
       name: "YocinemaApiError",
       status: 401,
