@@ -1,0 +1,73 @@
+import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
+import { useState } from "react";
+import { BarChart3, Clapperboard, CreditCard, FolderTree, Home, ListVideo, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Tags, Users } from "lucide-react";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "@/lib/utils";
+import { supabase } from "@/integrations/supabase/client";
+import { Logo } from "@/components/ms/Logo";
+
+export const Route = createFileRoute("/_authenticated/admin")({
+  beforeLoad: async ({ context }) => {
+    const { data } = await supabase.rpc("has_role", { _user_id: context.userId, _role: "admin" });
+    if (!data) throw redirect({ to: "/" });
+  },
+  head: () => ({ meta: [{ title: "Admin — MovieStream" }, { name: "robots", content: "noindex" }] }),
+  component: AdminLayout,
+});
+
+const NAV = [
+  { to: "/admin", label: "Overview", icon: BarChart3, exact: true },
+  { to: "/admin/movies", label: "Movies", icon: Clapperboard },
+  { to: "/admin/series", label: "Series & episodes", icon: ListVideo },
+  { to: "/admin/categories", label: "Genres & categories", icon: FolderTree },
+  { to: "/admin/users", label: "Users", icon: Users },
+  { to: "/admin/payments", label: "Payments", icon: CreditCard },
+  { to: "/admin/plans", label: "Plans", icon: Tags },
+  { to: "/admin/yocinema", label: "YOCINEMA API", icon: RefreshCw },
+] as const;
+
+function NavLinks({ collapsed = false, onPick }: { collapsed?: boolean; onPick?: () => void }) {
+  return (
+    <nav className="space-y-1">
+      {NAV.map((n) => (
+        <Link key={n.to} to={n.to} onClick={onPick} title={n.label} activeOptions={{ exact: "exact" in n }} className={cn("flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground", collapsed && "justify-center px-0")} activeProps={{ className: "bg-sidebar-accent text-sidebar-foreground font-semibold" }}>
+          <n.icon className="size-4 shrink-0" /> {!collapsed && n.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+function AdminLayout() {
+  const [collapsed, setCollapsed] = useState(false);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex min-h-screen">
+      <aside className={cn("sticky top-0 hidden h-screen shrink-0 flex-col border-r border-sidebar-border bg-sidebar p-4 transition-[width] md:flex", collapsed ? "w-16 px-2" : "w-64")}>
+        <div className={cn("mb-8 flex items-center", collapsed ? "justify-center" : "justify-between px-2")}>
+          {!collapsed && <Logo />}
+          <button onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
+            {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+          </button>
+        </div>
+        <NavLinks collapsed={collapsed} />
+        <Link to="/" title="Back to site" className={cn("mt-auto flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground", collapsed && "justify-center px-0")}><Home className="size-4" /> {!collapsed && "Back to site"}</Link>
+      </aside>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-3 border-b border-border p-3 md:hidden">
+          <button onClick={() => setOpen(true)} aria-label="Open admin menu" className="rounded-md p-2 hover:bg-accent"><Menu className="size-5" /></button>
+          <Logo />
+        </div>
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetContent side="left" className="w-72 bg-sidebar p-4">
+            <SheetTitle className="sr-only">Admin menu</SheetTitle>
+            <Logo className="mb-6 px-2" />
+            <NavLinks onPick={() => setOpen(false)} />
+            <Link to="/" onClick={() => setOpen(false)} className="mt-4 flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground"><Home className="size-4" /> Back to site</Link>
+          </SheetContent>
+        </Sheet>
+        <div className="p-4 md:p-8"><Outlet /></div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,304 @@
+import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { useState } from "react";
+import { Globe, Mic, Play, Star, User } from "lucide-react";
+import { movieQuery, moviesQuery, type CastDetail } from "@/lib/catalog";
+import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
+import { formatDuration } from "@/lib/format";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { MovieRow } from "@/components/ms/MovieRow";
+import { Spinner } from "@/components/ms/PageHeader";
+import { WatchlistButton } from "@/components/ms/WatchlistButton";
+import { DownloadButton } from "@/components/ms/Premium";
+
+export const Route = createFileRoute("/movie/$slug")({
+  loader: async ({ context, params }) => {
+    const movie = await context.queryClient.ensureQueryData(movieQuery(params.slug));
+    if (!movie) throw notFound();
+    return { title: movie.title, description: movie.description };
+  },
+  head: ({ loaderData }) => ({
+    meta: loaderData
+      ? [
+          { title: `${loaderData.title} — Watch on MovieStream` },
+          { name: "description", content: loaderData.description.slice(0, 155) },
+          { property: "og:title", content: `${loaderData.title} — MovieStream` },
+          { property: "og:description", content: loaderData.description.slice(0, 155) },
+          { property: "og:type", content: "video.movie" },
+        ]
+      : [{ title: "Movie unavailable — MovieStream" }, { name: "robots", content: "noindex" }],
+  }),
+  pendingComponent: Spinner,
+  component: MovieDetails,
+});
+
+function MovieDetails() {
+  const { slug } = Route.useParams();
+  const { data: movie } = useQuery(movieQuery(slug));
+  const { data: all = [] } = useQuery(moviesQuery());
+  const fetchRelated = useServerFn(getYocinemaRelatedTitles);
+  const fetchCast = useServerFn(getYocinemaCastProfile);
+  const [selectedCast, setSelectedCast] = useState<CastDetail | null>(null);
+
+  const relatedIds = useQuery({
+    queryKey: ["yocinema-related", movie?.yocinema_id],
+    enabled: !!movie?.yocinema_id,
+    staleTime: 1000 * 60 * 10,
+    queryFn: () => fetchRelated({ data: { yocinemaId: movie!.yocinema_id! } }),
+  });
+
+  const castProfile = useQuery({
+    queryKey: ["yocinema-cast", selectedCast?.castId],
+    enabled: !!selectedCast?.castId,
+    staleTime: 1000 * 60 * 15,
+    queryFn: () => fetchCast({ data: { castId: selectedCast!.castId! } }),
+  });
+
+  if (!movie) return <Spinner />;
+
+  const relatedSet = new Set(relatedIds.data?.ids ?? []);
+  const yoRelated = relatedSet.size
+    ? all.filter((m) => m.id !== movie.id && m.yocinema_id && relatedSet.has(m.yocinema_id))
+    : [];
+  const genreSimilar = all.filter(
+    (m) => m.id !== movie.id && !relatedSet.has(m.yocinema_id ?? "") && m.genres.some((g) => movie.genres.some((x) => x.id === g.id)),
+  );
+  const similar = [...yoRelated, ...genreSimilar].slice(0, 12);
+
+  const directors = movie.crew?.directors ?? [];
+  const writers = movie.crew?.writers ?? [];
+  const producers = movie.crew?.producers ?? [];
+  const castItems: CastDetail[] =
+    movie.cast_details.length > 0
+      ? movie.cast_details
+      : movie.cast_members.map((name) => ({ name, role: "cast" }));
+
+  return (
+    <div>
+      <section className="relative min-h-[80vh] overflow-hidden">
+        <img src={movie.backdrop_url} alt="" className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]" />
+        <div className="absolute inset-0 bg-hero-x" />
+        <div className="absolute inset-0 bg-hero-y" />
+        <div className="relative mx-auto grid max-w-[1600px] gap-8 px-4 pb-12 pt-28 md:grid-cols-[300px_1fr] md:px-8">
+          <img src={movie.poster_url} alt={`${movie.title} poster`} className="mx-auto w-56 rounded-xl shadow-card md:w-full" width={768} height={1152} />
+          <div className="animate-fade-up space-y-5">
+            <h1 className="text-6xl leading-none md:text-7xl">{movie.title}</h1>
+            <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+              <span className="flex items-center gap-1 font-semibold text-foreground">
+                <Star className="size-4 fill-gold text-gold" />
+                {movie.rating.toFixed(1)}
+                {movie.imdb_rating_count > 0 && (
+                  <span className="text-xs font-normal text-muted-foreground">({movie.imdb_rating_count.toLocaleString()})</span>
+                )}
+              </span>
+              <span>{movie.release_year}</span>
+              <span className="rounded border border-border px-1.5">{movie.age_rating}</span>
+              {movie.duration_minutes > 0 && <span>{formatDuration(movie.duration_minutes)}</span>}
+              {movie.country && (
+                <span className="flex items-center gap-1">
+                  <Globe className="size-3.5" /> {movie.country}
+                </span>
+              )}
+              {movie.vj_name && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                  <Mic className="size-3" /> VJ {movie.vj_name}
+                </span>
+              )}
+              <span>{movie.qualities.includes("720p") ? "HD" : "SD"}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {movie.genres.map((g) => (
+                <Link key={g.id} to="/search" search={{ genre: g.slug }} className="rounded-full bg-secondary px-3 py-1 text-xs hover:bg-accent">
+                  {g.name}
+                </Link>
+              ))}
+            </div>
+            <p className="max-w-2xl text-lg text-foreground/85">{movie.description}</p>
+            <dl className="grid max-w-2xl gap-2 text-sm sm:grid-cols-[100px_1fr]">
+              {castItems.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Starring</dt>
+                  <dd>
+                    {castItems.slice(0, 8).map((c, i) => (
+                      <span key={`${c.name}-${i}`}>
+                        {i > 0 && ", "}
+                        {c.castId ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCast(c)}
+                            className="underline decoration-border underline-offset-4 hover:text-primary"
+                          >
+                            {c.name}
+                          </button>
+                        ) : (
+                          <Link to="/search" search={{ q: c.name }} className="hover:text-primary">
+                            {c.name}
+                          </Link>
+                        )}
+                      </span>
+                    ))}
+                  </dd>
+                </>
+              )}
+              {(directors.length > 0 || movie.director) && (
+                <>
+                  <dt className="text-muted-foreground">Director</dt>
+                  <dd>{directors.length > 0 ? directors.map((d) => d.name).join(", ") : movie.director}</dd>
+                </>
+              )}
+              {writers.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Writers</dt>
+                  <dd>{writers.map((w) => w.name).join(", ")}</dd>
+                </>
+              )}
+              {producers.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Producers</dt>
+                  <dd>{producers.map((p) => p.name).join(", ")}</dd>
+                </>
+              )}
+            </dl>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <Button asChild variant="hero" size="xl">
+                <Link to="/watch/$slug" params={{ slug: movie.slug }}>
+                  <Play className="fill-current" /> Watch Now
+                </Link>
+              </Button>
+              <WatchlistButton movieId={movie.id} />
+              <DownloadButton movieId={movie.id} />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {castItems.some((c) => c.avatarUrl || c.castId) && (
+        <section className="mx-auto max-w-[1600px] px-4 py-8 md:px-8">
+          <h2 className="mb-4 text-3xl">Cast & Crew</h2>
+          <div className="flex gap-4 overflow-x-auto pb-2 scrollbar-none">
+            {castItems.slice(0, 14).map((c, i) => (
+              <button
+                key={`${c.name}-${i}`}
+                type="button"
+                onClick={() => (c.castId ? setSelectedCast(c) : undefined)}
+                className="w-28 shrink-0 text-left group"
+              >
+                <div className="aspect-square overflow-hidden rounded-xl bg-surface border border-border">
+                  {c.avatarUrl ? (
+                    <img src={c.avatarUrl} alt={c.name} loading="lazy" className="size-full object-cover transition-transform group-hover:scale-105" />
+                  ) : (
+                    <div className="flex size-full items-center justify-center text-muted-foreground">
+                      <User className="size-8" />
+                    </div>
+                  )}
+                </div>
+                <p className="mt-2 truncate text-xs font-semibold group-hover:text-primary">{c.name}</p>
+                {c.character && <p className="truncate text-[11px] text-muted-foreground">{c.character}</p>}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {movie.stills_url && (
+        <section className="mx-auto max-w-[1600px] px-4 py-8 md:px-8">
+          <h2 className="mb-4 text-3xl">Scene Stills</h2>
+          <img
+            src={movie.stills_url}
+            alt={`${movie.title} still`}
+            loading="lazy"
+            className="aspect-video w-full max-w-4xl rounded-xl bg-muted object-cover shadow-card"
+          />
+        </section>
+      )}
+
+      {movie.trailer_url && (
+        <section className="mx-auto max-w-[1600px] px-4 py-10 md:px-8">
+          <h2 className="mb-4 text-3xl">Trailer</h2>
+          <video src={movie.trailer_url} controls preload="metadata" poster={movie.backdrop_url} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
+        </section>
+      )}
+
+      <div className="py-6">
+        <MovieRow title="More Like This" movies={similar} />
+      </div>
+
+      <Dialog open={!!selectedCast} onOpenChange={(open) => !open && setSelectedCast(null)}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="font-display text-3xl">{selectedCast?.name}</DialogTitle>
+          </DialogHeader>
+          {castProfile.isLoading ? (
+            <Spinner />
+          ) : castProfile.data && !castProfile.data.ok ? (
+            <p className="text-sm text-muted-foreground">{castProfile.data.error}</p>
+          ) : castProfile.data?.ok ? (
+            <div className="space-y-5">
+              <div className="flex gap-4">
+                {castProfile.data.profile.photo && (
+                  <img
+                    src={castProfile.data.profile.photo}
+                    alt={castProfile.data.profile.name}
+                    className="size-24 shrink-0 rounded-xl object-cover bg-surface"
+                  />
+                )}
+                <div className="space-y-1 text-sm">
+                  {castProfile.data.profile.knownFor && (
+                    <p className="text-primary font-semibold">{castProfile.data.profile.knownFor}</p>
+                  )}
+                  {castProfile.data.profile.birthday && (
+                    <p className="text-muted-foreground">Born: {castProfile.data.profile.birthday}</p>
+                  )}
+                  {castProfile.data.profile.placeOfBirth && (
+                    <p className="text-muted-foreground">{castProfile.data.profile.placeOfBirth}</p>
+                  )}
+                  {castProfile.data.profile.bio && (
+                    <p className="pt-2 text-foreground/85 leading-relaxed">{castProfile.data.profile.bio}</p>
+                  )}
+                </div>
+              </div>
+              {castProfile.data.profile.filmography && castProfile.data.profile.filmography.length > 0 && (
+                <div>
+                  <h3 className="mb-3 font-display text-xl">Filmography</h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {castProfile.data.profile.filmography.map((f, idx) => (
+                      <div key={idx} className="flex gap-3 rounded-lg border border-border bg-surface p-2.5">
+                        {f.poster && (
+                          <img src={f.poster} alt={f.title} className="h-20 w-14 shrink-0 rounded object-cover bg-muted" />
+                        )}
+                        <div className="min-w-0 flex-1 text-xs">
+                          <p className="truncate font-semibold text-sm">{f.title}</p>
+                          {f.character && <p className="truncate text-muted-foreground">as {f.character}</p>}
+                          {f.releaseDate && <p className="text-muted-foreground">{f.releaseDate.slice(0, 4)}</p>}
+                          {f.versions && f.versions.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {f.versions.map((v) =>
+                                v.localSlug ? (
+                                  <Link
+                                    key={v.movieId}
+                                    to="/movie/$slug"
+                                    params={{ slug: v.localSlug }}
+                                    onClick={() => setSelectedCast(null)}
+                                    className="rounded bg-primary/20 px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/30"
+                                  >
+                                    Watch {v.vjName ? `(VJ ${v.vjName})` : ""}
+                                  </Link>
+                                ) : null,
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

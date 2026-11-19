@@ -1,0 +1,561 @@
+// Server-only YOCINEMA API client. Never import this file in browser bundles.
+import fs from "node:fs";
+import path from "node:path";
+
+const DEFAULT_BASE_URL = "https://api.yocinema.cc.cd/api/v1";
+
+export type YocinemaCastItem = {
+  name: string;
+  role?: string;
+  character?: string;
+  avatarUrl?: string;
+  castId?: string;
+};
+
+export type YocinemaCrew = {
+  directors?: YocinemaCastItem[];
+  writers?: YocinemaCastItem[];
+  producers?: YocinemaCastItem[];
+};
+
+export type YocinemaEpisode = {
+  _id?: string;
+  season?: number;
+  seasonNumber?: number;
+  episode?: number;
+  episodeNumber?: number;
+  title?: string;
+  description?: string;
+  duration?: number;
+  still?: string;
+  streamUrl?: string;
+  downloadUrl?: string;
+};
+
+export type YocinemaSeason = {
+  seasonNumber: number;
+  episodes: YocinemaEpisode[];
+};
+
+export type YocinemaMovie = {
+  _id: string;
+  title: string;
+  description?: string;
+  releaseDate?: string;
+  duration?: number;
+  genre?: string | string[];
+  cover?: string;
+  stills?: string;
+  heroImage?: string;
+  imdbRating?: number;
+  imdbRatingCount?: number;
+  country?: string;
+  type?: "movie" | "series";
+  vjName?: string;
+  trendingRank?: number;
+  trailerUrl?: string;
+  cast?: YocinemaCastItem[];
+  crew?: YocinemaCrew;
+  episodes?: YocinemaEpisode[];
+  seasons?: YocinemaSeason[];
+  streamUrl?: string;
+  downloadUrl?: string;
+};
+
+export type YocinemaPagination = {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+};
+
+export type YocinemaCastProfile = {
+  name: string;
+  bio?: string;
+  birthday?: string;
+  placeOfBirth?: string;
+  photo?: string;
+  knownFor?: string;
+  filmography?: Array<{
+    title: string;
+    character?: string;
+    releaseDate?: string;
+    poster?: string;
+    onYocinema?: boolean;
+    versions?: Array<{ movieId: string; vjName?: string }>;
+  }>;
+};
+
+export type YocinemaApiErrorEntry = {
+  timestamp: string;
+  endpoint: string;
+  status: number;
+  message: string;
+};
+
+export class YocinemaApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly endpoint: string,
+  ) {
+    super(message);
+    this.name = "YocinemaApiError";
+  }
+}
+
+const telemetry = {
+  rateLimit: {
+    limit: null as number | null,
+    remaining: null as number | null,
+    updatedAt: null as string | null,
+  },
+  errors: [] as YocinemaApiErrorEntry[],
+  lastConnectionCheck: null as { ok: boolean; message: string; checkedAt: string } | null,
+};
+
+function recordApiError(endpoint: string, status: number, message: string) {
+  telemetry.errors.unshift({
+    timestamp: new Date().toISOString(),
+    endpoint,
+    status,
+    message,
+  });
+  if (telemetry.errors.length > 50) telemetry.errors.length = 50;
+}
+
+export function getYocinemaTelemetry() {
+  return {
+    configured: yocinemaConfigured(),
+    baseUrl: yocinemaBaseUrl(),
+    rateLimit: { ...telemetry.rateLimit },
+    recentErrors: [...telemetry.errors],
+    lastConnectionCheck: telemetry.lastConnectionCheck,
+  };
+}
+
+let localEnvCache: Record<string, string> | null = null;
+
+function readServerEnv(name: string): string | undefined {
+  const fromProcess = process.env[name]?.trim();
+  if (fromProcess) return fromProcess;
+  if (process.env["VITEST"]) return undefined;
+
+  if (!localEnvCache) {
+    localEnvCache = {};
+    for (const file of [".env.local", ".env"]) {
+      try {
+        const full = path.resolve(process.cwd(), file);
+        if (!fs.existsSync(full)) continue;
+        const raw = fs.readFileSync(full, "utf8");
+        for (const line of raw.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const eq = trimmed.indexOf("=");
+          if (eq <= 0) continue;
+          const k = trimmed.slice(0, eq).trim();
+          let v = trimmed.slice(eq + 1).trim();
+          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+            v = v.slice(1, -1);
+          }
+          if (k && !(k in localEnvCache)) localEnvCache[k] = v;
+        }
+      } catch {
+        // ignore fs read errors
+      }
+    }
+  }
+  return localEnvCache[name]?.trim() || undefined;
+}
+
+export function yocinemaConfigured(): boolean {
+  return !!readServerEnv("YOCINEMA_API_KEY");
+}
+
+export function yocinemaBaseUrl(): string {
+  return (readServerEnv("YOCINEMA_API_BASE_URL") || DEFAULT_BASE_URL).replace(/\/+$/, "");
+}
+
+function getApiKey(): string {
+  const key = readServerEnv("YOCINEMA_API_KEY");
+  if (!key) {
+    throw new YocinemaApiError(
+      "YOCINEMA_API_KEY is not configured in server environment secrets.",
+      401,
+      "config",
+    );
+  }
+  return key;
+}
+
+export function normaliseDurationMinutes(raw?: number | null): number {
+  if (!raw || !Number.isFinite(raw) || raw <= 0) return 0;
+  if (raw >= 600) return Math.max(1, Math.round(raw / 60));
+  return Math.round(raw);
+}
+
+/** Converts a YOCINEMA image URL or API path into our authenticated backend image proxy URL. */
+export function toProxyImageUrl(rawUrl?: string | null): string {
+  if (!rawUrl) return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/api/yocinema/image")) return trimmed;
+
+  const base = yocinemaBaseUrl();
+  const origin = new URL(base).origin;
+
+  if (trimmed.startsWith("/api/v1/")) {
+    return `/api/yocinema/image?path=${encodeURIComponent(trimmed)}`;
+  }
+  if (trimmed.startsWith(origin)) {
+    const u = new URL(trimmed);
+    return `/api/yocinema/image?path=${encodeURIComponent(u.pathname + u.search)}`;
+  }
+  // External non-YOCINEMA URL (e.g. local /images/... or CDN)
+  return trimmed;
+}
+
+/** Validates that a path requested through our image proxy belongs strictly to YOCINEMA API image paths. */
+export function isAllowedYocinemaImagePath(rawPath: string): boolean {
+  if (!rawPath || !rawPath.startsWith("/api/v1/")) return false;
+  if (rawPath.includes("..") || rawPath.includes("\\")) return false;
+  return (
+    /^\/api\/v1\/movies\/public\/cover\/[a-zA-Z0-9_-]+(?:\?.*)?$/.test(rawPath) ||
+    /^\/api\/v1\/movies\/[a-zA-Z0-9_-]+\/(cover|stills|hero)(?:\?.*)?$/.test(rawPath) ||
+    /^\/api\/v1\/movies\/[a-zA-Z0-9_-]+\/cast\/\d+\/avatar(?:\?.*)?$/.test(rawPath) ||
+    /^\/api\/v1\/movies\/[a-zA-Z0-9_-]+\/episodes\/\d+\/\d+\/still(?:\?.*)?$/.test(rawPath) ||
+    /^\/api\/v1\/cast\/[a-zA-Z0-9_-]+\/(photo|avatar)(?:\?.*)?$/.test(rawPath)
+  );
+}
+
+function unwrapData<T>(json: unknown): T {
+  if (json && typeof json === "object" && "data" in json) {
+    const outer = json as { data?: unknown };
+    if (outer.data != null) {
+      const inner = outer.data;
+      if (
+        inner &&
+        typeof inner === "object" &&
+        "success" in inner &&
+        "data" in inner &&
+        (inner as { data?: unknown }).data != null
+      ) {
+        return (inner as { data: T }).data;
+      }
+      return inner as T;
+    }
+  }
+  return json as T;
+}
+
+async function yoRequest<T>(
+  endpoint: string,
+  options: {
+    method?: "GET" | "POST";
+    body?: Record<string, unknown>;
+    requiresAuth?: boolean;
+    retries?: number;
+  } = {},
+): Promise<T> {
+  const { method = "GET", body, requiresAuth = true, retries = 2 } = options;
+  const url = `${yocinemaBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (requiresAuth) {
+    headers["X-API-Key"] = getApiKey();
+  }
+  if (body) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    let res: Response;
+    try {
+      const reqInit: RequestInit = { method, headers };
+      if (body) reqInit.body = JSON.stringify(body);
+      res = await fetch(url, reqInit);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error contacting YOCINEMA";
+      if (attempt <= retries && method === "GET") {
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      recordApiError(endpoint, 0, msg);
+      throw new YocinemaApiError(msg, 0, endpoint);
+    }
+
+    const limitHdr = res.headers.get("X-RateLimit-Limit");
+    const remHdr = res.headers.get("X-RateLimit-Remaining");
+    if (limitHdr !== null || remHdr !== null) {
+      telemetry.rateLimit = {
+        limit: limitHdr ? Number(limitHdr) : telemetry.rateLimit.limit,
+        remaining: remHdr ? Number(remHdr) : telemetry.rateLimit.remaining,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    if (res.status === 429 && attempt <= retries && method === "GET") {
+      const retryAfter = Number(res.headers.get("Retry-After") ?? "2");
+      await new Promise((r) => setTimeout(r, Math.min(10000, Math.max(1000, retryAfter * 1000))));
+      continue;
+    }
+
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errMsg =
+        (json && (json.error || json.message)) || `YOCINEMA API error (${res.status})`;
+      recordApiError(endpoint, res.status, String(errMsg));
+      throw new YocinemaApiError(String(errMsg), res.status, endpoint);
+    }
+
+    return unwrapData<T>(json);
+  }
+}
+
+export async function listMovies(params: {
+  page?: number;
+  limit?: number;
+  genre?: string;
+  vj?: string;
+  search?: string;
+  type?: "movie" | "series";
+  sort?: "latest" | "featured" | "rating";
+} = {}): Promise<{ movies: YocinemaMovie[]; pagination: YocinemaPagination }> {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set("page", String(params.page));
+  if (params.limit) qs.set("limit", String(params.limit));
+  if (params.genre) qs.set("genre", params.genre);
+  if (params.vj) qs.set("vj", params.vj);
+  if (params.search) qs.set("search", params.search);
+  if (params.type) qs.set("type", params.type);
+  if (params.sort) qs.set("sort", params.sort);
+  const query = qs.toString();
+  return yoRequest(`/movies${query ? `?${query}` : ""}`);
+}
+
+export async function getMovie(id: string): Promise<YocinemaMovie> {
+  return yoRequest(`/movies/${encodeURIComponent(id)}`);
+}
+
+export async function getFacets(): Promise<{
+  genres: string[];
+  vjs: string[];
+  types: string[];
+}> {
+  return yoRequest(`/movies/facets`);
+}
+
+export async function getRelated(id: string, limit = 12): Promise<YocinemaMovie[]> {
+  const data = await yoRequest<{ movies?: YocinemaMovie[] } | YocinemaMovie[]>(
+    `/movies/${encodeURIComponent(id)}/related?limit=${limit}`,
+  );
+  return Array.isArray(data) ? data : data?.movies ?? [];
+}
+
+export async function getCastDetails(castId: string): Promise<YocinemaCastProfile> {
+  return yoRequest(`/movies/cast/${encodeURIComponent(castId)}`);
+}
+
+export async function getPublicFeed(params: {
+  limit?: number;
+  sort?: "latest" | "popular" | "rating";
+} = {}): Promise<{ movies: YocinemaMovie[] }> {
+  const qs = new URLSearchParams();
+  if (params.limit) qs.set("limit", String(params.limit));
+  if (params.sort) qs.set("sort", params.sort);
+  const query = qs.toString();
+  return yoRequest(`/movies/public${query ? `?${query}` : ""}`, { requiresAuth: false });
+}
+
+export async function getPublicStats(): Promise<{
+  stats: {
+    totalMovies: number;
+    totalSeries: number;
+    totalUsers?: number;
+    totalDevelopers?: number;
+    totalApiCalls?: number;
+    uptime?: number;
+  };
+}> {
+  return yoRequest(`/stats/public`, { requiresAuth: false });
+}
+
+export async function getEpisodes(id: string): Promise<{ episodes: YocinemaEpisode[] }> {
+  return yoRequest(`/movies/${encodeURIComponent(id)}/episodes`);
+}
+
+export async function getEpisode(
+  id: string,
+  season: number,
+  episode: number,
+): Promise<YocinemaEpisode> {
+  return yoRequest(
+    `/movies/${encodeURIComponent(id)}/episodes/${season}/${episode}`,
+  );
+}
+
+export async function getMovieStream(
+  id: string,
+  type: "translated" | "original" = "translated",
+): Promise<{ streamUrl: string; expiresAt?: string | null }> {
+  return yoRequest(`/movies/${encodeURIComponent(id)}/stream`, {
+    method: "POST",
+    body: { type },
+  });
+}
+
+export async function getEpisodeStream(
+  id: string,
+  season: number,
+  episode: number,
+  type: "translated" | "original" = "translated",
+): Promise<{ streamUrl: string; expiresAt?: string | null }> {
+  return yoRequest(
+    `/movies/${encodeURIComponent(id)}/episodes/${season}/${episode}/stream`,
+    {
+      method: "POST",
+      body: { type },
+    },
+  );
+}
+
+export async function createStreamToken(
+  id: string,
+  ttlSeconds?: number,
+): Promise<{ streamToken: string; expiresIn?: number }> {
+  return yoRequest(`/movies/${encodeURIComponent(id)}/stream-token`, {
+    method: "POST",
+    body: ttlSeconds ? { ttl: ttlSeconds } : {},
+  });
+}
+
+export function buildPlayUrl(
+  id: string,
+  type: "translated" | "original" = "translated",
+  streamToken?: string,
+): string {
+  const base = `${yocinemaBaseUrl()}/movies/${encodeURIComponent(id)}/play?type=${type}`;
+  return streamToken ? `${base}&streamToken=${encodeURIComponent(streamToken)}` : base;
+}
+
+export function buildEpisodePlayUrl(
+  id: string,
+  season: number,
+  episode: number,
+  type: "translated" | "original" = "translated",
+  streamToken?: string,
+): string {
+  const base = `${yocinemaBaseUrl()}/movies/${encodeURIComponent(id)}/episodes/${season}/${episode}/play?type=${type}`;
+  return streamToken ? `${base}&streamToken=${encodeURIComponent(streamToken)}` : base;
+}
+
+export function buildDownloadUrl(
+  id: string,
+  type: "translated" | "original" = "translated",
+  streamToken?: string,
+): string {
+  const base = `${yocinemaBaseUrl()}/movies/${encodeURIComponent(id)}/download.mp4?type=${type}`;
+  return streamToken ? `${base}&streamToken=${encodeURIComponent(streamToken)}` : base;
+}
+
+export function buildEpisodeDownloadUrl(
+  id: string,
+  season: number,
+  episode: number,
+  type: "translated" | "original" = "translated",
+  streamToken?: string,
+): string {
+  const base = `${yocinemaBaseUrl()}/movies/${encodeURIComponent(id)}/episodes/${season}/${episode}/download.mp4?type=${type}`;
+  return streamToken ? `${base}&streamToken=${encodeURIComponent(streamToken)}` : base;
+}
+
+/** Fetches a protected YOCINEMA asset (image/media), attaching X-API-Key on the first hop and following 302 redirects cleanly. */
+export async function fetchYocinemaAsset(
+  apiPath: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<Response> {
+  const origin = new URL(yocinemaBaseUrl()).origin;
+  const targetUrl = apiPath.startsWith("http") ? apiPath : `${origin}${apiPath}`;
+  const isPublic = apiPath.startsWith("/api/v1/movies/public/");
+
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (!isPublic) {
+    headers["X-API-Key"] = getApiKey();
+  }
+
+  // Handle initial request manually so we strip X-API-Key before following CDN 302 redirects
+  const first = await fetch(targetUrl, {
+    headers,
+    redirect: "manual",
+  });
+
+  if (first.status >= 300 && first.status < 400) {
+    const loc = first.headers.get("location");
+    if (loc) {
+      const resolved = new URL(loc, targetUrl).toString();
+      return fetch(resolved, { headers: extraHeaders, redirect: "follow" });
+    }
+  }
+  return first;
+}
+
+/** Verifies live YOCINEMA API connectivity and key validity (without throwing). */
+export async function checkYocinemaConnection(): Promise<{
+  configured: boolean;
+  reachable: boolean;
+  authenticated: boolean;
+  message: string;
+  publicStats?: Awaited<ReturnType<typeof getPublicStats>>["stats"];
+  rateLimit: typeof telemetry.rateLimit;
+}> {
+  let publicStats: Awaited<ReturnType<typeof getPublicStats>>["stats"] | undefined;
+  let reachable = false;
+  try {
+    const s = await getPublicStats();
+    publicStats = s?.stats;
+    reachable = true;
+  } catch {
+    reachable = false;
+  }
+
+  if (!yocinemaConfigured()) {
+    const msg = "YOCINEMA_API_KEY is not configured in server environment secrets.";
+    telemetry.lastConnectionCheck = { ok: false, message: msg, checkedAt: new Date().toISOString() };
+    return {
+      configured: false,
+      reachable,
+      authenticated: false,
+      message: msg,
+      ...(publicStats ? { publicStats } : {}),
+      rateLimit: { ...telemetry.rateLimit },
+    };
+  }
+
+  try {
+    await getFacets();
+    const msg = "Connected and authenticated with YOCINEMA API";
+    telemetry.lastConnectionCheck = { ok: true, message: msg, checkedAt: new Date().toISOString() };
+    return {
+      configured: true,
+      reachable: true,
+      authenticated: true,
+      message: msg,
+      ...(publicStats ? { publicStats } : {}),
+      rateLimit: { ...telemetry.rateLimit },
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Authentication failed";
+    telemetry.lastConnectionCheck = { ok: false, message: msg, checkedAt: new Date().toISOString() };
+    return {
+      configured: true,
+      reachable,
+      authenticated: false,
+      message: msg,
+      ...(publicStats ? { publicStats } : {}),
+      rateLimit: { ...telemetry.rateLimit },
+    };
+  }
+}

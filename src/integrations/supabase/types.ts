@@ -1,0 +1,891 @@
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+export type Database = {
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: "14.18"
+  }
+  public: {
+    Tables: {
+      categories: {
+        Row: {
+          description: string
+          id: string
+          name: string
+          slug: string
+        }
+        Insert: {
+          description?: string
+          id?: string
+          name: string
+          slug: string
+        }
+        Update: {
+          description?: string
+          id?: string
+          name?: string
+          slug?: string
+        }
+        Relationships: []
+      }
+      episodes: {
+        Row: {
+          created_at: string
+          description: string
+          duration_minutes: number
+          episode_number: number
+          id: string
+          season_number: number
+          series_id: string
+          thumbnail_url: string
+          title: string
+          yocinema_episode_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          description?: string
+          duration_minutes?: number
+          episode_number?: number
+          id?: string
+          season_number?: number
+          series_id: string
+          thumbnail_url?: string
+          title: string
+          yocinema_episode_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          duration_minutes?: number
+          episode_number?: number
+          id?: string
+          season_number?: number
+          series_id?: string
+          thumbnail_url?: string
+          title?: string
+          yocinema_episode_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "episodes_series_id_fkey"
+            columns: ["series_id"]
+            isOneToOne: false
+            referencedRelation: "series"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      free_previews: {
+        Row: {
+          content_key: string
+          created_at: string
+          id: string
+          last_beat_at: string | null
+          seconds_used: number
+          user_id: string
+        }
+        Insert: {
+          content_key: string
+          created_at?: string
+          id?: string
+          last_beat_at?: string | null
+          seconds_used?: number
+          user_id: string
+        }
+        Update: {
+          content_key?: string
+          created_at?: string
+          id?: string
+          last_beat_at?: string | null
+          seconds_used?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
+      genres: {
+        Row: {
+          id: string
+          name: string
+          slug: string
+        }
+        Insert: {
+          id?: string
+          name: string
+          slug: string
+        }
+        Update: {
+          id?: string
+          name?: string
+          slug?: string
+        }
+        Relationships: []
+      }
+      media_sources: {
+        Row: {
+          bunny_duration_seconds: number | null
+          bunny_encode_progress: number | null
+          bunny_status: string | null
+          bunny_thumbnail_url: string | null
+          bunny_video_id: string | null
+          created_at: string
+          episode_id: string | null
+          id: string
+          movie_id: string | null
+          subtitle_label: string | null
+          subtitle_url: string | null
+          video_path: string | null
+          video_url: string | null
+          yocinema_episode: number | null
+          yocinema_movie_id: string | null
+          yocinema_season: number | null
+        }
+        Insert: {
+          bunny_duration_seconds?: number | null
+          bunny_encode_progress?: number | null
+          bunny_status?: string | null
+          bunny_thumbnail_url?: string | null
+          bunny_video_id?: string | null
+          created_at?: string
+          episode_id?: string | null
+          id?: string
+          movie_id?: string | null
+          subtitle_label?: string | null
+          subtitle_url?: string | null
+          video_path?: string | null
+          video_url?: string | null
+          yocinema_episode?: number | null
+          yocinema_movie_id?: string | null
+          yocinema_season?: number | null
+        }
+        Update: {
+          bunny_duration_seconds?: number | null
+          bunny_encode_progress?: number | null
+          bunny_status?: string | null
+          bunny_thumbnail_url?: string | null
+          bunny_video_id?: string | null
+          created_at?: string
+          episode_id?: string | null
+          id?: string
+          movie_id?: string | null
+          subtitle_label?: string | null
+          subtitle_url?: string | null
+          video_path?: string | null
+          video_url?: string | null
+          yocinema_episode?: number | null
+          yocinema_movie_id?: string | null
+          yocinema_season?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "media_sources_episode_id_fkey"
+            columns: ["episode_id"]
+            isOneToOne: true
+            referencedRelation: "episodes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "media_sources_movie_id_fkey"
+            columns: ["movie_id"]
+            isOneToOne: true
+            referencedRelation: "movies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      movie_categories: {
+        Row: {
+          category_id: string
+          movie_id: string
+        }
+        Insert: {
+          category_id: string
+          movie_id: string
+        }
+        Update: {
+          category_id?: string
+          movie_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "movie_categories_category_id_fkey"
+            columns: ["category_id"]
+            isOneToOne: false
+            referencedRelation: "categories"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "movie_categories_movie_id_fkey"
+            columns: ["movie_id"]
+            isOneToOne: false
+            referencedRelation: "movies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      movie_genres: {
+        Row: {
+          genre_id: string
+          movie_id: string
+        }
+        Insert: {
+          genre_id: string
+          movie_id: string
+        }
+        Update: {
+          genre_id?: string
+          movie_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "movie_genres_genre_id_fkey"
+            columns: ["genre_id"]
+            isOneToOne: false
+            referencedRelation: "genres"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "movie_genres_movie_id_fkey"
+            columns: ["movie_id"]
+            isOneToOne: false
+            referencedRelation: "movies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      movies: {
+        Row: {
+          age_rating: string
+          backdrop_url: string
+          cast_details: Json
+          cast_members: string[]
+          country: string
+          created_at: string
+          crew: Json
+          description: string
+          director: string
+          duration_minutes: number
+          id: string
+          imdb_rating_count: number
+          is_featured: boolean
+          poster_url: string
+          published: boolean
+          qualities: string[]
+          rating: number
+          release_year: number
+          slug: string
+          stills_url: string
+          title: string
+          trailer_url: string
+          updated_at: string
+          view_count: number
+          vj_name: string
+          yocinema_id: string | null
+          yocinema_synced_at: string | null
+        }
+        Insert: {
+          age_rating?: string
+          backdrop_url?: string
+          cast_details?: Json
+          cast_members?: string[]
+          country?: string
+          created_at?: string
+          crew?: Json
+          description?: string
+          director?: string
+          duration_minutes?: number
+          id?: string
+          imdb_rating_count?: number
+          is_featured?: boolean
+          poster_url?: string
+          published?: boolean
+          qualities?: string[]
+          rating?: number
+          release_year?: number
+          slug: string
+          stills_url?: string
+          title: string
+          trailer_url?: string
+          updated_at?: string
+          view_count?: number
+          vj_name?: string
+          yocinema_id?: string | null
+          yocinema_synced_at?: string | null
+        }
+        Update: {
+          age_rating?: string
+          backdrop_url?: string
+          cast_details?: Json
+          cast_members?: string[]
+          country?: string
+          created_at?: string
+          crew?: Json
+          description?: string
+          director?: string
+          duration_minutes?: number
+          id?: string
+          imdb_rating_count?: number
+          is_featured?: boolean
+          poster_url?: string
+          published?: boolean
+          qualities?: string[]
+          rating?: number
+          release_year?: number
+          slug?: string
+          stills_url?: string
+          title?: string
+          trailer_url?: string
+          updated_at?: string
+          view_count?: number
+          vj_name?: string
+          yocinema_id?: string | null
+          yocinema_synced_at?: string | null
+        }
+        Relationships: []
+      }
+      payments: {
+        Row: {
+          amount_ugx: number
+          created_at: string
+          failure_reason: string | null
+          id: string
+          phone: string
+          plan_id: string
+          provider: string
+          provider_reference: string | null
+          provider_uuid: string | null
+          raw: Json | null
+          reference: string
+          status: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          amount_ugx: number
+          created_at?: string
+          failure_reason?: string | null
+          id?: string
+          phone?: string
+          plan_id: string
+          provider?: string
+          provider_reference?: string | null
+          provider_uuid?: string | null
+          raw?: Json | null
+          reference?: string
+          status?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          amount_ugx?: number
+          created_at?: string
+          failure_reason?: string | null
+          id?: string
+          phone?: string
+          plan_id?: string
+          provider?: string
+          provider_reference?: string | null
+          provider_uuid?: string | null
+          raw?: Json | null
+          reference?: string
+          status?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payments_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "subscription_plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      profiles: {
+        Row: {
+          avatar_url: string | null
+          created_at: string
+          email: string
+          full_name: string
+          id: string
+          phone: string
+          updated_at: string
+        }
+        Insert: {
+          avatar_url?: string | null
+          created_at?: string
+          email?: string
+          full_name?: string
+          id: string
+          phone?: string
+          updated_at?: string
+        }
+        Update: {
+          avatar_url?: string | null
+          created_at?: string
+          email?: string
+          full_name?: string
+          id?: string
+          phone?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      series: {
+        Row: {
+          age_rating: string
+          backdrop_url: string
+          cast_details: Json
+          cast_members: string[]
+          country: string
+          created_at: string
+          crew: Json
+          description: string
+          genre: string
+          id: string
+          imdb_rating_count: number
+          is_featured: boolean
+          poster_url: string
+          published: boolean
+          rating: number
+          release_year: number
+          slug: string
+          title: string
+          trailer_url: string
+          vj_name: string
+          yocinema_id: string | null
+          yocinema_synced_at: string | null
+        }
+        Insert: {
+          age_rating?: string
+          backdrop_url?: string
+          cast_details?: Json
+          cast_members?: string[]
+          country?: string
+          created_at?: string
+          crew?: Json
+          description?: string
+          genre?: string
+          id?: string
+          imdb_rating_count?: number
+          is_featured?: boolean
+          poster_url?: string
+          published?: boolean
+          rating?: number
+          release_year?: number
+          slug: string
+          title: string
+          trailer_url?: string
+          vj_name?: string
+          yocinema_id?: string | null
+          yocinema_synced_at?: string | null
+        }
+        Update: {
+          age_rating?: string
+          backdrop_url?: string
+          cast_details?: Json
+          cast_members?: string[]
+          country?: string
+          created_at?: string
+          crew?: Json
+          description?: string
+          genre?: string
+          id?: string
+          imdb_rating_count?: number
+          is_featured?: boolean
+          poster_url?: string
+          published?: boolean
+          rating?: number
+          release_year?: number
+          slug?: string
+          title?: string
+          trailer_url?: string
+          vj_name?: string
+          yocinema_id?: string | null
+          yocinema_synced_at?: string | null
+        }
+        Relationships: []
+      }
+      subscription_plans: {
+        Row: {
+          active: boolean
+          code: string
+          description: string
+          duration_days: number
+          features: string[]
+          id: string
+          is_recommended: boolean
+          name: string
+          price_ugx: number
+          sort_order: number
+        }
+        Insert: {
+          active?: boolean
+          code: string
+          description?: string
+          duration_days: number
+          features?: string[]
+          id?: string
+          is_recommended?: boolean
+          name: string
+          price_ugx: number
+          sort_order?: number
+        }
+        Update: {
+          active?: boolean
+          code?: string
+          description?: string
+          duration_days?: number
+          features?: string[]
+          id?: string
+          is_recommended?: boolean
+          name?: string
+          price_ugx?: number
+          sort_order?: number
+        }
+        Relationships: []
+      }
+      subscriptions: {
+        Row: {
+          cancelled_at: string | null
+          created_at: string
+          duration_days: number
+          expires_at: string
+          id: string
+          payment_id: string | null
+          plan_id: string
+          plan_name: string
+          price_ugx: number
+          starts_at: string
+          user_id: string
+        }
+        Insert: {
+          cancelled_at?: string | null
+          created_at?: string
+          duration_days?: number
+          expires_at: string
+          id?: string
+          payment_id?: string | null
+          plan_id: string
+          plan_name?: string
+          price_ugx?: number
+          starts_at?: string
+          user_id: string
+        }
+        Update: {
+          cancelled_at?: string | null
+          created_at?: string
+          duration_days?: number
+          expires_at?: string
+          id?: string
+          payment_id?: string | null
+          plan_id?: string
+          plan_name?: string
+          price_ugx?: number
+          starts_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "subscriptions_payment_id_fkey"
+            columns: ["payment_id"]
+            isOneToOne: true
+            referencedRelation: "payments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "subscriptions_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "subscription_plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      user_roles: {
+        Row: {
+          id: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Insert: {
+          id?: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Update: {
+          id?: string
+          role?: Database["public"]["Enums"]["app_role"]
+          user_id?: string
+        }
+        Relationships: []
+      }
+      watch_history: {
+        Row: {
+          duration_seconds: number
+          episode_id: string | null
+          id: string
+          movie_id: string | null
+          position_seconds: number
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          duration_seconds?: number
+          episode_id?: string | null
+          id?: string
+          movie_id?: string | null
+          position_seconds?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          duration_seconds?: number
+          episode_id?: string | null
+          id?: string
+          movie_id?: string | null
+          position_seconds?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "watch_history_episode_id_fkey"
+            columns: ["episode_id"]
+            isOneToOne: false
+            referencedRelation: "episodes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "watch_history_movie_id_fkey"
+            columns: ["movie_id"]
+            isOneToOne: false
+            referencedRelation: "movies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      watchlist: {
+        Row: {
+          created_at: string
+          id: string
+          movie_id: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          movie_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          movie_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "watchlist_movie_id_fkey"
+            columns: ["movie_id"]
+            isOneToOne: false
+            referencedRelation: "movies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      yocinema_sync_logs: {
+        Row: {
+          episodes_synced: number
+          errors: Json
+          finished_at: string | null
+          id: string
+          last_error: string | null
+          movies_synced: number
+          newly_added: number
+          series_synced: number
+          started_at: string
+          status: string
+          trigger_type: string
+        }
+        Insert: {
+          episodes_synced?: number
+          errors?: Json
+          finished_at?: string | null
+          id?: string
+          last_error?: string | null
+          movies_synced?: number
+          newly_added?: number
+          series_synced?: number
+          started_at?: string
+          status?: string
+          trigger_type?: string
+        }
+        Update: {
+          episodes_synced?: number
+          errors?: Json
+          finished_at?: string | null
+          id?: string
+          last_error?: string | null
+          movies_synced?: number
+          newly_added?: number
+          series_synced?: number
+          started_at?: string
+          status?: string
+          trigger_type?: string
+        }
+        Relationships: []
+      }
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      has_role: {
+        Args: {
+          _role: Database["public"]["Enums"]["app_role"]
+          _user_id: string
+        }
+        Returns: boolean
+      }
+    }
+    Enums: {
+      app_role: "admin" | "user"
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
+}
+
+type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
+
+type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
+
+export type Tables<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+        DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+      DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])[TableName] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])
+    ? (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
+        Row: infer R
+      }
+      ? R
+      : never
+    : never
+
+export type TablesInsert<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Insert: infer I
+      }
+      ? I
+      : never
+    : never
+
+export type TablesUpdate<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Update: infer U
+      }
+      ? U
+      : never
+    : never
+
+export type Enums<
+  DefaultSchemaEnumNameOrOptions extends
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
+    : never) = never,
+> = DefaultSchemaEnumNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"][EnumName]
+  : DefaultSchemaEnumNameOrOptions extends keyof DefaultSchema["Enums"]
+    ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
+    : never
+
+export type CompositeTypes<
+  PublicCompositeTypeNameOrOptions extends
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
+    : never) = never,
+> = PublicCompositeTypeNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
+  : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
+    ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+    : never
+
+export const Constants = {
+  public: {
+    Enums: {
+      app_role: ["admin", "user"],
+    },
+  },
+} as const

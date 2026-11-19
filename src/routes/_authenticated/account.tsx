@@ -1,0 +1,261 @@
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import { CalendarClock, CreditCard, Film, Heart, History, LogOut, User } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
+import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
+import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/subscription-rules";
+import { useServerFn } from "@tanstack/react-start";
+import { cancelSubscription } from "@/lib/subscription.functions";
+import { PremiumCrown } from "@/components/ms/Premium";
+import { useSubscription } from "@/hooks/use-auth";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MovieCard } from "@/components/ms/MovieCard";
+import { PasswordInput } from "@/components/ms/PasswordInput";
+import { Spinner } from "@/components/ms/PageHeader";
+
+export const Route = createFileRoute("/_authenticated/account")({
+  head: () => ({ meta: [{ title: "My Account — MovieStream" }, { name: "robots", content: "noindex" }] }),
+  component: Account,
+});
+
+function StatusBadge({ status }: { status: string }) {
+  const v = status === "successful" ? "bg-success/15 text-success" : status === "failed" ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning";
+  return <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${v}`}>{status}</span>;
+}
+
+function Account() {
+  const { userId } = Route.useRouteContext();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: sub } = useSubscription();
+  const active = isSubscriptionActive(sub?.expires_at);
+  const daysLeft = sub ? remainingDays(sub.expires_at) : 0;
+  const cancelled = !!sub?.cancelled_at;
+  const cancelFn = useServerFn(cancelSubscription);
+  const cancel = useMutation({
+    mutationFn: () => cancelFn(),
+    onSuccess: () => { toast.success("Subscription cancelled. You keep access until it expires."); qc.invalidateQueries({ queryKey: ["subscription"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const profile = useQuery({
+    queryKey: ["profile", userId],
+    queryFn: async () => (await supabase.from("profiles").select("*").eq("id", userId).maybeSingle()).data,
+  });
+  const payments = useQuery({
+    queryKey: ["payments", userId],
+    queryFn: async () => (await supabase.from("payments").select("*, subscription_plans(name)").eq("user_id", userId).order("created_at", { ascending: false })).data ?? [],
+  });
+  const history = useQuery({
+    queryKey: ["history", userId],
+    queryFn: async () =>
+      (await supabase.from("watch_history").select(`*, movies(${MOVIE_SELECT}), episodes(id, title, episode_number, season_number, series(title, poster_url))`).eq("user_id", userId).order("updated_at", { ascending: false }).limit(50)).data ?? [],
+  });
+  const watchlist = useQuery({
+    queryKey: ["watchlist", userId],
+    queryFn: async () => ((await supabase.from("watchlist").select(`movies(${MOVIE_SELECT})`).eq("user_id", userId).order("created_at", { ascending: false })).data ?? []).filter((r) => r.movies).map((r) => normaliseMovie(r.movies)),
+  });
+
+  const [form, setForm] = useState({ full_name: "", phone: "" });
+  useEffect(() => { if (profile.data) setForm({ full_name: profile.data.full_name, phone: profile.data.phone }); }, [profile.data]);
+  const saveProfile = useMutation({
+    mutationFn: async () => {
+      const phone = form.phone ? normaliseUgPhone(form.phone) : "";
+      if (phone === null) throw new Error("Enter a valid Ugandan phone number");
+      const { error } = await supabase.from("profiles").update({ full_name: form.full_name.trim(), phone, updated_at: new Date().toISOString() }).eq("id", userId);
+      if (error) throw error;
+    },
+    onSuccess: () => { toast.success("Profile updated"); qc.invalidateQueries({ queryKey: ["profile"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  async function changePassword(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const password = String(f.get("password"));
+    const fail = (m: string) => { toast.error(m); };
+    if (password.length < 8) return fail("Password must be at least 8 characters");
+    if (password !== String(f.get("confirm"))) return fail("Passwords don't match");
+    const { error } = await supabase.auth.updateUser({ password, current_password: String(f.get("current")) } as { password: string });
+    if (error) return fail(error.message);
+    toast.success("Password changed");
+    e.currentTarget.reset();
+  }
+
+  async function logout() {
+    await qc.cancelQueries();
+    qc.clear();
+    await supabase.auth.signOut();
+    navigate({ to: "/auth", replace: true });
+  }
+
+  const continueList = (history.data ?? []).filter((h) => h.duration_seconds === 0 || h.position_seconds < h.duration_seconds - 30);
+
+  if (profile.isLoading) return <div className="pt-24"><Spinner /></div>;
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 pb-10 pt-28 md:px-8">
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm text-muted-foreground">Welcome back</p>
+          <h1 className="flex items-center gap-3 text-5xl">{profile.data?.full_name || "My account"}{active && <PremiumCrown className="text-4xl" />}</h1>
+        </div>
+        <Button variant="secondary" onClick={logout}><LogOut /> Log out</Button>
+      </div>
+
+      <div className="mb-8 grid gap-4 md:grid-cols-3">
+        <div className="rounded-2xl border border-border bg-surface p-5 md:col-span-2">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarClock className="size-4" /> Subscription</div>
+          {sub ? (
+            <div className="mt-2 space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-display text-4xl">{sub.plan_name || (sub.subscription_plans as { name: string } | null)?.name || ""} plan</span>
+                <Badge className={!active ? "bg-destructive/15 text-destructive" : cancelled ? "bg-warning/15 text-warning" : "bg-success/15 text-success"}>
+                  {!active ? "EXPIRED · FREE PLAN" : cancelled ? "CANCELLED" : "ACTIVE"}
+                </Badge>
+                {active && <span className="flex items-center gap-1 text-sm text-warning"><PremiumCrown /> Premium</span>}
+              </div>
+              <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                <div><dt className="text-muted-foreground">Started</dt><dd>{formatDate(sub.starts_at)}</dd></div>
+                <div><dt className="text-muted-foreground">{active ? "Expires" : "Expired"}</dt><dd>{formatDate(sub.expires_at)}</dd></div>
+                <div><dt className="text-muted-foreground">Days left</dt><dd className="font-semibold">{daysLeft}</dd></div>
+                {cancelled && <div><dt className="text-muted-foreground">Cancelled</dt><dd>{formatDate(sub.cancelled_at!)}</dd></div>}
+              </dl>
+              {active && cancelled && (
+                <p className="rounded-lg bg-warning/10 p-3 text-sm text-warning">
+                  Your subscription has been cancelled. You can continue watching premium content for {daysLeft} more {daysLeft === 1 ? "day" : "days"}.
+                </p>
+              )}
+              {!active && <p className="text-sm text-muted-foreground">You're on the free plan: 2-minute previews, no downloads.</p>}
+            </div>
+          ) : (
+            <p className="mt-2 text-muted-foreground">You're on the free plan: 2-minute previews, no downloads.</p>
+          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button asChild variant="hero"><Link to="/plans">{active ? "Extend plan" : "Subscribe now"}</Link></Button>
+            {active && !cancelled && (
+              <Button variant="ghost" disabled={cancel.isPending} onClick={() => { if (confirm("Cancel your subscription? You keep premium until it expires.")) cancel.mutate(); }}>
+                Cancel subscription
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-border bg-surface p-5">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><User className="size-4" /> Account</div>
+          <p className="mt-2 truncate">{profile.data?.email}</p>
+          <p className="text-sm text-muted-foreground">{profile.data?.phone || "No phone added"}</p>
+          <p className="mt-2 text-xs text-muted-foreground">Member since {profile.data && formatDate(profile.data.created_at)}</p>
+        </div>
+      </div>
+
+      <Tabs defaultValue="continue">
+        <TabsList className="mb-6 flex h-auto flex-wrap justify-start">
+          <TabsTrigger value="continue"><Film className="mr-1 size-4" />Continue watching</TabsTrigger>
+          <TabsTrigger value="watchlist"><Heart className="mr-1 size-4" />Watchlist</TabsTrigger>
+          <TabsTrigger value="history"><History className="mr-1 size-4" />History</TabsTrigger>
+          <TabsTrigger value="payments"><CreditCard className="mr-1 size-4" />Payments</TabsTrigger>
+          <TabsTrigger value="profile"><User className="mr-1 size-4" />Profile</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="continue">
+          {continueList.length === 0 ? <Empty text="Nothing in progress. Start a movie and it'll appear here." /> : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {continueList.map((h) => {
+                const pct = h.duration_seconds ? Math.round((h.position_seconds / h.duration_seconds) * 100) : 0;
+                const m = h.movies ? normaliseMovie(h.movies) : null;
+                const ep = h.episodes;
+                const title = m?.title ?? `${ep?.series?.title} · E${ep?.episode_number}`;
+                const img = m?.backdrop_url ?? ep?.series?.poster_url;
+                const inner = (
+                  <>
+                    <div className="relative aspect-video overflow-hidden rounded-lg bg-muted">
+                      {img && <img src={img} alt="" className="size-full object-cover" loading="lazy" />}
+                      <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20"><div className="h-full bg-primary" style={{ width: `${pct}%` }} /></div>
+                    </div>
+                    <p className="mt-2 font-semibold">{title}</p>
+                    <p className="text-xs text-muted-foreground">{pct}% watched</p>
+                  </>
+                );
+                return m ? (
+                  <Link key={h.id} to="/watch/$slug" params={{ slug: m.slug }} className="block rounded-xl p-2 hover:bg-surface">{inner}</Link>
+                ) : ep ? (
+                  <Link key={h.id} to="/watch/episode/$id" params={{ id: ep.id }} className="block rounded-xl p-2 hover:bg-surface">{inner}</Link>
+                ) : null;
+              })}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="watchlist">
+          {(watchlist.data ?? []).length === 0 ? <Empty text="Your watchlist is empty. Tap “My list” on any movie to save it." /> : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">{watchlist.data!.map((m) => <MovieCard key={m.id} movie={m} />)}</div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="history">
+          {(history.data ?? []).length === 0 ? <Empty text="No watch history yet." /> : (
+            <ul className="divide-y divide-border rounded-xl border border-border">
+              {history.data!.map((h) => (
+                <li key={h.id} className="flex items-center justify-between gap-4 p-4 text-sm">
+                  <span>{h.movies ? (h.movies as { title: string }).title : `${h.episodes?.series?.title} — S${h.episodes?.season_number} E${h.episodes?.episode_number} ${h.episodes?.title}`}</span>
+                  <span className="text-muted-foreground">{formatDateTime(h.updated_at)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </TabsContent>
+
+        <TabsContent value="payments">
+          {(payments.data ?? []).length === 0 ? <Empty text="No payments yet." /> : (
+            <div className="overflow-x-auto rounded-xl border border-border">
+              <table className="w-full text-sm">
+                <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Plan</th><th className="p-3">Amount</th><th className="p-3">Phone</th><th className="p-3">Reference</th><th className="p-3">Status</th></tr></thead>
+                <tbody>
+                  {payments.data!.map((p) => (
+                    <tr key={p.id} className="border-t border-border">
+                      <td className="p-3">{formatDateTime(p.created_at)}</td>
+                      <td className="p-3">{(p.subscription_plans as { name: string } | null)?.name}</td>
+                      <td className="p-3">{formatUGX(p.amount_ugx)}</td>
+                      <td className="p-3">{p.phone}</td>
+                      <td className="p-3 font-mono text-xs">{p.reference.slice(0, 8)}</td>
+                      <td className="p-3"><StatusBadge status={p.status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="profile">
+          <div className="grid gap-6 md:grid-cols-2">
+            <form onSubmit={(e) => { e.preventDefault(); saveProfile.mutate(); }} className="space-y-4 rounded-2xl border border-border bg-surface p-6">
+              <h2 className="text-3xl">Profile</h2>
+              <div className="space-y-1.5"><Label htmlFor="fn">Full name</Label><Input id="fn" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="h-11 bg-background" /></div>
+              <div className="space-y-1.5"><Label htmlFor="ph">Phone number</Label><Input id="ph" type="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="h-11 bg-background" /></div>
+              <Button type="submit" variant="hero" disabled={saveProfile.isPending}>Save changes</Button>
+            </form>
+            <form onSubmit={changePassword} className="space-y-4 rounded-2xl border border-border bg-surface p-6">
+              <h2 className="text-3xl">Change password</h2>
+              <div className="space-y-1.5"><Label htmlFor="cur">Current password</Label><PasswordInput id="cur" name="current" required /></div>
+              <div className="space-y-1.5"><Label htmlFor="np">New password</Label><PasswordInput id="np" name="password" required minLength={8} /></div>
+              <div className="space-y-1.5"><Label htmlFor="cp">Confirm new password</Label><PasswordInput id="cp" name="confirm" required minLength={8} /></div>
+              <Button type="submit" variant="hero">Update password</Button>
+            </form>
+          </div>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function Empty({ text }: { text: string }) {
+  return <p className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground">{text}</p>;
+}

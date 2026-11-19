@@ -1,0 +1,391 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  buildDownloadUrl,
+  buildEpisodeDownloadUrl,
+  buildEpisodePlayUrl,
+  buildPlayUrl,
+  checkYocinemaConnection,
+  createStreamToken,
+  fetchYocinemaAsset,
+  getCastDetails,
+  getEpisode,
+  getEpisodes,
+  getEpisodeStream,
+  getFacets,
+  getMovie,
+  getMovieStream,
+  getPublicFeed,
+  getRelated,
+  getYocinemaTelemetry,
+  isAllowedYocinemaImagePath,
+  listMovies,
+  normaliseDurationMinutes,
+  toProxyImageUrl,
+  YocinemaApiError,
+} from "./yocinema.server";
+import { syncYocinemaCatalog } from "./yocinema-sync.server";
+import { hasPremiumAccess } from "./access.server";
+import { signPlaybackTicket } from "@/routes/api/yocinema/play";
+
+const DB_FILE = path.join("/tmp", "moviestream-test-db.json");
+
+function jsonRes(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+describe("YOCINEMA API client", () => {
+  const originalKey = process.env["YOCINEMA_API_KEY"];
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    process.env["YOCINEMA_API_KEY"] = "test-yocinema-secret-key";
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+    else process.env["YOCINEMA_API_KEY"] = originalKey;
+    vi.restoreAllMocks();
+  });
+
+  it("throws 401 YocinemaApiError without exposing key when YOCINEMA_API_KEY is missing", async () => {
+    delete process.env["YOCINEMA_API_KEY"];
+    await expect(listMovies()).rejects.toMatchObject({
+      name: "YocinemaApiError",
+      status: 401,
+    });
+    const status = await checkYocinemaConnection();
+    expect(status.configured).toBe(false);
+    expect(status.authenticated).toBe(false);
+  });
+
+  it("attaches X-API-Key to authenticated endpoints and tracks rate limits", async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("X-API-Key")).toBe("test-yocinema-secret-key");
+      return jsonRes(
+        {
+          success: true,
+          data: {
+            movies: [{ _id: "yo1", title: "Savannah Fury", type: "movie" }],
+            pagination: { page: 1, limit: 24, total: 1, totalPages: 1 },
+          },
+        },
+        200,
+        { "X-RateLimit-Limit": "100", "X-RateLimit-Remaining": "98" },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const res = await listMovies({ page: 1, limit: 24, genre: "Action", vj: "VJ Junior", sort: "latest" });
+    expect(res.movies).toHaveLength(1);
+    expect(res.movies[0]?.title).toBe("Savannah Fury");
+
+    const telemetry = getYocinemaTelemetry();
+    expect(telemetry.rateLimit.limit).toBe(100);
+    expect(telemetry.rateLimit.remaining).toBe(98);
+  });
+
+  it("omits X-API-Key on public endpoints and unwraps double-nested envelope", async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.has("X-API-Key")).toBe(false);
+      return jsonRes({
+        success: true,
+        data: {
+          success: true,
+          data: {
+            movies: [{ _id: "pub1", title: "Public Film" }],
+          },
+        },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const feed = await getPublicFeed({ limit: 5, sort: "popular" });
+    expect(feed.movies[0]?._id).toBe("pub1");
+  });
+
+  it("covers movie detail, facets, related, cast, episodes, stream, stream-token, and URL builders", async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/movies/facets")) {
+        return jsonRes({ success: true, data: { genres: ["Action", "Drama"], vjs: ["VJ Junior"], types: ["movie", "series"] } });
+      }
+      if (u.endsWith("/movies/m1/related?limit=6")) {
+        return jsonRes({ success: true, data: { movies: [{ _id: "m2", title: "Related Film" }] } });
+      }
+      if (u.endsWith("/movies/cast/c99")) {
+        return jsonRes({ success: true, data: { name: "Actor One", bio: "Ugandan actor" } });
+      }
+      if (u.endsWith("/movies/s1/episodes")) {
+        return jsonRes({ success: true, data: { episodes: [{ _id: "e1", season: 1, episode: 1, title: "Pilot" }] } });
+      }
+      if (u.endsWith("/movies/s1/episodes/1/1")) {
+        return jsonRes({ success: true, data: { _id: "e1", season: 1, episode: 1, title: "Pilot" } });
+      }
+      if (u.endsWith("/movies/m1/stream") && init?.method === "POST") {
+        return jsonRes({ success: true, data: { streamUrl: "https://api.yocinema.cc.cd/api/v1/movies/m1/play?type=translated" } });
+      }
+      if (u.endsWith("/movies/s1/episodes/1/2/stream") && init?.method === "POST") {
+        return jsonRes({ success: true, data: { streamUrl: "https://api.yocinema.cc.cd/api/v1/movies/s1/episodes/1/2/play?type=translated" } });
+      }
+      if (u.endsWith("/movies/m1/stream-token") && init?.method === "POST") {
+        return jsonRes({ success: true, data: { streamToken: "tok_abc123", expiresIn: 300 } });
+      }
+      if (u.endsWith("/movies/m1")) {
+        return jsonRes({ success: true, data: { _id: "m1", title: "Movie One", type: "movie" } });
+      }
+      return jsonRes({ error: "Not mocked" }, 404);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    expect((await getFacets()).vjs).toEqual(["VJ Junior"]);
+    expect((await getRelated("m1", 6))[0]?._id).toBe("m2");
+    expect((await getCastDetails("c99")).name).toBe("Actor One");
+    expect((await getEpisodes("s1")).episodes).toHaveLength(1);
+    expect((await getEpisode("s1", 1, 1)).title).toBe("Pilot");
+    expect((await getMovieStream("m1", "translated")).streamUrl).toContain("type=translated");
+    expect((await getEpisodeStream("s1", 1, 2, "translated")).streamUrl).toContain("/episodes/1/2/play");
+    expect((await createStreamToken("m1", 180)).streamToken).toBe("tok_abc123");
+    expect((await getMovie("m1")).title).toBe("Movie One");
+
+    expect(buildPlayUrl("m1", "translated", "tok_1")).toContain("/movies/m1/play?type=translated&streamToken=tok_1");
+    expect(buildEpisodePlayUrl("s1", 2, 3, "translated", "tok_2")).toContain("/movies/s1/episodes/2/3/play?type=translated&streamToken=tok_2");
+    expect(buildDownloadUrl("m1", "translated")).toContain("/movies/m1/download.mp4?type=translated");
+    expect(buildEpisodeDownloadUrl("s1", 2, 3, "translated")).toContain("/movies/s1/episodes/2/3/download.mp4?type=translated");
+  });
+
+  it("strips X-API-Key when following CDN 302 redirects on asset fetches", async () => {
+    const calls: Array<{ url: string; hasApiKey: boolean; range: string | null }> = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      calls.push({ url: String(url), hasApiKey: headers.has("X-API-Key"), range: headers.get("Range") });
+      if (String(url).includes("api.yocinema.cc.cd")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://cdn.example.com/signed-video.mp4" },
+        });
+      }
+      return new Response("video-bytes", { status: 206, headers: { "content-range": "bytes 0-10/100" } });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const res = await fetchYocinemaAsset("/api/v1/movies/m1/cover", { Range: "bytes=0-10" });
+    expect(res.status).toBe(206);
+    expect(calls[0]?.hasApiKey).toBe(true);
+    expect(calls[1]?.url).toBe("https://cdn.example.com/signed-video.mp4");
+    expect(calls[1]?.hasApiKey).toBe(false);
+    expect(calls[1]?.range).toBe("bytes=0-10");
+  });
+
+  it("normalises image proxy URLs and validates allowed YOCINEMA image paths", () => {
+    expect(toProxyImageUrl("/api/v1/movies/abc123/cover")).toBe(
+      "/api/yocinema/image?path=%2Fapi%2Fv1%2Fmovies%2Fabc123%2Fcover",
+    );
+    expect(toProxyImageUrl("https://api.yocinema.cc.cd/api/v1/movies/abc123/stills")).toBe(
+      "/api/yocinema/image?path=%2Fapi%2Fv1%2Fmovies%2Fabc123%2Fstills",
+    );
+    expect(isAllowedYocinemaImagePath("/api/v1/movies/abc123/cover")).toBe(true);
+    expect(isAllowedYocinemaImagePath("/api/v1/movies/abc123/cast/0/avatar")).toBe(true);
+    expect(isAllowedYocinemaImagePath("/api/v1/movies/abc123/episodes/1/2/still")).toBe(true);
+    expect(isAllowedYocinemaImagePath("/api/v1/movies/../../etc/passwd")).toBe(false);
+    expect(isAllowedYocinemaImagePath("/api/v1/movies/abc123/download.mp4")).toBe(false);
+
+    expect(normaliseDurationMinutes(7200)).toBe(120);
+    expect(normaliseDurationMinutes(99)).toBe(99);
+    expect(normaliseDurationMinutes(undefined)).toBe(0);
+  });
+
+  it("handles API errors gracefully and surfaces YocinemaApiError", async () => {
+    const fetchMock = vi.fn(async () => jsonRes({ error: "Unauthorized key" }, 403));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(getMovie("bad")).rejects.toBeInstanceOf(YocinemaApiError);
+  });
+});
+
+describe("YOCINEMA catalog synchronization & subscription access rules", () => {
+  const originalKey = process.env["YOCINEMA_API_KEY"];
+  const originalFetch = globalThis.fetch;
+
+  const originalDbFile = process.env["MOVIESTREAM_LOCAL_DB_FILE"];
+
+  beforeEach(() => {
+    process.env["MOVIESTREAM_LOCAL_DB_FILE"] = DB_FILE;
+    if (fs.existsSync(DB_FILE)) fs.unlinkSync(DB_FILE);
+    process.env["YOCINEMA_API_KEY"] = "sync-test-key";
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+    else process.env["YOCINEMA_API_KEY"] = originalKey;
+    if (originalDbFile === undefined) delete process.env["MOVIESTREAM_LOCAL_DB_FILE"];
+    else process.env["MOVIESTREAM_LOCAL_DB_FILE"] = originalDbFile;
+    if (fs.existsSync(DB_FILE)) fs.unlinkSync(DB_FILE);
+  });
+
+  it("syncs paginated movies and series idempotently while preserving watch history & watchlist", async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u.includes("/movies/facets")) {
+        return jsonRes({ success: true, data: { genres: ["Action", "Thriller"], vjs: ["VJ Junior"], types: ["movie", "series"] } });
+      }
+      if (u.includes("/movies?") && u.includes("page=1")) {
+        return jsonRes({
+          success: true,
+          data: {
+            movies: [{ _id: "yo_mov_1", title: "Kampala Nights", type: "movie" }],
+            pagination: { page: 1, limit: 100, total: 2, totalPages: 2 },
+          },
+        });
+      }
+      if (u.includes("/movies?") && u.includes("page=2")) {
+        return jsonRes({
+          success: true,
+          data: {
+            movies: [{ _id: "yo_ser_1", title: "Nile Shadows", type: "series" }],
+            pagination: { page: 2, limit: 100, total: 2, totalPages: 2 },
+          },
+        });
+      }
+      if (u.endsWith("/movies/yo_mov_1")) {
+        return jsonRes({
+          success: true,
+          data: {
+            _id: "yo_mov_1",
+            title: "Kampala Nights",
+            description: "Thriller set in Kampala",
+            releaseDate: "2025-04-01",
+            duration: 6600,
+            genre: "Action, Thriller",
+            cover: "/api/v1/movies/yo_mov_1/cover",
+            heroImage: "/api/v1/movies/yo_mov_1/hero",
+            stills: "/api/v1/movies/yo_mov_1/stills",
+            imdbRating: 8.1,
+            imdbRatingCount: 420,
+            country: "Uganda",
+            type: "movie",
+            vjName: "VJ Junior",
+            cast: [{ name: "Star One", character: "Lead", castId: "c1", avatarUrl: "/api/v1/movies/yo_mov_1/cast/0/avatar" }],
+          },
+        });
+      }
+      if (u.endsWith("/movies/yo_ser_1")) {
+        return jsonRes({
+          success: true,
+          data: {
+            _id: "yo_ser_1",
+            title: "Nile Shadows",
+            description: "Series drama",
+            releaseDate: "2024-09-12",
+            genre: ["Drama"],
+            cover: "/api/v1/movies/yo_ser_1/cover",
+            imdbRating: 8.5,
+            country: "Uganda",
+            type: "series",
+            vjName: "VJ Ice P",
+            seasons: [
+              {
+                seasonNumber: 1,
+                episodes: [
+                  { _id: "yo_ep_1", season: 1, episode: 1, title: "Origin", duration: 48, still: "/api/v1/movies/yo_ser_1/episodes/1/1/still" },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({ error: "Unmocked" }, 404);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const first = await syncYocinemaCatalog({ triggerType: "manual" });
+    expect(first.status).toBe("success");
+    expect(first.moviesSynced).toBe(1);
+    expect(first.seriesSynced).toBe(1);
+    expect(first.episodesSynced).toBe(1);
+    expect(first.newlyAdded).toBe(2);
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: syncedMovie } = await supabaseAdmin
+      .from("movies")
+      .select("id, title, poster_url, vj_name, country, duration_minutes")
+      .eq("yocinema_id", "yo_mov_1")
+      .single();
+    expect(syncedMovie?.title).toBe("Kampala Nights");
+    expect(syncedMovie?.poster_url).toContain("/api/yocinema/image?path=");
+    expect(syncedMovie?.vj_name).toBe("VJ Junior");
+    expect(syncedMovie?.duration_minutes).toBe(110);
+
+    // Seed watch history & watchlist referencing synced movie, then run sync a second time
+    const testUserId = "00000000-0000-4000-8000-000000000099";
+    await supabaseAdmin.from("watch_history").insert({
+      user_id: testUserId,
+      movie_id: syncedMovie!.id,
+      position_seconds: 345,
+      duration_seconds: 6600,
+    });
+    await supabaseAdmin.from("watchlist").insert({
+      user_id: testUserId,
+      movie_id: syncedMovie!.id,
+    });
+
+    const second = await syncYocinemaCatalog({ triggerType: "scheduled" });
+    expect(second.status).toBe("success");
+    expect(second.newlyAdded).toBe(0);
+
+    const { data: allYoMovies } = await supabaseAdmin
+      .from("movies")
+      .select("id")
+      .eq("yocinema_id", "yo_mov_1");
+    expect(allYoMovies).toHaveLength(1);
+
+    const { data: preservedHistory } = await supabaseAdmin
+      .from("watch_history")
+      .select("position_seconds")
+      .eq("user_id", testUserId)
+      .eq("movie_id", syncedMovie!.id)
+      .single();
+    expect(preservedHistory?.position_seconds).toBe(345);
+
+    const { data: preservedWatchlist } = await supabaseAdmin
+      .from("watchlist")
+      .select("id")
+      .eq("user_id", testUserId)
+      .eq("movie_id", syncedMovie!.id);
+    expect(preservedWatchlist).toHaveLength(1);
+  });
+
+  it("enforces active, cancelled-unexpired, and expired subscription access rules", async () => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const future = new Date(Date.now() + 3 * 86400_000).toISOString();
+    const past = new Date(Date.now() - 86400_000).toISOString();
+
+    const activeUser = "00000000-0000-4000-8000-000000000101";
+    const cancelledButValidUser = "00000000-0000-4000-8000-000000000102";
+    const expiredUser = "00000000-0000-4000-8000-000000000103";
+
+    await supabaseAdmin.from("subscriptions").insert([
+      { user_id: activeUser, plan_id: "p1", plan_name: "Weekly", expires_at: future },
+      { user_id: cancelledButValidUser, plan_id: "p1", plan_name: "Weekly", cancelled_at: new Date().toISOString(), expires_at: future },
+      { user_id: expiredUser, plan_id: "p1", plan_name: "Weekly", expires_at: past },
+    ]);
+
+    expect(await hasPremiumAccess(supabaseAdmin, activeUser)).toBe(true);
+    expect(await hasPremiumAccess(supabaseAdmin, cancelledButValidUser)).toBe(true);
+    expect(await hasPremiumAccess(supabaseAdmin, expiredUser)).toBe(false);
+
+    const ticket = signPlaybackTicket({
+      yocinemaId: "yo_mov_1",
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    expect(ticket.split(".")).toHaveLength(2);
+  });
+});

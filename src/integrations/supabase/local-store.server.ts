@@ -1,0 +1,606 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+interface LocalUser {
+  id: string;
+  email: string;
+  passwordHash: string;
+  user_metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+interface LocalDbState {
+  users: LocalUser[];
+  profiles: Row[];
+  user_roles: Row[];
+  genres: Row[];
+  categories: Row[];
+  movies: Row[];
+  movie_genres: Row[];
+  movie_categories: Row[];
+  series: Row[];
+  episodes: Row[];
+  media_sources: Row[];
+  subscription_plans: Row[];
+  payments: Row[];
+  subscriptions: Row[];
+  watch_history: Row[];
+  watchlist: Row[];
+  free_previews: Row[];
+  yocinema_sync_logs: Row[];
+}
+
+function getDbFile() {
+  return process.env["MOVIESTREAM_LOCAL_DB_FILE"] || path.join("/tmp", "moviestream-local-db.json");
+}
+const TOKEN_SECRET = process.env["LOCAL_AUTH_SECRET"] || "moviestream-local-dev-secret-key";
+
+function uuid() {
+  return crypto.randomUUID();
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 32).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const [salt, hash] = stored.split(":");
+  if (!salt || !hash) return false;
+  const derived = crypto.scryptSync(password, salt, 32).toString("hex");
+  return crypto.timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(derived, "hex"));
+}
+
+export function createLocalToken(user: { id: string; email: string }): string {
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const p = Buffer.from(
+    JSON.stringify({
+      sub: user.id,
+      email: user.email,
+      exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
+    }),
+  ).toString("base64url");
+  const s = crypto.createHmac("sha256", TOKEN_SECRET).update(`${h}.${p}`).digest("base64url");
+  return `${h}.${p}.${s}`;
+}
+
+export function verifyLocalToken(token: string): { sub: string; email: string } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [h, p, s] = parts;
+  if (!h || !p || !s) return null;
+  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(`${h}.${p}`).digest("base64url");
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(s), Buffer.from(expected))) return null;
+    const payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8")) as {
+      sub?: string;
+      email?: string;
+      exp?: number;
+    };
+    if (!payload.sub || (payload.exp && payload.exp < Math.floor(Date.now() / 1000))) return null;
+    return { sub: payload.sub, email: payload.email ?? "" };
+  } catch {
+    return null;
+  }
+}
+
+function createInitialState(): LocalDbState {
+  const genres: Row[] = [
+    { id: uuid(), name: "Action", slug: "action" },
+    { id: uuid(), name: "Comedy", slug: "comedy" },
+    { id: uuid(), name: "Romance", slug: "romance" },
+    { id: uuid(), name: "Horror", slug: "horror" },
+    { id: uuid(), name: "Drama", slug: "drama" },
+    { id: uuid(), name: "Sci-Fi", slug: "sci-fi" },
+    { id: uuid(), name: "Thriller", slug: "thriller" },
+  ];
+
+  const categories: Row[] = [
+    { id: uuid(), name: "African Movies", slug: "african", description: "Stories from across the continent" },
+    { id: uuid(), name: "Trending", slug: "trending", description: "What everyone is watching right now" },
+    { id: uuid(), name: "Staff Picks", slug: "staff-picks", description: "Hand-picked by the MovieStream team" },
+  ];
+
+  const subscription_plans: Row[] = [
+    {
+      id: uuid(),
+      code: "weekly",
+      name: "Weekly",
+      price_ugx: 3000,
+      duration_days: 7,
+      description: "",
+      features: ["Access to the movie library", "HD streaming where available", "Valid for 7 days"],
+      is_recommended: false,
+      active: true,
+      sort_order: 1,
+    },
+    {
+      id: uuid(),
+      code: "monthly",
+      name: "Monthly",
+      price_ugx: 12000,
+      duration_days: 30,
+      description: "",
+      features: ["Access to the movie library", "HD streaming where available", "Valid for 30 days"],
+      is_recommended: true,
+      active: true,
+      sort_order: 2,
+    },
+    {
+      id: uuid(),
+      code: "yearly",
+      name: "Yearly",
+      price_ugx: 100000,
+      duration_days: 365,
+      description: "",
+      features: ["Access to the movie library", "HD streaming where available", "Valid for 365 days"],
+      is_recommended: false,
+      active: true,
+      sort_order: 3,
+    },
+  ];
+
+  return {
+    users: [],
+    profiles: [],
+    user_roles: [],
+    genres,
+    categories,
+    movies: [],
+    movie_genres: [],
+    movie_categories: [],
+    series: [],
+    episodes: [],
+    media_sources: [],
+    subscription_plans,
+    payments: [],
+    subscriptions: [],
+    watch_history: [],
+    watchlist: [],
+    free_previews: [],
+    yocinema_sync_logs: [],
+  };
+}
+
+let cachedState: LocalDbState | null = null;
+let cachedDbFile: string | null = null;
+
+function loadState(): LocalDbState {
+  const dbFile = getDbFile();
+  if (cachedState && cachedDbFile === dbFile && fs.existsSync(dbFile)) return cachedState;
+  try {
+    if (fs.existsSync(dbFile)) {
+      const parsed = JSON.parse(fs.readFileSync(dbFile, "utf8")) as Partial<LocalDbState>;
+      const base = createInitialState();
+      cachedState = { ...base, ...parsed };
+      cachedDbFile = dbFile;
+      return cachedState;
+    }
+  } catch {
+    // ignore corrupted local cache
+  }
+  cachedState = createInitialState();
+  cachedDbFile = dbFile;
+  saveState(cachedState);
+  return cachedState;
+}
+
+function saveState(state: LocalDbState) {
+  const dbFile = getDbFile();
+  cachedState = state;
+  cachedDbFile = dbFile;
+  try {
+    fs.writeFileSync(dbFile, JSON.stringify(state), "utf8");
+  } catch {
+    // ignore read-only fs errors
+  }
+}
+
+export type QueryOp = {
+  table: keyof LocalDbState;
+  action: "select" | "insert" | "update" | "upsert" | "delete";
+  select?: string;
+  selectOptions?: { count?: string; head?: boolean };
+  payload?: unknown;
+  upsertOptions?: { onConflict?: string };
+  filters: Array<{
+    op: "eq" | "neq" | "gt" | "lt" | "gte" | "lte" | "in" | "is" | "not";
+    col: string;
+    val: unknown;
+    subOp?: string;
+  }>;
+  orders: Array<{ col: string; ascending: boolean }>;
+  limit?: number;
+  single?: boolean;
+  maybeSingle?: boolean;
+};
+
+function matchesFilter(row: Row, f: QueryOp["filters"][number]): boolean {
+  const v = row[f.col];
+  switch (f.op) {
+    case "eq":
+      return v === f.val;
+    case "neq":
+      return v !== f.val;
+    case "gt":
+      return (v as string | number) > (f.val as string | number);
+    case "lt":
+      return (v as string | number) < (f.val as string | number);
+    case "gte":
+      return (v as string | number) >= (f.val as string | number);
+    case "lte":
+      return (v as string | number) <= (f.val as string | number);
+    case "in":
+      return Array.isArray(f.val) && f.val.includes(v);
+    case "is":
+      return v === f.val;
+    case "not":
+      if (f.subOp === "is") return v !== f.val;
+      return v !== f.val;
+    default:
+      return true;
+  }
+}
+
+function enrichRow(state: LocalDbState, table: string, row: Row, selectStr?: string): Row {
+  if (!selectStr) return { ...row };
+  const out: Row = { ...row };
+
+  if (table === "movies") {
+    if (selectStr.includes("movie_genres")) {
+      out["movie_genres"] = state.movie_genres
+        .filter((mg) => mg["movie_id"] === row["id"])
+        .map((mg) => ({ genres: state.genres.find((g) => g["id"] === mg["genre_id"]) ?? null }));
+    }
+    if (selectStr.includes("movie_categories")) {
+      out["movie_categories"] = state.movie_categories
+        .filter((mc) => mc["movie_id"] === row["id"])
+        .map((mc) => ({ categories: state.categories.find((c) => c["id"] === mc["category_id"]) ?? null }));
+    }
+  } else if (table === "series") {
+    if (selectStr.includes("episodes")) {
+      out["episodes"] = state.episodes.filter((e) => e["series_id"] === row["id"]).map((e) => ({ ...e }));
+    }
+  } else if (table === "episodes") {
+    if (selectStr.includes("series")) {
+      const s = state.series.find((x) => x["id"] === row["series_id"]);
+      out["series"] = s
+        ? {
+            ...s,
+            episodes: selectStr.includes("episodes")
+              ? state.episodes.filter((e) => e["series_id"] === s["id"]).map((e) => ({ ...e }))
+              : undefined,
+          }
+        : null;
+    }
+  } else if (table === "watch_history") {
+    if (selectStr.includes("movies")) {
+      const m = row["movie_id"] ? state.movies.find((x) => x["id"] === row["movie_id"]) : null;
+      out["movies"] = m ? enrichRow(state, "movies", m, selectStr) : null;
+    }
+    if (selectStr.includes("episodes")) {
+      const ep = row["episode_id"] ? state.episodes.find((x) => x["id"] === row["episode_id"]) : null;
+      out["episodes"] = ep ? enrichRow(state, "episodes", ep, "series") : null;
+    }
+  } else if (table === "watchlist") {
+    if (selectStr.includes("movies")) {
+      const m = state.movies.find((x) => x["id"] === row["movie_id"]);
+      out["movies"] = m ? enrichRow(state, "movies", m, selectStr) : null;
+    }
+  } else if (table === "subscriptions" || table === "payments") {
+    if (selectStr.includes("subscription_plans")) {
+      out["subscription_plans"] = state.subscription_plans.find((p) => p["id"] === row["plan_id"]) ?? null;
+    }
+  }
+  return out;
+}
+
+function defaultCols(table: string, row: Row): Row {
+  const now = new Date().toISOString();
+  const base: Row = { ...row };
+  if (!base["id"] && table !== "movie_genres" && table !== "movie_categories") {
+    base["id"] = uuid();
+  }
+  if (
+    !base["created_at"] &&
+    ["movies", "series", "episodes", "media_sources", "payments", "subscriptions", "watchlist", "free_previews", "profiles"].includes(table)
+  ) {
+    base["created_at"] = now;
+  }
+  if (!base["updated_at"] && ["movies", "payments", "profiles", "watch_history"].includes(table)) {
+    base["updated_at"] = now;
+  }
+  if (table === "payments" && !base["reference"]) {
+    base["reference"] = uuid();
+  }
+  if (table === "movies") {
+    base["cast_members"] ??= [];
+    base["qualities"] ??= ["480p", "720p"];
+    base["published"] ??= true;
+    base["is_featured"] ??= false;
+    base["view_count"] ??= 0;
+    base["rating"] ??= 7.0;
+    base["release_year"] ??= 2024;
+    base["duration_minutes"] ??= 90;
+    base["age_rating"] ??= "PG-13";
+    base["country"] ??= "";
+    base["vj_name"] ??= "";
+    base["imdb_rating_count"] ??= 0;
+    base["stills_url"] ??= "";
+    base["cast_details"] ??= [];
+    base["crew"] ??= {};
+  }
+  if (table === "series") {
+    base["cast_members"] ??= [];
+    base["published"] ??= true;
+    base["is_featured"] ??= false;
+    base["rating"] ??= 7.0;
+    base["release_year"] ??= 2024;
+    base["age_rating"] ??= "PG-13";
+    base["genre"] ??= "Drama";
+    base["country"] ??= "";
+    base["vj_name"] ??= "";
+    base["imdb_rating_count"] ??= 0;
+    base["cast_details"] ??= [];
+    base["crew"] ??= {};
+  }
+  if (table === "yocinema_sync_logs") {
+    base["started_at"] ??= now;
+    base["status"] ??= "running";
+    base["trigger_type"] ??= "manual";
+    base["movies_synced"] ??= 0;
+    base["series_synced"] ??= 0;
+    base["episodes_synced"] ??= 0;
+    base["newly_added"] ??= 0;
+    base["errors"] ??= [];
+  }
+  return base;
+}
+
+export function executeLocalQuery(q: QueryOp): {
+  data: unknown;
+  error: { message: string; code?: string } | null;
+  count?: number | null;
+} {
+  const state = loadState();
+  const tableRows = state[q.table] as Row[] | undefined;
+  if (!tableRows) {
+    return { data: null, error: { message: `Table ${String(q.table)} not found` } };
+  }
+
+  if (q.action === "select") {
+    let rows = tableRows.filter((r) => q.filters.every((f) => matchesFilter(r, f)));
+    for (let i = q.orders.length - 1; i >= 0; i--) {
+      const ord = q.orders[i]!;
+      rows = [...rows].sort((a, b) => {
+        const av = a[ord.col];
+        const bv = b[ord.col];
+        if (av === bv) return 0;
+        if (av == null) return 1;
+        if (bv == null) return -1;
+        const cmp = av < bv ? -1 : 1;
+        return ord.ascending ? cmp : -cmp;
+      });
+    }
+    const count = rows.length;
+    if (typeof q.limit === "number") rows = rows.slice(0, q.limit);
+    const enriched = rows.map((r) => enrichRow(state, String(q.table), r, q.select));
+    if (q.single) {
+      if (enriched.length === 0) return { data: null, error: { message: "Row not found", code: "PGRST116" } };
+      return { data: enriched[0], error: null, count };
+    }
+    if (q.maybeSingle) {
+      return { data: enriched[0] ?? null, error: null, count };
+    }
+    return { data: q.selectOptions?.head ? null : enriched, error: null, count };
+  }
+
+  if (q.action === "insert") {
+    const rawList = (Array.isArray(q.payload) ? q.payload : [q.payload]) as Row[];
+    const items = rawList.map((item) => defaultCols(String(q.table), item));
+    tableRows.push(...items);
+    saveState(state);
+    const enriched = items.map((r) => enrichRow(state, String(q.table), r, q.select));
+    if (q.single) return { data: enriched[0], error: null };
+    if (q.maybeSingle) return { data: enriched[0] ?? null, error: null };
+    return { data: q.select ? enriched : null, error: null };
+  }
+
+  if (q.action === "upsert") {
+    const conflictCols = (q.upsertOptions?.onConflict ?? "id").split(",").map((s) => s.trim());
+    const items = (Array.isArray(q.payload) ? q.payload : [q.payload]) as Row[];
+    const results: Row[] = [];
+    for (const raw of items) {
+      const idx = tableRows.findIndex((existing) => conflictCols.every((c) => existing[c] != null && existing[c] === raw[c]));
+      if (idx >= 0) {
+        tableRows[idx] = { ...tableRows[idx], ...raw, updated_at: new Date().toISOString() };
+        results.push(tableRows[idx]!);
+      } else {
+        const created = defaultCols(String(q.table), raw);
+        tableRows.push(created);
+        results.push(created);
+      }
+    }
+    saveState(state);
+    const enriched = results.map((r) => enrichRow(state, String(q.table), r, q.select));
+    if (q.single) return { data: enriched[0], error: null };
+    if (q.maybeSingle) return { data: enriched[0] ?? null, error: null };
+    return { data: q.select ? enriched : null, error: null };
+  }
+
+  if (q.action === "update") {
+    const updated: Row[] = [];
+    const patch = (q.payload ?? {}) as Row;
+    for (let i = 0; i < tableRows.length; i++) {
+      const r = tableRows[i]!;
+      if (q.filters.every((f) => matchesFilter(r, f))) {
+        tableRows[i] = { ...r, ...patch };
+        updated.push(tableRows[i]!);
+      }
+    }
+    saveState(state);
+    const enriched = updated.map((r) => enrichRow(state, String(q.table), r, q.select));
+    if (q.single) {
+      if (!enriched[0]) return { data: null, error: { message: "Row not found", code: "PGRST116" } };
+      return { data: enriched[0], error: null };
+    }
+    if (q.maybeSingle) return { data: enriched[0] ?? null, error: null };
+    return { data: q.select ? enriched : null, error: null };
+  }
+
+  if (q.action === "delete") {
+    const deleted: Row[] = [];
+    const kept: Row[] = [];
+    for (const r of tableRows) {
+      if (q.filters.every((f) => matchesFilter(r, f))) deleted.push(r);
+      else kept.push(r);
+    }
+    (state[q.table] as Row[]) = kept;
+    if (q.table === "movies") {
+      const ids = new Set(deleted.map((d) => d["id"]));
+      state.movie_genres = state.movie_genres.filter((x) => !ids.has(x["movie_id"]));
+      state.movie_categories = state.movie_categories.filter((x) => !ids.has(x["movie_id"]));
+      state.media_sources = state.media_sources.filter((x) => !ids.has(x["movie_id"]));
+    } else if (q.table === "series") {
+      const ids = new Set(deleted.map((d) => d["id"]));
+      const epIds = new Set(state.episodes.filter((e) => ids.has(e["series_id"])).map((e) => e["id"]));
+      state.episodes = state.episodes.filter((e) => !ids.has(e["series_id"]));
+      state.media_sources = state.media_sources.filter((m) => !epIds.has(m["episode_id"]));
+    } else if (q.table === "episodes") {
+      const epIds = new Set(deleted.map((d) => d["id"]));
+      state.media_sources = state.media_sources.filter((m) => !epIds.has(m["episode_id"]));
+    }
+    saveState(state);
+    return { data: q.select ? deleted : null, error: null };
+  }
+
+  return { data: null, error: null };
+}
+
+export function executeLocalRpc(fn: string, args: Record<string, unknown>) {
+  const state = loadState();
+  if (fn === "has_role") {
+    const exists = state.user_roles.some(
+      (r) => r["user_id"] === args["_user_id"] && r["role"] === args["_role"],
+    );
+    return { data: exists, error: null };
+  }
+  return { data: null, error: { message: `RPC ${fn} not found` } };
+}
+
+export function executeLocalAuth(action: string, payload: Record<string, unknown>, token?: string) {
+  const state = loadState();
+  const now = new Date().toISOString();
+
+  if (action === "signUp") {
+    const email = String(payload["email"] ?? "").trim().toLowerCase();
+    const password = String(payload["password"] ?? "");
+    const options = (payload["options"] ?? {}) as { data?: Record<string, unknown> };
+    const meta = options.data ?? {};
+    if (!email || !password) return { data: { user: null, session: null }, error: { message: "Email and password required" } };
+    if (state.users.some((u) => u.email === email)) {
+      return { data: { user: null, session: null }, error: { message: "User already registered" } };
+    }
+    const id = uuid();
+    const user: LocalUser = {
+      id,
+      email,
+      passwordHash: hashPassword(password),
+      user_metadata: meta,
+      created_at: now,
+    };
+    state.users.push(user);
+    state.profiles.push({
+      id,
+      full_name: String(meta["full_name"] ?? meta["name"] ?? ""),
+      phone: String(meta["phone"] ?? ""),
+      email,
+      avatar_url: null,
+      created_at: now,
+      updated_at: now,
+    });
+    state.user_roles.push({ id: uuid(), user_id: id, role: "user" });
+    if (!state.user_roles.some((r) => r["role"] === "admin")) {
+      state.user_roles.push({ id: uuid(), user_id: id, role: "admin" });
+    }
+    saveState(state);
+    const access_token = createLocalToken({ id, email });
+    const sessionUser = { id, email, user_metadata: meta, created_at: now, app_metadata: {}, aud: "authenticated" };
+    return {
+      data: {
+        user: sessionUser,
+        session: { access_token, token_type: "bearer", expires_in: 604800, refresh_token: access_token, user: sessionUser },
+      },
+      error: null,
+    };
+  }
+
+  if (action === "signInWithPassword") {
+    const email = String(payload["email"] ?? "").trim().toLowerCase();
+    const password = String(payload["password"] ?? "");
+    const user = state.users.find((u) => u.email === email);
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      return { data: { user: null, session: null }, error: { message: "Invalid login credentials" } };
+    }
+    const access_token = createLocalToken({ id: user.id, email: user.email });
+    const sessionUser = {
+      id: user.id,
+      email: user.email,
+      user_metadata: user.user_metadata,
+      created_at: user.created_at,
+      app_metadata: {},
+      aud: "authenticated",
+    };
+    return {
+      data: {
+        user: sessionUser,
+        session: { access_token, token_type: "bearer", expires_in: 604800, refresh_token: access_token, user: sessionUser },
+      },
+      error: null,
+    };
+  }
+
+  if (action === "getUser") {
+    const t = (payload["jwt"] as string | undefined) || token;
+    const claims = t ? verifyLocalToken(t) : null;
+    if (!claims) return { data: { user: null }, error: { message: "Invalid token" } };
+    const user = state.users.find((u) => u.id === claims.sub);
+    if (!user) return { data: { user: null }, error: { message: "User not found" } };
+    return {
+      data: {
+        user: {
+          id: user.id,
+          email: user.email,
+          user_metadata: user.user_metadata,
+          created_at: user.created_at,
+          app_metadata: {},
+          aud: "authenticated",
+        },
+      },
+      error: null,
+    };
+  }
+
+  if (action === "updateUser") {
+    const claims = token ? verifyLocalToken(token) : null;
+    if (!claims) return { data: { user: null }, error: { message: "Unauthorized" } };
+    const user = state.users.find((u) => u.id === claims.sub);
+    if (!user) return { data: { user: null }, error: { message: "User not found" } };
+    if (payload["password"]) {
+      user.passwordHash = hashPassword(String(payload["password"]));
+      saveState(state);
+    }
+    return { data: { user: { id: user.id, email: user.email } }, error: null };
+  }
+
+  if (action === "resetPasswordForEmail") {
+    return { data: {}, error: null };
+  }
+
+  return { data: null, error: null };
+}
