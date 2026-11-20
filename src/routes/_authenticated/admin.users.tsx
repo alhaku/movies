@@ -42,9 +42,9 @@ function AdminUsers() {
   const list = (data ?? []).filter((u) => `${u.full_name} ${u.email} ${u.phone}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-3"><h1 className="text-5xl">Users</h1><Input placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} className="w-60 bg-surface" /></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><h1 className="text-3xl sm:text-5xl">Users</h1><Input placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full bg-surface sm:w-60" /></div>
       <div className="overflow-x-auto rounded-xl border border-border">
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[640px] text-sm">
           <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Name</th><th className="p-3">Email</th><th className="p-3">Phone</th><th className="p-3">Joined</th><th className="p-3">Subscription</th><th className="p-3">Admin</th></tr></thead>
           <tbody>
             {list.map((u) => {

@@ -34,10 +34,10 @@ function readForm(e: FormEvent<HTMLFormElement>) {
 function PlanForm({ plan, onSubmit, onDelete, submitLabel }: { plan?: Plan; onSubmit: (e: FormEvent<HTMLFormElement>) => void; onDelete?: () => void; submitLabel: string }) {
   const d = daysToDuration(plan?.duration_days ?? 30);
   return (
-    <form onSubmit={onSubmit} className="space-y-3 rounded-2xl border border-border bg-surface p-5">
+    <form onSubmit={onSubmit} className="min-w-0 space-y-3 rounded-2xl border border-border bg-surface p-4 sm:p-5">
       <div className="space-y-1.5"><Label>Name</Label><Input name="name" required defaultValue={plan?.name} className="bg-background" /></div>
       <div className="space-y-1.5"><Label>Description</Label><Textarea name="description" rows={2} defaultValue={plan?.description} className="bg-background" /></div>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <div className="space-y-1.5"><Label>Price (UGX)</Label><Input name="price" type="number" required min={500} defaultValue={plan?.price_ugx} className="bg-background" /></div>
         <div className="space-y-1.5"><Label>Length</Label><Input name="amount" type="number" required min={1} defaultValue={d.amount} className="bg-background" /></div>
         <div className="space-y-1.5"><Label>Unit</Label>
@@ -67,7 +67,7 @@ function AdminPlans() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-5xl">Subscription plans</h1>
+        <h1 className="text-3xl sm:text-5xl">Subscription plans</h1>
         <Button variant="hero" onClick={() => setAdding((a) => !a)}><Plus /> {adding ? "Close" : "New plan"}</Button>
       </div>
       <p className="text-sm text-muted-foreground">Changes apply to new purchases. People who already paid keep the terms they bought.</p>

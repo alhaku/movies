@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { FREE_PREVIEW_SECONDS, nextPreviewUsage } from "./subscription-rules";
+import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
 export type StreamResult =
   | {
@@ -15,7 +15,20 @@ export type StreamResult =
     }
   | { ok: false; reason: "preview-used" | "not-found" | "provider-error"; message?: string };
 
+export type ViewingAccessStatus = {
+  hasUnlimitedAccess: boolean;
+  reason: "admin" | "active" | "expired" | "unconfirmed-payment" | "none";
+  expiresAt: string | null;
+  previewRemaining: number | null;
+  previewLimitSeconds: number;
+};
+
 const target = z.union([z.object({ movieId: z.string().uuid() }), z.object({ episodeId: z.string().uuid() })]);
+const beatInput = z.object({
+  movieId: z.string().uuid().optional(),
+  episodeId: z.string().uuid().optional(),
+  action: z.enum(["start", "tick", "pause"]).optional(),
+});
 
 function appendStreamToken(rawUrl: string, token: string): string {
   const u = new URL(rawUrl);
@@ -24,24 +37,39 @@ function appendStreamToken(rawUrl: string, token: string): string {
   return u.toString();
 }
 
-/** Premium users get the full stream; free users get a 2-minute preview tracked on the server. */
+/** Server-verified viewing access & remaining free-preview allowance (never trusts client storage). */
+export const getViewingAccessStatus = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<ViewingAccessStatus> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
+    const verification = await verifyActiveSubscription(supabaseAdmin, context.userId);
+    const previewRemaining = verification.hasUnlimitedAccess
+      ? null
+      : await getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+
+    return {
+      hasUnlimitedAccess: verification.hasUnlimitedAccess,
+      reason: verification.reason,
+      expiresAt: verification.expiresAt,
+      previewRemaining,
+      previewLimitSeconds: FREE_PREVIEW_SECONDS,
+    };
+  });
+
+/** Premium users get the full stream; free users get a cumulative 2-minute preview tracked on the server. */
 export const getStream = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data, context }): Promise<StreamResult> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { hasPremiumAccess, contentKey } = await import("./access.server");
-    const premium = await hasPremiumAccess(supabaseAdmin, context.userId);
+    const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
+    const verification = await verifyActiveSubscription(supabaseAdmin, context.userId);
+    const premium = verification.hasUnlimitedAccess;
 
     let previewRemaining: number | null = null;
     if (!premium) {
-      const { data: row } = await supabaseAdmin
-        .from("free_previews")
-        .select("seconds_used")
-        .eq("user_id", context.userId)
-        .eq("content_key", contentKey(data))
-        .maybeSingle();
-      previewRemaining = FREE_PREVIEW_SECONDS - (row?.seconds_used ?? 0);
+      previewRemaining = await getRemainingPreviewSeconds(supabaseAdmin, context.userId);
       if (previewRemaining <= 0) return { ok: false, reason: "preview-used" };
     }
 
@@ -64,36 +92,50 @@ export const getStream = createServerFn({ method: "POST" })
         };
       }
       provider = "yocinema";
-      const previewTtl = premium
-        ? undefined
-        : Math.max(120, Math.min(300, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 60));
 
-      try {
-        const [{ streamToken }, streamMeta] = await Promise.all([
-          yo.createStreamToken(src.yocinema_movie_id, previewTtl),
-          (src.yocinema_season != null && src.yocinema_episode != null
-            ? yo.getEpisodeStream(src.yocinema_movie_id, src.yocinema_season, src.yocinema_episode, "translated")
-            : yo.getMovieStream(src.yocinema_movie_id, "translated")
-          ).catch(() => null),
-        ]);
-
-        const basePlay =
-          streamMeta?.streamUrl ||
-          (src.yocinema_season != null && src.yocinema_episode != null
-            ? yo.buildEpisodePlayUrl(src.yocinema_movie_id, src.yocinema_season, src.yocinema_episode, "translated")
-            : yo.buildPlayUrl(src.yocinema_movie_id, "translated"));
-
-        url = appendStreamToken(basePlay, streamToken);
-      } catch {
-        // Fallback to server-signed playback ticket proxy if stream-token fails
+      if (!premium) {
+        // Non-subscribers ALWAYS stream through our server-enforced proxy ticket so
+        // raw upstream URLs cannot be copied and every range request re-checks allowance.
         const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
+        const ticketTtl = Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
         const ticket = signPlaybackTicket({
           yocinemaId: src.yocinema_movie_id,
           season: src.yocinema_season,
           episode: src.yocinema_episode,
-          exp: Math.floor(Date.now() / 1000) + (previewTtl ?? 60 * 60 * 4),
+          userId: context.userId,
+          isFreePreview: true,
+          exp: Math.floor(Date.now() / 1000) + ticketTtl,
         });
         url = `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`;
+      } else {
+        try {
+          const [{ streamToken }, streamMeta] = await Promise.all([
+            yo.createStreamToken(src.yocinema_movie_id),
+            (src.yocinema_season != null && src.yocinema_episode != null
+              ? yo.getEpisodeStream(src.yocinema_movie_id, src.yocinema_season, src.yocinema_episode, "translated")
+              : yo.getMovieStream(src.yocinema_movie_id, "translated")
+            ).catch(() => null),
+          ]);
+
+          const basePlay =
+            streamMeta?.streamUrl ||
+            (src.yocinema_season != null && src.yocinema_episode != null
+              ? yo.buildEpisodePlayUrl(src.yocinema_movie_id, src.yocinema_season, src.yocinema_episode, "translated")
+              : yo.buildPlayUrl(src.yocinema_movie_id, "translated"));
+
+          url = appendStreamToken(basePlay, streamToken);
+        } catch {
+          const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
+          const ticket = signPlaybackTicket({
+            yocinemaId: src.yocinema_movie_id,
+            season: src.yocinema_season,
+            episode: src.yocinema_episode,
+            userId: context.userId,
+            isFreePreview: false,
+            exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
+          });
+          url = `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`;
+        }
       }
     } else {
       const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]?.replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -102,7 +144,7 @@ export const getStream = createServerFn({ method: "POST" })
         provider = "bunny";
       }
       if (src.video_path && !src.bunny_video_id) {
-        const ttl = premium ? 60 * 60 * 4 : 60 * 5;
+        const ttl = premium ? 60 * 60 * 4 : Math.max(30, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 15);
         const { data: signed } = await supabaseAdmin.storage.from("videos").createSignedUrl(src.video_path, ttl);
         if (signed?.signedUrl) {
           url = signed.signedUrl;
@@ -128,33 +170,22 @@ export const getStream = createServerFn({ method: "POST" })
     };
   });
 
-/** Free-preview heartbeat. The server counts real elapsed time, so refreshing never resets the limit. */
+/**
+ * Free-preview heartbeat. The server counts real elapsed time across the user's account,
+ * so refreshing, switching titles, or reopening the browser never resets the 2-minute limit.
+ */
 export const previewHeartbeat = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => target.parse(d))
-  .handler(async ({ data, context }): Promise<{ remaining: number }> => {
+  .inputValidator((d: unknown) => beatInput.parse(d))
+  .handler(async ({ data, context }): Promise<{ remaining: number; unlimited: boolean }> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { hasPremiumAccess, contentKey } = await import("./access.server");
-    if (await hasPremiumAccess(supabaseAdmin, context.userId)) return { remaining: Number.MAX_SAFE_INTEGER };
-    const key = contentKey(data);
-    const { data: row } = await supabaseAdmin
-      .from("free_previews")
-      .select("seconds_used, last_beat_at")
-      .eq("user_id", context.userId)
-      .eq("content_key", key)
-      .maybeSingle();
-    const now = new Date();
-    const used = nextPreviewUsage(row?.seconds_used ?? 0, row?.last_beat_at ? new Date(row.last_beat_at) : null, now);
-    await supabaseAdmin.from("free_previews").upsert(
-      { user_id: context.userId, content_key: key, seconds_used: used, last_beat_at: now.toISOString() },
-      { onConflict: "user_id,content_key" },
-    );
-    return { remaining: FREE_PREVIEW_SECONDS - used };
+    const { recordPreviewBeat } = await import("./access.server");
+    return recordPreviewBeat(supabaseAdmin, context.userId, data.action ?? "tick");
   });
 
 export type DownloadResult =
-  | { ok: true; url: string; resumable?: boolean; filename?: string }
-  | { ok: false; reason: "premium-required" | "not-available" };
+  | { ok: true; url: string; filename: string; sizeBytes: number | null; resumable?: boolean }
+  | { ok: false; reason: "premium-required" | "not-available" | "source-unavailable"; message?: string };
 
 /** Download link for premium users only (checked on the server every time). */
 export const getDownload = createServerFn({ method: "POST" })
@@ -162,40 +193,32 @@ export const getDownload = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data, context }): Promise<DownloadResult> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { hasPremiumAccess } = await import("./access.server");
-    if (!(await hasPremiumAccess(supabaseAdmin, context.userId))) return { ok: false, reason: "premium-required" };
+    const { resolveDownloadSource, signDownloadTicket } = await import("./download.server");
 
-    const q = supabaseAdmin.from("media_sources").select("*");
-    const { data: src } = await (
-      "movieId" in data ? q.eq("movie_id", data.movieId) : q.eq("episode_id", data.episodeId)
-    ).maybeSingle();
-    if (!src) return { ok: false, reason: "not-available" };
+    const resolved = await resolveDownloadSource(supabaseAdmin, context.userId, data, {
+      probeUpstream: true,
+    });
 
-    if (src.yocinema_movie_id) {
-      const yo = await import("./yocinema.server");
-      if (!yo.yocinemaConfigured()) return { ok: false, reason: "not-available" };
-      const param =
-        "movieId" in data
-          ? `movieId=${encodeURIComponent(data.movieId)}`
-          : `episodeId=${encodeURIComponent(data.episodeId)}`;
-      let filename = "moviestream-video.mp4";
-      if ("movieId" in data) {
-        const { data: m } = await supabaseAdmin.from("movies").select("slug").eq("id", data.movieId).maybeSingle();
-        if (m?.slug) filename = `${m.slug}.mp4`;
-      } else if (src.yocinema_season != null && src.yocinema_episode != null) {
-        filename = `episode-s${src.yocinema_season}e${src.yocinema_episode}.mp4`;
-      }
-      return { ok: true, url: `/api/yocinema/download?${param}`, resumable: true, filename };
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        reason: resolved.reason,
+        ...(resolved.message ? { message: resolved.message } : {}),
+      };
     }
 
-    if (src.video_path) {
-      const { data: signed } = await supabaseAdmin.storage
-        .from("videos")
-        .createSignedUrl(src.video_path, 60 * 10, { download: true });
-      if (signed?.signedUrl) return { ok: true, url: signed.signedUrl };
-    }
-    const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]?.replace(/^https?:\/\//, "").replace(/\/$/, "");
-    if (src.bunny_video_id && cdn) return { ok: true, url: `https://${cdn}/${src.bunny_video_id}/play_720p.mp4` };
-    if (src.video_url && !/\.m3u8($|\?)/i.test(src.video_url)) return { ok: true, url: src.video_url };
-    return { ok: false, reason: "not-available" };
+    const ticket = signDownloadTicket({
+      userId: context.userId,
+      ...("movieId" in data ? { movieId: data.movieId } : { episodeId: data.episodeId }),
+      filename: resolved.filename,
+      exp: Math.floor(Date.now() / 1000) + 60 * 15,
+    });
+
+    return {
+      ok: true,
+      url: `/api/download?ticket=${encodeURIComponent(ticket)}`,
+      filename: resolved.filename,
+      sizeBytes: resolved.sizeBytes,
+      resumable: true,
+    };
   });

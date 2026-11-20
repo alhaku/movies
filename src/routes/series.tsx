@@ -31,27 +31,29 @@ function SeriesList() {
         {isLoading ? <Spinner /> : data.length === 0 ? (
           <p className="py-20 text-center text-muted-foreground">No series yet. Check back soon.</p>
         ) : (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {data.map((s) => (
               <Link
                 key={s.id}
                 to="/series/$slug"
                 params={{ slug: s.slug }}
-                className="group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card transition-transform hover:scale-[1.04]"
+                className="group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card transition-transform sm:hover:scale-[1.04]"
               >
                 <img src={s.poster_url} alt={s.title} loading="lazy" className="size-full object-cover" />
                 <div className="absolute inset-0 bg-card-fade" />
                 {s.vj_name && (
-                  <span className="absolute right-2 top-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
+                  <span className="absolute right-1.5 top-1.5 max-w-[75%] truncate rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm sm:right-2 sm:top-2">
                     {s.vj_name}
                   </span>
                 )}
-                <div className="absolute bottom-0 p-3">
-                  <h3 className="font-display text-xl leading-tight">{s.title}</h3>
-                  <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-                    <Star className="size-3 fill-gold text-gold" />
-                    {Number(s.rating).toFixed(1)} · {s.episodes?.length ?? 0} eps
-                    {s.country ? ` · ${s.country}` : ""}
+                <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
+                  <h3 className="line-clamp-2 font-display text-lg leading-tight sm:text-xl">{s.title}</h3>
+                  <p className="mt-1 flex items-center gap-1 truncate text-[11px] text-muted-foreground sm:text-xs">
+                    <Star className="size-3 shrink-0 fill-gold text-gold" />
+                    <span className="truncate">
+                      {Number(s.rating).toFixed(1)} · {s.episodes?.length ?? 0} eps
+                      {s.country ? ` · ${s.country}` : ""}
+                    </span>
                   </p>
                 </div>
               </Link>

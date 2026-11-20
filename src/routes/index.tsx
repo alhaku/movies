@@ -68,7 +68,7 @@ function Home() {
   return (
     <div>
       <Hero movie={rows.featured} />
-      <div className="relative z-10 -mt-16 space-y-8">
+      <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
         {continueWatching.length > 0 && <MovieRow title="Continue Watching" movies={continueWatching} />}
         <MovieRow title="Trending Now" movies={rows.trending} loading={isLoading} />
         <MovieRow title="Latest Releases" movies={rows.latest} loading={isLoading} action={seeAll({ sort: "newest" })} />

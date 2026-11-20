@@ -72,37 +72,39 @@ function AdminSeries() {
   const selected = list.find((s) => s.id === sel);
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between"><h1 className="text-5xl">Series</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3"><h1 className="text-3xl sm:text-5xl">Series</h1>
         <Button variant="hero" onClick={() => setSf({ title: "", description: "", release_year: new Date().getFullYear(), age_rating: "PG-13", rating: 7, genre: "Drama", cast: "", poster_url: "", backdrop_url: "", trailer_url: "", is_featured: false })}><Plus /> Add series</Button>
       </div>
       {isLoading ? <Spinner /> : (
         <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             {list.map((s) => (
               <button key={s.id} onClick={() => setSel(s.id)} className={`flex w-full items-center gap-3 rounded-xl border p-2 text-left ${sel === s.id ? "border-primary bg-accent" : "border-border bg-surface"}`}>
-                <img src={s.poster_url} alt="" className="h-14 w-10 rounded object-cover" />
-                <div><p className="font-semibold">{s.title}</p><p className="text-xs text-muted-foreground">{s.episodes?.length ?? 0} episodes</p></div>
+                <img src={s.poster_url} alt="" className="h-14 w-10 shrink-0 rounded object-cover" />
+                <div className="min-w-0 flex-1"><p className="truncate font-semibold">{s.title}</p><p className="text-xs text-muted-foreground">{s.episodes?.length ?? 0} episodes</p></div>
               </button>
             ))}
             {list.length === 0 && <p className="text-sm text-muted-foreground">No series yet.</p>}
           </div>
-          <div>
-            {!selected ? <p className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground">Select a series to manage its episodes.</p> : (
+          <div className="min-w-0">
+            {!selected ? <p className="rounded-xl border border-dashed border-border p-8 text-center text-muted-foreground sm:p-10">Select a series to manage its episodes.</p> : (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="mr-auto text-3xl">{selected.title}</h2>
-                  <Button variant="secondary" onClick={() => setSf({ id: selected.id, title: selected.title, description: selected.description, release_year: selected.release_year, age_rating: selected.age_rating, rating: Number(selected.rating), genre: selected.genre, cast: selected.cast_members.join(", "), poster_url: selected.poster_url, backdrop_url: selected.backdrop_url, trailer_url: selected.trailer_url, is_featured: selected.is_featured })}><Pencil /> Edit series</Button>
-                  <Button variant="ghost" onClick={() => confirm(`Delete ${selected.title} and all its episodes?`) && delSeries.mutate(selected.id)}><Trash2 className="text-destructive" /></Button>
-                  <Button variant="hero" onClick={() => setEf({ series_id: selected.id, season_number: 1, episode_number: (episodes.data?.length ?? 0) + 1, title: "", description: "", duration_minutes: 45, thumbnail_url: "", video: { video_url: "", video_path: "", subtitle_url: "" } })}><Plus /> Add episode</Button>
+                  <h2 className="mr-auto text-2xl sm:text-3xl">{selected.title}</h2>
+                  <Button variant="secondary" size="sm" onClick={() => setSf({ id: selected.id, title: selected.title, description: selected.description, release_year: selected.release_year, age_rating: selected.age_rating, rating: Number(selected.rating), genre: selected.genre, cast: selected.cast_members.join(", "), poster_url: selected.poster_url, backdrop_url: selected.backdrop_url, trailer_url: selected.trailer_url, is_featured: selected.is_featured })}><Pencil /> Edit series</Button>
+                  <Button variant="ghost" size="icon" aria-label="Delete series" onClick={() => confirm(`Delete ${selected.title} and all its episodes?`) && delSeries.mutate(selected.id)}><Trash2 className="text-destructive" /></Button>
+                  <Button variant="hero" size="sm" onClick={() => setEf({ series_id: selected.id, season_number: 1, episode_number: (episodes.data?.length ?? 0) + 1, title: "", description: "", duration_minutes: 45, thumbnail_url: "", video: { video_url: "", video_path: "", subtitle_url: "" } })}><Plus /> Add episode</Button>
                 </div>
                 <div className="divide-y divide-border rounded-xl border border-border">
                   {(episodes.data ?? []).map((e) => (
-                    <div key={e.id} className="flex items-center gap-3 p-3 text-sm">
-                      <span className="w-16 text-muted-foreground">S{e.season_number} E{e.episode_number}</span>
-                      <span className="flex-1 font-semibold">{e.title}</span>
-                      <span className="text-muted-foreground">{e.duration_minutes}m</span>
-                      <Button size="icon" variant="ghost" onClick={() => editEp(e)} aria-label="Edit episode"><Pencil /></Button>
-                      <Button size="icon" variant="ghost" onClick={() => confirm("Delete this episode?") && delEp.mutate(e.id)} aria-label="Delete episode"><Trash2 className="text-destructive" /></Button>
+                    <div key={e.id} className="flex flex-wrap items-center gap-2 p-3 text-sm sm:flex-nowrap sm:gap-3">
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground sm:w-16 sm:text-sm">S{e.season_number} E{e.episode_number}</span>
+                      <span className="min-w-0 flex-1 truncate font-semibold">{e.title}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{e.duration_minutes}m</span>
+                      <div className="flex shrink-0 items-center">
+                        <Button size="icon" variant="ghost" onClick={() => editEp(e)} aria-label="Edit episode"><Pencil /></Button>
+                        <Button size="icon" variant="ghost" onClick={() => confirm("Delete this episode?") && delEp.mutate(e.id)} aria-label="Delete episode"><Trash2 className="text-destructive" /></Button>
+                      </div>
                     </div>
                   ))}
                   {episodes.data?.length === 0 && <p className="p-6 text-center text-muted-foreground">No episodes yet.</p>}

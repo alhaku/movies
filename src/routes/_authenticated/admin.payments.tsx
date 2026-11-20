@@ -27,8 +27,8 @@ function AdminPayments() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-5xl">Payments</h1>
-        <div className="flex items-center gap-3">
+        <h1 className="text-3xl sm:text-5xl">Payments</h1>
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 sm:w-auto sm:justify-end">
           <span className="text-sm text-muted-foreground">Confirmed: <b className="text-foreground">{formatUGX(total)}</b></span>
           <Select value={status} onValueChange={setStatus}>
             <SelectTrigger className="w-40 bg-surface"><SelectValue /></SelectTrigger>
@@ -37,7 +37,7 @@ function AdminPayments() {
         </div>
       </div>
       <div className="overflow-x-auto rounded-xl border border-border">
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[720px] text-sm">
           <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Customer</th><th className="p-3">Plan</th><th className="p-3">Amount</th><th className="p-3">Phone</th><th className="p-3">Our reference</th><th className="p-3">MarzPay ref</th><th className="p-3">Status</th></tr></thead>
           <tbody>
             {list.map((p) => (

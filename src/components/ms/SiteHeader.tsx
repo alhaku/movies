@@ -1,6 +1,18 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Menu, Search, User, LayoutDashboard, Shield, LogOut } from "lucide-react";
+import {
+  Clapperboard,
+  FolderTree,
+  Home,
+  LayoutDashboard,
+  ListVideo,
+  LogOut,
+  Menu,
+  Search,
+  Shield,
+  Tags,
+  User,
+} from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Logo } from "./Logo";
 import { Button } from "@/components/ui/button";
@@ -14,11 +26,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 
 const NAV = [
-  { to: "/", label: "Home" },
-  { to: "/movies", label: "Movies" },
-  { to: "/series", label: "Series" },
-  { to: "/categories", label: "Categories" },
-  { to: "/plans", label: "Plans" },
+  { to: "/", label: "Home", icon: Home },
+  { to: "/movies", label: "Movies", icon: Clapperboard },
+  { to: "/series", label: "Series", icon: ListVideo },
+  { to: "/categories", label: "Categories", icon: FolderTree },
+  { to: "/plans", label: "Plans", icon: Tags },
 ] as const;
 
 export function SiteHeader() {
@@ -33,7 +45,7 @@ export function SiteHeader() {
   useEffect(() => {
     const on = () => setScrolled(window.scrollY > 20);
     on();
-    window.addEventListener("scroll", on);
+    window.addEventListener("scroll", on, { passive: true });
     return () => window.removeEventListener("scroll", on);
   }, []);
 
@@ -48,12 +60,12 @@ export function SiteHeader() {
     <header
       className={cn(
         "fixed inset-x-0 top-0 z-50 transition-all duration-300",
-        scrolled ? "bg-background/90 backdrop-blur-xl border-b border-border" : "bg-gradient-to-b from-background/90 to-transparent",
+        scrolled ? "border-b border-border bg-background/95 backdrop-blur-xl" : "bg-gradient-to-b from-background/95 to-transparent",
       )}
     >
-      <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-6 px-4 md:px-8">
-        <Logo />
-        <nav className="hidden items-center gap-1 lg:flex">
+      <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-2 px-3 sm:gap-4 sm:px-4 md:px-8 lg:gap-6">
+        <Logo className="shrink-0" />
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
           {NAV.map((n) => (
             <Link
               key={n.to}
@@ -66,22 +78,25 @@ export function SiteHeader() {
             </Link>
           ))}
         </nav>
-        <div className="ml-auto flex items-center gap-2">
-          <Button asChild variant="ghost" size="icon" aria-label="Search">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <Button asChild variant="ghost" size="icon" aria-label="Search" className="size-10">
             <Link to="/search" search={{}}>
-              <Search />
+              <Search className="size-5" />
             </Link>
           </Button>
           {user ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="glass" size="icon" aria-label="Account menu" className="relative">
-                  <User />
+                <Button variant="glass" size="icon" aria-label="Account menu" className="relative size-10">
+                  <User className="size-5" />
                   {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuLabel className="flex items-center gap-1.5 truncate">{premium && <PremiumCrown />}<span className="truncate">{user.email}</span></DropdownMenuLabel>
+                <DropdownMenuLabel className="flex items-center gap-1.5 truncate">
+                  {premium && <PremiumCrown />}
+                  <span className="truncate">{user.email}</span>
+                </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => navigate({ to: "/account" })}>
                   <LayoutDashboard className="mr-2 size-4" /> My account
@@ -104,27 +119,88 @@ export function SiteHeader() {
           )}
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="lg:hidden" aria-label="Open menu">
-                <Menu />
+              <Button variant="ghost" size="icon" className="size-10 lg:hidden" aria-label="Open menu">
+                <Menu className="size-5" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="right" className="w-72">
-              <SheetTitle className="sr-only">Menu</SheetTitle>
-              <div className="mt-8 flex flex-col gap-1">
+            <SheetContent side="right" className="flex w-72 max-w-[85vw] flex-col p-5">
+              <SheetTitle className="sr-only">Navigation menu</SheetTitle>
+              <div className="mb-4 border-b border-border pb-4 pr-8">
+                <Logo />
+                {user && (
+                  <p className="mt-2 flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                    {premium && <PremiumCrown />}
+                    <span className="truncate">{user.email}</span>
+                  </p>
+                )}
+              </div>
+              <nav className="flex flex-1 flex-col gap-1 overflow-y-auto" aria-label="Mobile navigation">
                 {NAV.map((n) => (
-                  <Link onClick={close} key={n.to} to={n.to} className="rounded-md px-3 py-3 text-lg hover:bg-accent">
+                  <Link
+                    onClick={close}
+                    key={n.to}
+                    to={n.to}
+                    activeOptions={{ exact: n.to === "/" }}
+                    className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    activeProps={{ className: "bg-accent text-foreground font-semibold" }}
+                  >
+                    <n.icon className="size-4 shrink-0" />
                     {n.label}
                   </Link>
                 ))}
-                <Link onClick={close} to="/search" search={{}} className="rounded-md px-3 py-3 text-lg hover:bg-accent">Search</Link>
-                {user ? (
+                <Link
+                  onClick={close}
+                  to="/search"
+                  search={{}}
+                  className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  activeProps={{ className: "bg-accent text-foreground font-semibold" }}
+                >
+                  <Search className="size-4 shrink-0" />
+                  Search
+                </Link>
+                {user && (
                   <>
-                    <Link onClick={close} to="/account" className="rounded-md px-3 py-3 text-lg hover:bg-accent">My account</Link>
-                    {isAdmin && <Link onClick={close} to="/admin" className="rounded-md px-3 py-3 text-lg hover:bg-accent">Admin</Link>}
-                    <button onClick={() => { close(); signOut(); }} className="rounded-md px-3 py-3 text-left text-lg hover:bg-accent">Log out</button>
+                    <div className="my-2 border-t border-border" />
+                    <Link
+                      onClick={close}
+                      to="/account"
+                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      activeProps={{ className: "bg-accent text-foreground font-semibold" }}
+                    >
+                      <LayoutDashboard className="size-4 shrink-0" />
+                      My account
+                    </Link>
+                    {isAdmin && (
+                      <Link
+                        onClick={close}
+                        to="/admin"
+                        className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        activeProps={{ className: "bg-accent text-foreground font-semibold" }}
+                      >
+                        <Shield className="size-4 shrink-0" />
+                        Admin dashboard
+                      </Link>
+                    )}
                   </>
+                )}
+              </nav>
+              <div className="mt-4 border-t border-border pt-4">
+                {user ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="min-h-[44px] w-full justify-center"
+                    onClick={() => {
+                      close();
+                      void signOut();
+                    }}
+                  >
+                    <LogOut className="size-4" /> Log out
+                  </Button>
                 ) : (
-                  <Button asChild variant="hero" className="mt-4"><Link onClick={close} to="/auth">Login</Link></Button>
+                  <Button asChild variant="hero" className="min-h-[44px] w-full">
+                    <Link onClick={close} to="/auth">Login / Register</Link>
+                  </Button>
                 )}
               </div>
             </SheetContent>

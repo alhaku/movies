@@ -89,7 +89,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     // twitter:image here: every page without its own would inherit the root's preview image.
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { title: "MovieStream — Premium Movie Streaming" },
       { name: "description", content: "Stream premium movies and series in HD. Subscribe in UGX with mobile money." },
       { name: "author", content: "MovieStream" },
@@ -172,7 +172,7 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         {!bare && <SiteHeader />}
-        <main className="min-h-screen">
+        <main className="min-h-screen w-full overflow-x-clip">
           {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
           <Outlet />
         </main>

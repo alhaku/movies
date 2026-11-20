@@ -1,18 +1,38 @@
+import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Link } from "@tanstack/react-router";
-import { useRef, useState } from "react";
-import { Crown, Download, Lock, Pause, RotateCw } from "lucide-react";
+import { useState, type MouseEvent } from "react";
+import { Check, Crown, Download, Loader2, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useAuth, useSubscription } from "@/hooks/use-auth";
 import { isSubscriptionActive } from "@/lib/subscription-rules";
-import { getDownload } from "@/lib/stream.functions";
+import { getDownload, getViewingAccessStatus } from "@/lib/stream.functions";
 import { cn } from "@/lib/utils";
+
+function formatFileSize(bytes: number | null | undefined): string | null {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+}
 
 /** True when the signed-in user currently has premium (cancelled subs count until expiry). */
 export function usePremium() {
-  const { isAdmin } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { data: sub } = useSubscription();
+  const fetchAccess = useServerFn(getViewingAccessStatus);
+  const { data: serverAccess } = useQuery({
+    queryKey: ["viewing-access", user?.id],
+    enabled: !!user,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: () => fetchAccess(),
+  });
+
+  if (!user) return false;
+  if (serverAccess) return serverAccess.hasUnlimitedAccess;
   return isAdmin || isSubscriptionActive(sub?.expires_at);
 }
 
@@ -24,186 +44,140 @@ export function PremiumCrown({ className }: { className?: string }) {
   );
 }
 
-type DownloadState =
-  | { status: "idle" }
-  | { status: "downloading"; pct: number | null; bytes: number }
-  | { status: "paused"; pct: number | null; bytes: number; reason: string };
+type DownloadButtonTarget = { movieId: string } | { episodeId: string };
 
-export function DownloadButton(props: { movieId: string } | { episodeId: string }) {
-  const { user, session } = useAuth();
+type DownloadButtonProps = DownloadButtonTarget & {
+  compact?: boolean;
+  className?: string;
+};
+
+export function DownloadButton(props: DownloadButtonProps) {
+  const { user } = useAuth();
   const premium = usePremium();
   const fetchDl = useServerFn(getDownload);
-  const [dl, setDl] = useState<DownloadState>({ status: "idle" });
-  const chunksRef = useRef<Uint8Array[]>([]);
-  const bytesRef = useRef(0);
-  const totalRef = useRef<number | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const targetRef = useRef<{ url: string; filename: string } | null>(null);
+  const [status, setStatus] = useState<"idle" | "preparing" | "started">("idle");
+  const { compact = false, className } = props;
 
-  if (!user || !premium)
+  if (!user || !premium) {
+    if (compact) {
+      return (
+        <Button
+          asChild
+          variant="glass"
+          size="icon"
+          title="Subscribe to download"
+          aria-label="Download requires premium"
+          className={cn("size-10 shrink-0 rounded-full", className)}
+          onClick={(e: MouseEvent) => e.stopPropagation()}
+        >
+          <Link to="/plans">
+            <Lock className="size-4" />
+          </Link>
+        </Button>
+      );
+    }
     return (
-      <Button asChild variant="glass" size="xl" title="Downloads are for premium members">
+      <Button asChild variant="glass" size="xl" title="Downloads are for premium members" className={className}>
         <Link to="/plans">
           <Lock /> Download · Premium
         </Link>
       </Button>
     );
-
-  async function runResumableDownload(url: string, filename: string) {
-    targetRef.current = { url, filename };
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    let attempt = 0;
-
-    while (true) {
-      try {
-        const headers: Record<string, string> = {};
-        if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
-        if (bytesRef.current > 0) headers["Range"] = `bytes=${bytesRef.current}-`;
-
-        const res = await fetch(url, { headers, signal: ctrl.signal });
-        if (!res.ok && res.status !== 206) {
-          throw new Error(`Download failed (${res.status})`);
-        }
-
-        // If server ignored Range and returned 200 from byte 0, reset buffer cleanly
-        if (res.status === 200 && bytesRef.current > 0) {
-          chunksRef.current = [];
-          bytesRef.current = 0;
-        }
-
-        const contentLen = Number(res.headers.get("content-length") ?? "0");
-        if (contentLen > 0) {
-          totalRef.current = res.status === 206 ? bytesRef.current + contentLen : contentLen;
-        }
-
-        const reader = res.body?.getReader();
-        if (!reader) {
-          const blob = await res.blob();
-          triggerBrowserSave(blob, filename);
-          resetState();
-          return;
-        }
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunksRef.current.push(value);
-            bytesRef.current += value.byteLength;
-            const total = totalRef.current;
-            const pct = total ? Math.min(99, Math.round((bytesRef.current / total) * 100)) : null;
-            setDl({ status: "downloading", pct, bytes: bytesRef.current });
-          }
-        }
-
-        const blob = new Blob(chunksRef.current as BlobPart[], { type: "video/mp4" });
-        triggerBrowserSave(blob, filename);
-        toast.success("Download complete");
-        resetState();
-        return;
-      } catch (err) {
-        if (ctrl.signal.aborted) {
-          const total = totalRef.current;
-          setDl({
-            status: "paused",
-            pct: total ? Math.round((bytesRef.current / total) * 100) : null,
-            bytes: bytesRef.current,
-            reason: "Paused",
-          });
-          return;
-        }
-        attempt++;
-        if (attempt <= 3) {
-          await new Promise((r) => setTimeout(r, 1000 * attempt));
-          continue;
-        }
-        const total = totalRef.current;
-        setDl({
-          status: "paused",
-          pct: total ? Math.round((bytesRef.current / total) * 100) : null,
-          bytes: bytesRef.current,
-          reason: err instanceof Error ? err.message : "Connection interrupted",
-        });
-        toast.error("Download interrupted — tap Retry to resume where you left off.");
-        return;
-      }
-    }
   }
 
-  function resetState() {
-    chunksRef.current = [];
-    bytesRef.current = 0;
-    totalRef.current = null;
-    abortRef.current = null;
-    setDl({ status: "idle" });
-  }
-
-  function triggerBrowserSave(blob: Blob, filename: string) {
-    const objectUrl = URL.createObjectURL(blob);
+  function triggerNativeDownload(url: string, filename: string) {
     const a = document.createElement("a");
-    a.href = objectUrl;
+    a.href = url;
     a.download = filename;
+    a.rel = "noopener";
+    a.style.display = "none";
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
   }
 
-  async function start() {
-    setDl({ status: "downloading", pct: 0, bytes: bytesRef.current });
+  async function start(e: MouseEvent<HTMLButtonElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (status === "preparing") return;
+
+    setStatus("preparing");
     try {
-      const r = await fetchDl({ data: "movieId" in props ? { movieId: props.movieId } : { episodeId: props.episodeId } });
+      const payload = "movieId" in props ? { movieId: props.movieId } : { episodeId: props.episodeId };
+      const r = await fetchDl({ data: payload });
+
       if (!r.ok) {
-        toast.error(r.reason === "premium-required" ? "Downloads need an active premium plan." : "This title can't be downloaded yet.");
-        setDl({ status: "idle" });
+        if (r.reason === "premium-required") {
+          toast.error("Downloads require an active premium subscription.");
+        } else if (r.reason === "source-unavailable") {
+          toast.error(r.message || "This title's video file is currently unavailable for download.");
+        } else {
+          toast.error("This title isn't available to download yet.");
+        }
+        setStatus("idle");
         return;
       }
-      if (r.resumable) {
-        await runResumableDownload(r.url, r.filename ?? "moviestream-video.mp4");
-      } else {
-        window.location.href = r.url;
-        setDl({ status: "idle" });
-      }
+
+      triggerNativeDownload(r.url, r.filename);
+      const sizeLabel = formatFileSize(r.sizeBytes);
+      toast.success(
+        sizeLabel
+          ? `Download started — ${r.filename} (${sizeLabel})`
+          : `Download started — ${r.filename}`,
+      );
+      setStatus("started");
+      window.setTimeout(() => setStatus("idle"), 3000);
     } catch {
-      toast.error("Couldn't start the download.");
-      setDl({ status: "idle" });
+      toast.error("Couldn't start the download. Please try again.");
+      setStatus("idle");
     }
   }
 
-  if (dl.status === "downloading") {
+  if (compact) {
     return (
       <Button
+        type="button"
         variant="glass"
-        size="xl"
-        onClick={() => abortRef.current?.abort()}
-        title="Click to pause download"
+        size="icon"
+        disabled={status === "preparing"}
+        onClick={start}
+        aria-label={status === "preparing" ? "Preparing download" : "Download video"}
+        title={status === "preparing" ? "Preparing download..." : "Download"}
+        className={cn("size-10 shrink-0 rounded-full", className)}
       >
-        <Pause className="size-4" />
-        {dl.pct !== null ? `Downloading ${dl.pct}%` : `Downloading ${(dl.bytes / 1048576).toFixed(1)} MB`}
-      </Button>
-    );
-  }
-
-  if (dl.status === "paused") {
-    return (
-      <Button
-        variant="glass"
-        size="xl"
-        onClick={() => {
-          const t = targetRef.current;
-          if (t) runResumableDownload(t.url, t.filename);
-          else start();
-        }}
-      >
-        <RotateCw className="size-4" /> Resume {dl.pct !== null ? `(${dl.pct}%)` : ""}
+        {status === "preparing" ? (
+          <Loader2 className="size-4 animate-spin" />
+        ) : status === "started" ? (
+          <Check className="size-4 text-success" />
+        ) : (
+          <Download className="size-4" />
+        )}
       </Button>
     );
   }
 
   return (
-    <Button variant="glass" size="xl" onClick={start}>
-      <Download /> Download
+    <Button
+      type="button"
+      variant="glass"
+      size="xl"
+      disabled={status === "preparing"}
+      onClick={start}
+      className={className}
+    >
+      {status === "preparing" ? (
+        <>
+          <Loader2 className="size-4 animate-spin" /> Preparing download...
+        </>
+      ) : status === "started" ? (
+        <>
+          <Check className="size-4 text-success" /> Download started
+        </>
+      ) : (
+        <>
+          <Download /> Download
+        </>
+      )}
     </Button>
   );
 }

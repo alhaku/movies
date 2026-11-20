@@ -46,7 +46,14 @@ function Checkout() {
       tries++;
       try {
         const r = await check({ data: { paymentId: phase.paymentId } });
-        if (r.status === "successful") { setPhase({ kind: "success" }); qc.invalidateQueries({ queryKey: ["subscription"] }); return; }
+        if (r.status === "successful") {
+          setPhase({ kind: "success" });
+          void qc.invalidateQueries({ queryKey: ["subscription"] });
+          void qc.invalidateQueries({ queryKey: ["stream"] });
+          void qc.invalidateQueries({ queryKey: ["stream-ep"] });
+          void qc.invalidateQueries({ queryKey: ["viewing-access"] });
+          return;
+        }
         if (r.status === "failed") { setPhase({ kind: "failed", reason: r.reason }); return; }
       } catch { /* keep waiting */ }
       if (tries < 60) setTimeout(tick, 5000);
@@ -73,26 +80,26 @@ function Checkout() {
   }
 
   return (
-    <div className="mx-auto grid max-w-4xl gap-6 px-4 pb-10 pt-28 md:grid-cols-[1fr_1.2fr]">
-      <div className="rounded-2xl border border-border bg-surface p-6">
+    <div className="mx-auto grid max-w-4xl gap-5 px-4 pb-10 pt-22 sm:gap-6 sm:pt-24 md:grid-cols-[1fr_1.2fr] md:pt-28">
+      <div className="min-w-0 rounded-2xl border border-border bg-surface p-5 sm:p-6">
         <p className="text-xs uppercase tracking-widest text-muted-foreground">Your plan</p>
-        <h1 className="mt-2 text-4xl">{plan.name} plan</h1>
-        <p className="mt-4 font-display text-5xl">{formatUGX(plan.price_ugx)}</p>
+        <h1 className="mt-2 text-3xl sm:text-4xl">{plan.name} plan</h1>
+        <p className="mt-3 font-display text-4xl sm:mt-4 sm:text-5xl">{formatUGX(plan.price_ugx)}</p>
         <p className="text-sm text-muted-foreground">{plan.duration_days} days of access</p>
-        <ul className="mt-6 space-y-2 text-sm text-muted-foreground">{plan.features.map((f) => <li key={f}>• {f}</li>)}</ul>
-        <Link to="/plans" className="mt-6 inline-block text-sm text-primary hover:underline">Change plan</Link>
+        <ul className="mt-5 space-y-2 text-sm text-muted-foreground sm:mt-6">{plan.features.map((f) => <li key={f}>• {f}</li>)}</ul>
+        <Link to="/plans" className="mt-5 inline-block text-sm text-primary hover:underline sm:mt-6">Change plan</Link>
       </div>
 
-      <div className="rounded-2xl border border-border bg-surface p-6">
+      <div className="min-w-0 rounded-2xl border border-border bg-surface p-5 sm:p-6">
         {phase.kind === "form" && (
           <form onSubmit={pay} className="space-y-5">
-            <div className="flex items-center gap-3"><Smartphone className="size-6 text-primary" /><h2 className="text-3xl">Pay with Mobile Money</h2></div>
+            <div className="flex items-center gap-3"><Smartphone className="size-6 shrink-0 text-primary" /><h2 className="text-2xl sm:text-3xl">Pay with Mobile Money</h2></div>
             <p className="text-sm text-muted-foreground">MTN and Airtel Uganda supported. You'll get a prompt on your phone to approve the payment.</p>
             <div className="space-y-1.5">
               <Label htmlFor="phone">Mobile money number</Label>
-              <Input id="phone" type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0772 123456" className="h-11 bg-background" />
+              <Input id="phone" type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0772 123456" className="h-11 bg-background text-base sm:text-sm" />
             </div>
-            <div className="flex justify-between rounded-lg bg-muted p-4 text-sm"><span>Total</span><span className="font-bold">{formatUGX(plan.price_ugx)}</span></div>
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-muted p-4 text-sm"><span>Total</span><span className="font-bold">{formatUGX(plan.price_ugx)}</span></div>
             <Button type="submit" variant="hero" size="xl" className="w-full" disabled={busy}>
               {busy ? <><Loader2 className="animate-spin" /> Starting…</> : `Pay ${formatUGX(plan.price_ugx)}`}
             </Button>

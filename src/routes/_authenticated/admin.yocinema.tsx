@@ -85,13 +85,13 @@ function AdminYocinema() {
     const errMsg = error instanceof Error ? error.message : "Could not load YOCINEMA status.";
     return (
       <div className="space-y-4">
-        <h1 className="text-5xl">YOCINEMA Integration</h1>
-        <div className="flex items-start justify-between gap-4 rounded-2xl border border-destructive/40 bg-destructive/10 p-5 text-sm">
-          <div className="flex items-start gap-3">
+        <h1 className="text-3xl sm:text-5xl">YOCINEMA Integration</h1>
+        <div className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-destructive/40 bg-destructive/10 p-4 text-sm sm:p-5">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
             <ServerCrash className="mt-0.5 size-5 shrink-0 text-destructive" />
-            <div>
+            <div className="min-w-0">
               <p className="font-semibold text-foreground">Unable to load YOCINEMA dashboard</p>
-              <p className="mt-1 text-muted-foreground">{errMsg}</p>
+              <p className="mt-1 break-words text-muted-foreground">{errMsg}</p>
             </div>
           </div>
           <Button variant="secondary" size="sm" disabled={isFetching} onClick={() => refetch()}>
@@ -150,8 +150,8 @@ function AdminYocinema() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-5xl">YOCINEMA Integration</h1>
+        <div className="min-w-0">
+          <h1 className="text-3xl sm:text-5xl">YOCINEMA Integration</h1>
           <p className="text-sm text-muted-foreground">
             Manage catalogue synchronization, database schema verification, API health, rate limits, and error diagnostics.
           </p>
@@ -295,28 +295,28 @@ function AdminYocinema() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl border border-border bg-surface p-5">
-          <h2 className="mb-3 text-2xl">API Configuration & Rate Limits</h2>
-          <dl className="space-y-2 text-sm">
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">Base URL</dt>
-              <dd className="font-mono text-xs">{apiConfig?.base_url ?? telemetry.baseUrl}</dd>
+        <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
+          <h2 className="mb-3 text-xl sm:text-2xl">API Configuration & Rate Limits</h2>
+          <dl className="space-y-2.5 text-sm">
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">Base URL</dt>
+              <dd className="break-all font-mono text-xs sm:text-right">{apiConfig?.base_url ?? telemetry.baseUrl}</dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">Supabase Project</dt>
-              <dd className="font-mono text-xs">
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">Supabase Project</dt>
+              <dd className="break-all font-mono text-xs sm:text-right">
                 {supabaseStatus?.resolvedUrl ?? "Local fallback"}
               </dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">PostgreSQL Schema</dt>
-              <dd className={data.schemaReady ? "text-success" : "text-destructive"}>
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">PostgreSQL Schema</dt>
+              <dd className={`${data.schemaReady ? "text-success" : "text-destructive"} sm:text-right`}>
                 {data.schemaReady ? "Verified ready" : "Migration required"}
               </dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">Drizzle ORM (DATABASE_URL)</dt>
-              <dd className={supabaseStatus?.drizzleHealthy ? "text-success" : "text-warning"}>
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">Drizzle ORM (DATABASE_URL)</dt>
+              <dd className={`${supabaseStatus?.drizzleHealthy ? "text-success" : "text-warning"} sm:text-right`}>
                 {supabaseStatus?.drizzleHealthy
                   ? "Connected"
                   : supabaseStatus?.drizzleDbConfigured
@@ -324,17 +324,17 @@ function AdminYocinema() {
                     : "Not set (migrations via SQL Editor)"}
               </dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">API Key</dt>
-              <dd>{connection.configured ? "Configured (server-side)" : "Not set"}</dd>
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">API Key</dt>
+              <dd className="sm:text-right">{connection.configured ? "Configured (server-side)" : "Not set"}</dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">Default Audio</dt>
-              <dd className="capitalize">{apiConfig?.default_audio_type ?? "translated"}</dd>
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">Default Audio</dt>
+              <dd className="capitalize sm:text-right">{apiConfig?.default_audio_type ?? "translated"}</dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">Daily Rate Limit</dt>
-              <dd>
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">Daily Rate Limit</dt>
+              <dd className="sm:text-right">
                 {telemetry.rateLimit.remaining !== null && telemetry.rateLimit.limit !== null
                   ? `${telemetry.rateLimit.remaining} / ${telemetry.rateLimit.limit} remaining`
                   : apiConfig?.rate_limit_remaining !== null &&
@@ -345,9 +345,9 @@ function AdminYocinema() {
                     : "No authenticated calls yet"}
               </dd>
             </div>
-            <div className="flex justify-between">
-              <dt className="text-muted-foreground">Background Schedule</dt>
-              <dd>
+            <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <dt className="shrink-0 text-muted-foreground">Background Schedule</dt>
+              <dd className="break-words sm:text-right">
                 {canSync
                   ? `Every ${Math.round((apiConfig?.sync_interval_minutes ?? 360) / 60)} hours + /api/cron/yocinema-sync`
                   : "Paused until schema & key ready"}
@@ -356,9 +356,9 @@ function AdminYocinema() {
           </dl>
         </div>
 
-        <div className="rounded-2xl border border-border bg-surface p-5">
-          <h2 className="mb-3 flex items-center gap-2 text-2xl">
-            <ServerCrash className="size-5 text-destructive" /> API Error Logs
+        <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
+          <h2 className="mb-3 flex items-center gap-2 text-xl sm:text-2xl">
+            <ServerCrash className="size-5 shrink-0 text-destructive" /> API Error Logs
           </h2>
           {combinedErrors.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">No API errors recorded.</p>
@@ -366,13 +366,13 @@ function AdminYocinema() {
             <ul className="max-h-60 space-y-2 overflow-y-auto text-xs">
               {combinedErrors.map((err) => (
                 <li key={err.key} className="rounded-lg border border-border bg-background p-2.5">
-                  <div className="flex items-center justify-between font-mono">
-                    <span className="text-destructive">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-mono">
+                    <span className="break-all text-destructive">
                       {err.status > 0 ? `HTTP ${err.status}` : "Error"} · {err.endpoint}
                     </span>
-                    <span className="text-muted-foreground">{formatDateTime(err.timestamp)}</span>
+                    <span className="shrink-0 text-muted-foreground">{formatDateTime(err.timestamp)}</span>
                   </div>
-                  <p className="mt-1 text-foreground/85">{err.message}</p>
+                  <p className="mt-1 break-words text-foreground/85">{err.message}</p>
                 </li>
               ))}
             </ul>
@@ -380,9 +380,9 @@ function AdminYocinema() {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-border bg-surface p-5">
-        <h2 className="mb-4 flex items-center gap-2 text-2xl">
-          <Clock className="size-5 text-primary" /> Synchronization History
+      <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
+        <h2 className="mb-4 flex items-center gap-2 text-xl sm:text-2xl">
+          <Clock className="size-5 shrink-0 text-primary" /> Synchronization History
         </h2>
         {logs.length === 0 ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
@@ -392,7 +392,7 @@ function AdminYocinema() {
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-border">
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[700px] text-sm">
               <thead className="bg-background text-left text-muted-foreground">
                 <tr>
                   <th className="p-3">Started</th>

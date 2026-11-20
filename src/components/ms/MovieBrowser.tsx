@@ -86,18 +86,18 @@ export function MovieBrowser({
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 md:px-8">
-      <div className="mb-8 grid gap-3 md:grid-cols-[2fr_repeat(5,1fr)]">
+      <div className="mb-6 grid grid-cols-2 gap-2.5 sm:mb-8 sm:grid-cols-3 sm:gap-3 lg:grid-cols-[2fr_repeat(5,1fr)]">
         {showQuery ? (
           <Input
             autoFocus
             placeholder="Search by title, actor, VJ, genre, year…"
             value={filters.q ?? ""}
             onChange={(e) => set("q", e.target.value)}
-            className="h-11 bg-surface"
+            className="col-span-2 h-11 bg-surface text-base sm:col-span-3 sm:text-sm lg:col-span-1"
             aria-label="Search movies"
           />
         ) : (
-          <div className="hidden md:block" />
+          <div className="hidden lg:block" />
         )}
         <Select value={filters.genre ?? ALL} onValueChange={(v) => set("genre", v)}>
           <SelectTrigger className="h-11 bg-surface" aria-label="Genre">
@@ -167,19 +167,19 @@ export function MovieBrowser({
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {Array.from({ length: 12 }).map((_, i) => (
             <MovieCardSkeleton key={i} />
           ))}
         </div>
       ) : results.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 py-24 text-center">
-          <SearchX className="size-14 text-muted-foreground" />
-          <h2 className="text-3xl">No movies found</h2>
-          <p className="max-w-md text-muted-foreground">
+        <div className="flex flex-col items-center gap-3 py-16 text-center sm:py-24">
+          <SearchX className="size-12 text-muted-foreground sm:size-14" />
+          <h2 className="text-2xl sm:text-3xl">No movies found</h2>
+          <p className="max-w-md text-sm text-muted-foreground sm:text-base">
             We couldn't find anything matching your search. Try a different title, actor, VJ or genre, or clear some filters.
           </p>
-          <button onClick={() => onChange({})} className="mt-2 text-sm font-semibold text-primary hover:underline">
+          <button onClick={() => onChange({})} className="mt-2 min-h-[40px] px-3 text-sm font-semibold text-primary hover:underline">
             Clear all filters
           </button>
         </div>
@@ -189,16 +189,17 @@ export function MovieBrowser({
             {results.length} title{results.length === 1 ? "" : "s"}
             {totalPages > 1 && ` · Page ${currentPage} of ${totalPages}`}
           </p>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {paged.map((m) => (
               <MovieCard key={m.id} movie={m} />
             ))}
           </div>
           {totalPages > 1 && (
-            <div className="mt-8 flex items-center justify-center gap-3">
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-2 sm:gap-3">
               <Button
                 variant="secondary"
                 size="sm"
+                className="min-h-[40px]"
                 disabled={currentPage <= 1}
                 onClick={() => onChange({ ...filters, page: currentPage <= 2 ? undefined : String(currentPage - 1) })}
               >
@@ -210,6 +211,7 @@ export function MovieBrowser({
               <Button
                 variant="secondary"
                 size="sm"
+                className="min-h-[40px]"
                 disabled={currentPage >= totalPages}
                 onClick={() => onChange({ ...filters, page: String(currentPage + 1) })}
               >

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ms_bg_primary">#080808</color>
+    <color name="ms_bg_secondary">#151515</color>
+    <color name="ms_card_bg">#1D1D1D</color>
+    <color name="ms_red">#E50914</color>
+    <color name="ms_text_primary">#FFFFFF</color>
+    <color name="ms_text_secondary">#A3A3A3</color>
+    <color name="ms_border">#303030</color>
+</resources>

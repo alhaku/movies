@@ -14,9 +14,9 @@ export function ArtworkField({ label, value, onChange }: { label: string; value:
   return (
     <div className="space-y-1.5">
       <Label>{label}</Label>
-      <div className="flex gap-2">
-        {value && <img src={value} alt="" className="h-9 w-9 rounded object-cover" />}
-        <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="Image URL or upload" className="bg-background" />
+      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        {value && <img src={value} alt="" className="h-9 w-9 shrink-0 rounded object-cover" />}
+        <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="Image URL or upload" className="min-w-0 flex-1 bg-background" />
         <label className="flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-secondary px-3 text-sm hover:bg-accent">
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} Upload
           <input type="file" accept="image/*" className="sr-only" onChange={async (e) => {
@@ -111,14 +111,14 @@ function BunnyUpload({ title, videoId, onVideoId, onReady }: { title: string; vi
       </label>
       {pct !== null && <Progress value={pct} />}
       {videoId && pct === null && (
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          {st?.thumbnailUrl && <img src={st.thumbnailUrl} alt="" className="h-12 w-20 rounded object-cover" />}
-          <div className="flex-1 space-y-1">
-            <p>Video ID: {videoId}</p>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground sm:flex-nowrap">
+          {st?.thumbnailUrl && <img src={st.thumbnailUrl} alt="" className="h-12 w-20 shrink-0 rounded object-cover" />}
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="break-all">Video ID: {videoId}</p>
             <p>Status: <span className="font-semibold text-foreground">{st ? st.status : "checking…"}</span>{st && st.status !== "finished" && st.status !== "error" ? ` · ${st.progress}%` : ""}{st?.durationSeconds ? ` · ${Math.round(st.durationSeconds / 60)} min` : ""}</p>
             {st && st.status !== "finished" && st.status !== "error" && <Progress value={st.progress} />}
           </div>
-          <button type="button" className="text-destructive" onClick={() => onVideoId("")}>unlink</button>
+          <button type="button" className="shrink-0 text-destructive" onClick={() => onVideoId("")}>unlink</button>
         </div>
       )}
     </div>

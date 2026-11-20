@@ -23,6 +23,7 @@ function WatchMovie() {
     enabled: !!movie,
     staleTime: 0,
     gcTime: 0,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const [s, resume] = await Promise.all([fetchStream({ data: { movieId: movie!.id } }), getResumePosition(userId, { movieId: movie!.id })]);
       return { ...s, resume };
@@ -34,7 +35,9 @@ function WatchMovie() {
   if (!movie) return <div className="p-20 text-center">Movie not found. <Link to="/" className="text-primary">Go home</Link></div>;
   if (stream.error) return <div className="p-20 text-center">Couldn't start playback. Please try again.</div>;
   const s = stream.data!;
-  if (!s.ok && s.reason === "preview-used") return <Paywall title={movie.title} backdrop={movie.backdrop_url} />;
+  if (!s.ok && s.reason === "preview-used") {
+    return <Paywall title={movie.title} backdrop={movie.backdrop_url} backTo={`/movie/${movie.slug}`} />;
+  }
   if (!s.ok && s.reason === "provider-error") return <div className="p-20 text-center text-muted-foreground">{s.message || "Streaming provider error."}</div>;
   if (!s.ok) return <div className="p-20 text-center">This title isn't available to stream yet.</div>;
 
@@ -48,7 +51,16 @@ function WatchMovie() {
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
-      preview={s.previewRemaining === null ? undefined : { remaining: s.previewRemaining, beat: async () => (await beat({ data: { movieId: movie!.id } })).remaining }}
+      backTo={`/movie/${movie.slug}`}
+      downloadTarget={{ movieId: movie.id }}
+      preview={
+        s.previewRemaining === null
+          ? undefined
+          : {
+              remaining: s.previewRemaining,
+              beat: (action) => beat({ data: { movieId: movie!.id, action } }),
+            }
+      }
     />
   );
 }

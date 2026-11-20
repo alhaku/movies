@@ -7,6 +7,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ms/PageHeader";
+import { BackButton } from "@/components/ms/BackButton";
+import { DownloadButton } from "@/components/ms/Premium";
 
 export const Route = createFileRoute("/series/$slug")({
   loader: async ({ context, params }) => {
@@ -63,14 +65,17 @@ function SeriesDetails() {
 
   return (
     <div>
-      <section className="relative min-h-[70vh] overflow-hidden">
+      <section className="relative min-h-[60vh] overflow-hidden md:min-h-[70vh]">
         <img src={s.backdrop_url} alt="" className="absolute inset-0 size-full object-cover opacity-50" />
         <div className="absolute inset-0 bg-hero-x" />
         <div className="absolute inset-0 bg-hero-y" />
-        <div className="relative mx-auto max-w-[1600px] space-y-4 px-4 pb-12 pt-40 md:px-8">
-          <span className="rounded bg-primary px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-primary-foreground">Series</span>
-          <h1 className="text-6xl md:text-8xl">{s.title}</h1>
-          <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+        <div className="relative mx-auto max-w-[1600px] space-y-3 px-4 pb-10 pt-20 sm:space-y-4 sm:pt-24 md:px-8 md:pb-12 md:pt-28">
+          <div className="pb-1">
+            <BackButton fallbackTo="/series" />
+          </div>
+          <span className="inline-block rounded bg-primary px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-primary-foreground">Series</span>
+          <h1 className="break-words text-4xl leading-none sm:text-6xl md:text-8xl">{s.title}</h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
             <span className="flex items-center gap-1 text-foreground">
               <Star className="size-4 fill-gold text-gold" />
               {Number(s.rating).toFixed(1)}
@@ -92,17 +97,19 @@ function SeriesDetails() {
               {seasons.length} {seasons.length === 1 ? "season" : "seasons"} · {s.episodes.length} episodes
             </span>
           </div>
-          <p className="max-w-2xl text-lg text-foreground/85">{s.description}</p>
+          <p className="max-w-2xl text-sm leading-relaxed text-foreground/85 sm:text-base md:text-lg">{s.description}</p>
           {s.cast_members.length > 0 && (
-            <p className="text-sm text-muted-foreground">Starring {s.cast_members.slice(0, 8).join(", ")}</p>
+            <p className="text-xs text-muted-foreground sm:text-sm">Starring {s.cast_members.slice(0, 8).join(", ")}</p>
           )}
           {primaryEpisode && (
-            <Button asChild variant="hero" size="xl">
-              <Link to="/watch/episode/$id" params={{ id: primaryEpisode.id }}>
-                <Play className="fill-current" />{" "}
-                {lastWatched ? "Resume" : "Play"} S{primaryEpisode.season_number} E{primaryEpisode.episode_number}
-              </Link>
-            </Button>
+            <div className="pt-1">
+              <Button asChild variant="hero" size="xl" className="w-full sm:w-auto">
+                <Link to="/watch/episode/$id" params={{ id: primaryEpisode.id }}>
+                  <Play className="fill-current" />{" "}
+                  {lastWatched ? "Resume" : "Play"} S{primaryEpisode.season_number} E{primaryEpisode.episode_number}
+                </Link>
+              </Button>
+            </div>
           )}
         </div>
       </section>
@@ -137,31 +144,36 @@ function SeriesDetails() {
                 ? Math.min(100, Math.round((prog.position_seconds / prog.duration_seconds) * 100))
                 : 0;
             return (
-              <Link
+              <div
                 key={e.id}
-                to="/watch/episode/$id"
-                params={{ id: e.id }}
-                className="group flex gap-4 rounded-xl bg-surface p-3 transition-colors hover:bg-accent"
+                className="group flex items-start gap-2 rounded-xl bg-surface p-3 transition-colors hover:bg-accent sm:items-center sm:gap-4"
               >
-                <div className="relative aspect-video w-40 shrink-0 overflow-hidden rounded-lg bg-muted md:w-56">
-                  <img src={e.thumbnail_url || s.backdrop_url} alt="" loading="lazy" className="size-full object-cover" />
-                  <Play className="absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
-                  {pct > 0 && (
-                    <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20">
-                      <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
-                    </div>
-                  )}
-                </div>
-                <div className="min-w-0 py-1">
-                  <p className="text-xs text-muted-foreground">
-                    Season {e.season_number} · Episode {e.episode_number}
-                    {e.duration_minutes > 0 ? ` · ${e.duration_minutes}m` : ""}
-                    {pct > 0 ? ` · ${pct}% watched` : ""}
-                  </p>
-                  <h3 className="font-display text-2xl">{e.title}</h3>
-                  <p className="line-clamp-2 text-sm text-muted-foreground">{e.description}</p>
-                </div>
-              </Link>
+                <Link
+                  to="/watch/episode/$id"
+                  params={{ id: e.id }}
+                  className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-4"
+                >
+                  <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44 md:w-56">
+                    <img src={e.thumbnail_url || s.backdrop_url} alt="" loading="lazy" className="size-full object-cover" />
+                    <Play className="absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
+                    {pct > 0 && (
+                      <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20">
+                        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 py-0.5 sm:py-1">
+                    <p className="text-xs text-muted-foreground">
+                      Season {e.season_number} · Episode {e.episode_number}
+                      {e.duration_minutes > 0 ? ` · ${e.duration_minutes}m` : ""}
+                      {pct > 0 ? ` · ${pct}% watched` : ""}
+                    </p>
+                    <h3 className="line-clamp-2 font-display text-xl sm:text-2xl">{e.title}</h3>
+                    <p className="line-clamp-2 text-xs text-muted-foreground sm:text-sm">{e.description}</p>
+                  </div>
+                </Link>
+                <DownloadButton episodeId={e.id} compact className="mt-1 sm:mt-0" />
+              </div>
             );
           })}
         </div>

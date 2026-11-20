@@ -102,13 +102,19 @@
 
 @layer base {
   * { border-color: var(--color-border); }
-  html { color-scheme: dark; }
+  html {
+    color-scheme: dark;
+    overflow-x: clip;
+  }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+    min-width: 0;
   }
+  img, video, svg { max-width: 100%; }
   h1, h2, h3, .font-display { font-family: var(--font-display); letter-spacing: 0.02em; }
 }
 

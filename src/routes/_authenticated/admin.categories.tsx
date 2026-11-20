@@ -31,17 +31,17 @@ function Manager({ kind }: { kind: "genres" | "categories" }) {
     if (r.error) toast.error(r.error.message); else qc.invalidateQueries({ queryKey: [kind] });
   };
   return (
-    <div className="rounded-2xl border border-border bg-surface p-5">
-      <h2 className="mb-4 text-3xl capitalize">{kind}</h2>
+    <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
+      <h2 className="mb-4 text-2xl capitalize sm:text-3xl">{kind}</h2>
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) add.mutate(); }} className="mb-4 flex gap-2">
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={`New ${kind === "genres" ? "genre" : "category"}`} className="bg-background" />
-        <Button type="submit" variant="hero">Add</Button>
+        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={`New ${kind === "genres" ? "genre" : "category"}`} className="min-w-0 flex-1 bg-background" />
+        <Button type="submit" variant="hero" className="shrink-0">Add</Button>
       </form>
       <ul className="space-y-2">
         {data.map((g) => (
           <li key={g.id} className="flex items-center gap-2">
-            <Input defaultValue={g.name} onBlur={(e) => e.target.value !== g.name && rename(g.id, e.target.value)} className="bg-background" />
-            <Button size="icon" variant="ghost" onClick={() => confirm(`Delete ${g.name}?`) && del.mutate(g.id)} aria-label="Delete"><Trash2 className="text-destructive" /></Button>
+            <Input defaultValue={g.name} onBlur={(e) => e.target.value !== g.name && rename(g.id, e.target.value)} className="min-w-0 flex-1 bg-background" />
+            <Button size="icon" variant="ghost" className="shrink-0" onClick={() => confirm(`Delete ${g.name}?`) && del.mutate(g.id)} aria-label="Delete"><Trash2 className="text-destructive" /></Button>
           </li>
         ))}
       </ul>
@@ -52,8 +52,8 @@ function Manager({ kind }: { kind: "genres" | "categories" }) {
 function AdminCategories() {
   return (
     <div className="space-y-6">
-      <h1 className="text-5xl">Genres & categories</h1>
-      <div className="grid gap-6 lg:grid-cols-2"><Manager kind="genres" /><Manager kind="categories" /></div>
+      <h1 className="text-3xl sm:text-5xl">Genres & categories</h1>
+      <div className="grid gap-4 sm:gap-6 lg:grid-cols-2"><Manager kind="genres" /><Manager kind="categories" /></div>
     </div>
   );
 }

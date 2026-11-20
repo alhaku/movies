@@ -1,0 +1,410 @@
+package com.moviestream.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.moviestream.app.ui.components.MovieStreamPlayIcon
+import com.moviestream.app.ui.components.MovieStreamWordmark
+import com.moviestream.app.ui.theme.MsBgPrimary
+import com.moviestream.app.ui.theme.MsBgSecondary
+import com.moviestream.app.ui.theme.MsBorder
+import com.moviestream.app.ui.theme.MsRed
+import com.moviestream.app.ui.theme.MsSuccess
+import com.moviestream.app.ui.theme.MsTextPrimary
+import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.viewmodel.AppViewModel
+
+/**
+ * Stage 2: Login and Registration screens connected to the MovieStream Supabase backend.
+ */
+@Composable
+fun AuthScreen(
+    viewModel: AppViewModel,
+    onAuthSuccess: () -> Unit
+) {
+    var isRegister by remember { mutableStateOf(false) }
+    var fullName by remember { mutableStateOf("") }
+    var identifier by remember { mutableStateOf("") } // Email or Phone on Login
+    var email by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showForgotDialog by remember { mutableStateOf(false) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = MsBgSecondary,
+        unfocusedContainerColor = MsBgSecondary,
+        focusedBorderColor = MsRed,
+        unfocusedBorderColor = MsBorder,
+        focusedTextColor = MsTextPrimary,
+        unfocusedTextColor = MsTextPrimary,
+        cursorColor = MsRed,
+        focusedLeadingIconColor = MsTextPrimary,
+        unfocusedLeadingIconColor = MsTextSecondary,
+        focusedTrailingIconColor = MsTextPrimary,
+        unfocusedTrailingIconColor = MsTextSecondary,
+        focusedPlaceholderColor = MsTextSecondary,
+        unfocusedPlaceholderColor = MsTextSecondary
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MsBgPrimary)
+            .imePadding()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 36.dp)
+        ) {
+            MovieStreamPlayIcon(size = 64.dp)
+            Spacer(Modifier.height(12.dp))
+            MovieStreamWordmark(fontSize = 32.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (isRegister) "Create your MovieStream account" else "Sign in to continue",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MsTextSecondary,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(28.dp))
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MsRed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MsRed.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+
+            if (!infoMessage.isNullOrBlank()) {
+                Text(
+                    text = infoMessage!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MsSuccess,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MsSuccess.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+
+            if (isRegister) {
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it; errorMessage = null },
+                    placeholder = { Text("Full Name") },
+                    leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it; errorMessage = null },
+                    placeholder = { Text("Email Address") },
+                    leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it; errorMessage = null },
+                    placeholder = { Text("Phone Number (e.g. 0772 123456)") },
+                    leadingIcon = { Icon(Icons.Outlined.Phone, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+            } else {
+                OutlinedTextField(
+                    value = identifier,
+                    onValueChange = { identifier = it; errorMessage = null },
+                    placeholder = { Text("Email or Phone Number") },
+                    leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; errorMessage = null },
+                placeholder = { Text("Password") },
+                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                        )
+                    }
+                },
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (isRegister) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it; errorMessage = null },
+                    placeholder = { Text("Confirm Password") },
+                    leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
+                            Icon(
+                                imageVector = if (confirmPasswordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (confirmPasswordVisible) "Hide password" else "Show password"
+                            )
+                        }
+                    },
+                    visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            Button(
+                onClick = {
+                    errorMessage = null
+                    infoMessage = null
+                    if (isRegister) {
+                        when {
+                            fullName.isBlank() -> errorMessage = "Enter your full name"
+                            !email.contains("@") -> errorMessage = "Enter a valid email address"
+                            phone.isBlank() -> errorMessage = "Enter your phone number"
+                            password.length < 8 -> errorMessage = "Password must be at least 8 characters"
+                            password != confirmPassword -> errorMessage = "Passwords do not match"
+                            else -> {
+                                isLoading = true
+                                viewModel.signUp(fullName, email, phone, password) { res ->
+                                    isLoading = false
+                                    res.onSuccess { needsConfirmation ->
+                                        if (needsConfirmation) {
+                                            infoMessage = "Account created! Please check $email to confirm your email, then sign in."
+                                            isRegister = false
+                                            identifier = email
+                                        } else {
+                                            onAuthSuccess()
+                                        }
+                                    }.onFailure { err ->
+                                        errorMessage = err.message ?: "Registration failed"
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        when {
+                            identifier.isBlank() -> errorMessage = "Enter your email or phone number"
+                            password.isBlank() -> errorMessage = "Enter your password"
+                            else -> {
+                                isLoading = true
+                                viewModel.login(identifier, password) { res ->
+                                    isLoading = false
+                                    res.onSuccess { onAuthSuccess() }
+                                        .onFailure { err -> errorMessage = err.message ?: "Sign in failed" }
+                                }
+                            }
+                        }
+                    }
+                },
+                enabled = !isLoading,
+                colors = ButtonDefaults.buttonColors(containerColor = MsRed),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = MsTextPrimary,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    Text(
+                        text = if (isRegister) "Create Account" else "Sign In",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MsTextPrimary
+                    )
+                }
+            }
+
+            if (!isRegister) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Forgot Password?",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MsRed,
+                    modifier = Modifier
+                        .clickable { showForgotDialog = true }
+                        .padding(6.dp)
+                )
+            }
+
+            Spacer(Modifier.height(26.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isRegister) "Already have an account? " else "Don't have an account? ",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MsTextSecondary
+                )
+                Text(
+                    text = if (isRegister) "Sign In" else "Sign Up",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MsRed,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clickable {
+                            isRegister = !isRegister
+                            errorMessage = null
+                            infoMessage = null
+                        }
+                        .padding(4.dp)
+                )
+            }
+        }
+    }
+
+    if (showForgotDialog) {
+        var resetInput by remember { mutableStateOf(identifier) }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showForgotDialog = false },
+            containerColor = MsBgSecondary,
+            title = { Text("Reset Password", color = MsTextPrimary) },
+            text = {
+                Column {
+                    Text(
+                        "Enter your registered email or phone number to receive a password reset link.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsTextSecondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = resetInput,
+                        onValueChange = { resetInput = it },
+                        placeholder = { Text("Email or Phone") },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        busy = true
+                        viewModel.forgotPassword(resetInput) { res ->
+                            busy = false
+                            showForgotDialog = false
+                            res.onSuccess { infoMessage = it }
+                                .onFailure { errorMessage = it.message }
+                        }
+                    },
+                    enabled = !busy && resetInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                ) {
+                    Text("Send Link", color = MsTextPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgotDialog = false }) {
+                    Text("Cancel", color = MsTextSecondary)
+                }
+            }
+        )
+    }
+}

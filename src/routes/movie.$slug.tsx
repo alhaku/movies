@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MovieRow } from "@/components/ms/MovieRow";
 import { Spinner } from "@/components/ms/PageHeader";
+import { BackButton } from "@/components/ms/BackButton";
 import { WatchlistButton } from "@/components/ms/WatchlistButton";
 import { DownloadButton } from "@/components/ms/Premium";
 
@@ -77,15 +78,19 @@ function MovieDetails() {
 
   return (
     <div>
-      <section className="relative min-h-[80vh] overflow-hidden">
+      <section className="relative min-h-[70vh] overflow-hidden md:min-h-[80vh]">
         <img src={movie.backdrop_url} alt="" className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]" />
         <div className="absolute inset-0 bg-hero-x" />
         <div className="absolute inset-0 bg-hero-y" />
-        <div className="relative mx-auto grid max-w-[1600px] gap-8 px-4 pb-12 pt-28 md:grid-cols-[300px_1fr] md:px-8">
-          <img src={movie.poster_url} alt={`${movie.title} poster`} className="mx-auto w-56 rounded-xl shadow-card md:w-full" width={768} height={1152} />
-          <div className="animate-fade-up space-y-5">
-            <h1 className="text-6xl leading-none md:text-7xl">{movie.title}</h1>
-            <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+        <div className="relative mx-auto max-w-[1600px] px-4 pb-10 pt-20 sm:pt-22 md:px-8 md:pb-12 md:pt-24">
+          <div className="mb-3 sm:mb-4">
+            <BackButton fallbackTo="/movies" />
+          </div>
+          <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
+            <img src={movie.poster_url} alt={`${movie.title} poster`} className="mx-auto aspect-[2/3] w-44 rounded-xl object-cover shadow-card sm:w-56 md:w-full" width={768} height={1152} />
+          <div className="min-w-0 animate-fade-up space-y-4 sm:space-y-5">
+            <h1 className="break-words text-4xl leading-none sm:text-5xl md:text-6xl lg:text-7xl">{movie.title}</h1>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
               <span className="flex items-center gap-1 font-semibold text-foreground">
                 <Star className="size-4 fill-gold text-gold" />
                 {movie.rating.toFixed(1)}
@@ -115,7 +120,7 @@ function MovieDetails() {
                 </Link>
               ))}
             </div>
-            <p className="max-w-2xl text-lg text-foreground/85">{movie.description}</p>
+            <p className="max-w-2xl text-sm leading-relaxed text-foreground/85 sm:text-base md:text-lg">{movie.description}</p>
             <dl className="grid max-w-2xl gap-2 text-sm sm:grid-cols-[100px_1fr]">
               {castItems.length > 0 && (
                 <>
@@ -161,7 +166,7 @@ function MovieDetails() {
                 </>
               )}
             </dl>
-            <div className="flex flex-wrap gap-3 pt-2">
+            <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3 [&>*]:w-full sm:[&>*]:w-auto">
               <Button asChild variant="hero" size="xl">
                 <Link to="/watch/$slug" params={{ slug: movie.slug }}>
                   <Play className="fill-current" /> Watch Now
@@ -169,6 +174,7 @@ function MovieDetails() {
               </Button>
               <WatchlistButton movieId={movie.id} />
               <DownloadButton movieId={movie.id} />
+            </div>
             </div>
           </div>
         </div>
@@ -236,12 +242,12 @@ function MovieDetails() {
             <p className="text-sm text-muted-foreground">{castProfile.data.error}</p>
           ) : castProfile.data?.ok ? (
             <div className="space-y-5">
-              <div className="flex gap-4">
+              <div className="flex flex-col gap-4 sm:flex-row">
                 {castProfile.data.profile.photo && (
                   <img
                     src={castProfile.data.profile.photo}
                     alt={castProfile.data.profile.name}
-                    className="size-24 shrink-0 rounded-xl object-cover bg-surface"
+                    className="mx-auto size-24 shrink-0 rounded-xl bg-surface object-cover sm:mx-0"
                   />
                 )}
                 <div className="space-y-1 text-sm">

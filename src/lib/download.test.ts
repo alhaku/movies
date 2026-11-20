@@ -1,0 +1,227 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createLocalSupabaseClient } from "@/integrations/supabase/local-client";
+import {
+  buildContentDisposition,
+  parseTotalBytesFromHeaders,
+  resolveDownloadSource,
+  sanitizeDownloadFilename,
+  signDownloadTicket,
+  verifyDownloadTicket,
+} from "./download.server";
+
+const TEST_DB_FILE = path.join("/tmp", "moviestream-download-test-db.json");
+
+function createTestAdmin() {
+  return createLocalSupabaseClient() as unknown as Parameters<typeof resolveDownloadSource>[0];
+}
+
+describe("Premium movie download authorization & helpers", () => {
+  const originalDbFile = process.env["MOVIESTREAM_LOCAL_DB_FILE"];
+
+  beforeEach(() => {
+    process.env["MOVIESTREAM_LOCAL_DB_FILE"] = TEST_DB_FILE;
+    if (fs.existsSync(TEST_DB_FILE)) fs.unlinkSync(TEST_DB_FILE);
+  });
+
+  afterEach(() => {
+    if (fs.existsSync(TEST_DB_FILE)) fs.unlinkSync(TEST_DB_FILE);
+    if (originalDbFile === undefined) delete process.env["MOVIESTREAM_LOCAL_DB_FILE"];
+    else process.env["MOVIESTREAM_LOCAL_DB_FILE"] = originalDbFile;
+  });
+
+  it("signs, verifies, and rejects tampered or expired download tickets", () => {
+    const futureExp = Math.floor(Date.now() / 1000) + 900;
+    const ticket = signDownloadTicket({
+      userId: "00000000-0000-4000-8000-000000009001",
+      movieId: "00000000-0000-4000-8000-000000009002",
+      filename: "Muzzle.mp4",
+      exp: futureExp,
+    });
+
+    const verified = verifyDownloadTicket(ticket);
+    expect(verified).toEqual({
+      userId: "00000000-0000-4000-8000-000000009001",
+      movieId: "00000000-0000-4000-8000-000000009002",
+      filename: "Muzzle.mp4",
+      exp: futureExp,
+    });
+
+    // Tampered signature must fail
+    const [data, sig] = ticket.split(".");
+    const flipped = `${data}.${sig!.slice(0, -1)}${sig!.endsWith("a") ? "b" : "a"}`;
+    expect(verifyDownloadTicket(flipped)).toBeNull();
+
+    // Expired ticket must fail
+    const expired = signDownloadTicket({
+      userId: "00000000-0000-4000-8000-000000009001",
+      movieId: "00000000-0000-4000-8000-000000009002",
+      filename: "Muzzle.mp4",
+      exp: Math.floor(Date.now() / 1000) - 10,
+    });
+    expect(verifyDownloadTicket(expired)).toBeNull();
+  });
+
+  it("sanitizes filenames and parses total bytes from HTTP headers", () => {
+    expect(sanitizeDownloadFilename('Tom Clancy: "Jack Ryan" / Part 1')).toBe(
+      "Tom Clancy Jack Ryan Part 1.mp4",
+    );
+    expect(sanitizeDownloadFilename("Muzzle.mp4")).toBe("Muzzle.mp4");
+    expect(sanitizeDownloadFilename("   ", "fallback")).toBe("fallback.mp4");
+    expect(buildContentDisposition("Muzzle.mp4")).toContain('attachment; filename="Muzzle.mp4"');
+
+    const rangeHeaders = new Headers({ "content-range": "bytes 0-0/950650321", "content-length": "1" });
+    expect(parseTotalBytesFromHeaders(rangeHeaders)).toBe(950650321);
+
+    const lenHeaders = new Headers({ "content-length": "524288000" });
+    expect(parseTotalBytesFromHeaders(lenHeaders)).toBe(524288000);
+  });
+
+  it("blocks free, expired, and unconfirmed-payment users from downloading on the server", async () => {
+    const admin = createTestAdmin();
+    const movieId = "00000000-0000-4000-8000-000000003001";
+    const freeUser = "00000000-0000-4000-8000-000000004001";
+    const expiredUser = "00000000-0000-4000-8000-000000004002";
+    const pendingUser = "00000000-0000-4000-8000-000000004003";
+    const paymentId = "00000000-0000-4000-8000-000000005003";
+
+    await admin.from("movies").insert({
+      id: movieId,
+      slug: "licensed-film",
+      title: "Licensed Film",
+      description: "Test",
+      release_year: 2026,
+      duration_minutes: 90,
+      age_rating: "PG-13",
+      rating: 8.1,
+      poster_url: "/poster.jpg",
+      backdrop_url: "/backdrop.jpg",
+      published: true,
+    });
+    await admin.from("media_sources").insert({
+      movie_id: movieId,
+      video_url: "https://cdn.example.com/licensed-film.mp4",
+    });
+
+    // Free user
+    const rFree = await resolveDownloadSource(admin, freeUser, { movieId }, { probeUpstream: false });
+    expect(rFree).toEqual({ ok: false, reason: "premium-required" });
+
+    // Expired subscription
+    await admin.from("subscriptions").insert({
+      user_id: expiredUser,
+      plan_id: "00000000-0000-4000-8000-000000006001",
+      plan_name: "Monthly",
+      starts_at: new Date(Date.now() - 40 * 86400_000).toISOString(),
+      expires_at: new Date(Date.now() - 10 * 86400_000).toISOString(),
+    });
+    const rExpired = await resolveDownloadSource(admin, expiredUser, { movieId }, { probeUpstream: false });
+    expect(rExpired).toEqual({ ok: false, reason: "premium-required" });
+
+    // Unconfirmed payment
+    await admin.from("payments").insert({
+      id: paymentId,
+      user_id: pendingUser,
+      plan_id: "00000000-0000-4000-8000-000000006001",
+      amount_ugx: 12000,
+      phone: "+256770000001",
+      reference: "ref-pending-dl",
+      status: "pending",
+    });
+    await admin.from("subscriptions").insert({
+      user_id: pendingUser,
+      plan_id: "00000000-0000-4000-8000-000000006001",
+      plan_name: "Monthly",
+      payment_id: paymentId,
+      starts_at: new Date(Date.now() - 60_000).toISOString(),
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    });
+    const rPending = await resolveDownloadSource(admin, pendingUser, { movieId }, { probeUpstream: false });
+    expect(rPending).toEqual({ ok: false, reason: "premium-required" });
+  });
+
+  it("allows active and cancelled-before-expiry premium users to download MP4s and rejects HLS playlists", async () => {
+    const admin = createTestAdmin();
+    const mp4MovieId = "00000000-0000-4000-8000-000000003010";
+    const hlsMovieId = "00000000-0000-4000-8000-000000003011";
+    const activeUser = "00000000-0000-4000-8000-000000004010";
+    const cancelledUser = "00000000-0000-4000-8000-000000004011";
+    const paidId = "00000000-0000-4000-8000-000000005010";
+
+    await admin.from("movies").insert([
+      {
+        id: mp4MovieId,
+        slug: "big-buck-bunny",
+        title: "Big Buck Bunny",
+        description: "Open movie",
+        release_year: 2008,
+        duration_minutes: 10,
+        age_rating: "G",
+        rating: 8.5,
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        published: true,
+      },
+      {
+        id: hlsMovieId,
+        slug: "hls-only-title",
+        title: "HLS Only Title",
+        description: "HLS stream",
+        release_year: 2025,
+        duration_minutes: 95,
+        age_rating: "PG",
+        rating: 7.4,
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        published: true,
+      },
+    ]);
+    await admin.from("media_sources").insert([
+      { movie_id: mp4MovieId, video_url: "https://cdn.example.com/big-buck-bunny.mp4" },
+      { movie_id: hlsMovieId, video_url: "https://cdn.example.com/stream/playlist.m3u8" },
+    ]);
+
+    await admin.from("payments").insert({
+      id: paidId,
+      user_id: activeUser,
+      plan_id: "00000000-0000-4000-8000-000000006001",
+      amount_ugx: 12000,
+      phone: "+256770000002",
+      reference: "ref-paid-dl",
+      status: "successful",
+    });
+    await admin.from("subscriptions").insert([
+      {
+        user_id: activeUser,
+        plan_id: "00000000-0000-4000-8000-000000006001",
+        plan_name: "Monthly",
+        payment_id: paidId,
+        starts_at: new Date(Date.now() - 60_000).toISOString(),
+        expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      },
+      {
+        user_id: cancelledUser,
+        plan_id: "00000000-0000-4000-8000-000000006001",
+        plan_name: "Monthly",
+        starts_at: new Date(Date.now() - 10 * 86400_000).toISOString(),
+        expires_at: new Date(Date.now() + 20 * 86400_000).toISOString(),
+        cancelled_at: new Date(Date.now() - 86400_000).toISOString(),
+      },
+    ]);
+
+    const rActive = await resolveDownloadSource(admin, activeUser, { movieId: mp4MovieId }, { probeUpstream: false });
+    expect(rActive.ok).toBe(true);
+    if (rActive.ok) {
+      expect(rActive.filename).toBe("Big Buck Bunny.mp4");
+      expect(rActive.provider).toBe("direct");
+      expect(rActive.upstreamUrl).toBe("https://cdn.example.com/big-buck-bunny.mp4");
+    }
+
+    const rCancelled = await resolveDownloadSource(admin, cancelledUser, { movieId: mp4MovieId }, { probeUpstream: false });
+    expect(rCancelled.ok).toBe(true);
+
+    const rHls = await resolveDownloadSource(admin, activeUser, { movieId: hlsMovieId }, { probeUpstream: false });
+    expect(rHls).toEqual({ ok: false, reason: "not-available" });
+  });
+});

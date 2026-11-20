@@ -13,9 +13,9 @@ export const Route = createFileRoute("/_authenticated/admin/")({ component: Over
 
 function Stat({ label, value, icon: Icon }: { label: string; value: string | number; icon: typeof Users }) {
   return (
-    <div className="rounded-2xl border border-border bg-surface p-5">
-      <div className="flex items-center justify-between text-sm text-muted-foreground">{label}<Icon className="size-4 text-primary" /></div>
-      <p className="mt-2 font-display text-4xl">{value}</p>
+    <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
+      <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground"><span className="truncate">{label}</span><Icon className="size-4 shrink-0 text-primary" /></div>
+      <p className="mt-2 truncate font-display text-3xl sm:text-4xl">{value}</p>
     </div>
   );
 }
@@ -55,46 +55,46 @@ function Overview() {
   const lastLog = yo.data?.logs?.[0] as { finished_at?: string | null; status?: string } | undefined;
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-5xl">Overview</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <h1 className="text-3xl sm:text-5xl">Overview</h1>
         {yo.data?.connection && yo.data?.counts && (
-          <div className="flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-sm">
-            <span className={`size-2.5 rounded-full ${yo.data.connection.authenticated ? "bg-success" : "bg-warning"}`} />
-            <span>
+          <div className="flex w-full flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs sm:w-auto sm:gap-3 sm:px-4 sm:text-sm">
+            <span className={`size-2.5 shrink-0 rounded-full ${yo.data.connection.authenticated ? "bg-success" : "bg-warning"}`} />
+            <span className="min-w-0 flex-1 break-words">
               YOCINEMA: {yo.data.connection.authenticated ? "Connected" : "Key needed"} ·{" "}
               {yo.data.counts.importedMovies} movies, {yo.data.counts.importedSeries} series
               {lastLog?.finished_at ? ` · Last sync ${formatDateTime(lastLog.finished_at)}` : ""}
             </span>
-            <Button asChild size="sm" variant="secondary">
+            <Button asChild size="sm" variant="secondary" className="shrink-0">
               <Link to="/admin/yocinema"><RefreshCw className="size-3.5" /> Manage</Link>
             </Button>
           </div>
         )}
       </div>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
         <Stat label="Registered users" value={data.users} icon={Users} />
         <Stat label="Active subscribers" value={data.active} icon={UserCheck} />
         <Stat label="Expired subscriptions" value={data.expired} icon={UserX} />
         <Stat label="Total revenue" value={formatUGX(data.revenue)} icon={DollarSign} />
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-2xl border border-border bg-surface p-5">
-          <h2 className="mb-4 text-2xl">Revenue · last 14 days</h2>
-          <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={data.days}><CartesianGrid stroke="var(--border)" /><XAxis dataKey="day" stroke="var(--muted-foreground)" fontSize={12} /><YAxis stroke="var(--muted-foreground)" fontSize={12} /><Tooltip {...tip} /><Line type="monotone" dataKey="revenue" stroke="var(--primary)" strokeWidth={3} dot={false} /></LineChart>
+        <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
+          <h2 className="mb-4 text-xl sm:text-2xl">Revenue · last 14 days</h2>
+          <ResponsiveContainer width="100%" height={240}>
+            <LineChart data={data.days}><CartesianGrid stroke="var(--border)" /><XAxis dataKey="day" stroke="var(--muted-foreground)" fontSize={11} /><YAxis width={48} stroke="var(--muted-foreground)" fontSize={11} /><Tooltip {...tip} /><Line type="monotone" dataKey="revenue" stroke="var(--primary)" strokeWidth={3} dot={false} /></LineChart>
           </ResponsiveContainer>
         </div>
-        <div className="rounded-2xl border border-border bg-surface p-5">
-          <h2 className="mb-4 text-2xl">New sign-ups</h2>
-          <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={data.days}><CartesianGrid stroke="var(--border)" /><XAxis dataKey="day" stroke="var(--muted-foreground)" fontSize={12} /><YAxis allowDecimals={false} stroke="var(--muted-foreground)" fontSize={12} /><Tooltip {...tip} /><Bar dataKey="signups" fill="var(--chart-2)" radius={[4, 4, 0, 0]} /></BarChart>
+        <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
+          <h2 className="mb-4 text-xl sm:text-2xl">New sign-ups</h2>
+          <ResponsiveContainer width="100%" height={240}>
+            <BarChart data={data.days}><CartesianGrid stroke="var(--border)" /><XAxis dataKey="day" stroke="var(--muted-foreground)" fontSize={11} /><YAxis width={32} allowDecimals={false} stroke="var(--muted-foreground)" fontSize={11} /><Tooltip {...tip} /><Bar dataKey="signups" fill="var(--chart-2)" radius={[4, 4, 0, 0]} /></BarChart>
           </ResponsiveContainer>
         </div>
       </div>
-      <div className="rounded-2xl border border-border bg-surface p-5">
-        <h2 className="mb-4 flex items-center gap-2 text-2xl"><Clapperboard className="size-5 text-primary" /> Most watched</h2>
-        <ResponsiveContainer width="100%" height={280}>
-          <BarChart data={data.top} layout="vertical"><XAxis type="number" stroke="var(--muted-foreground)" fontSize={12} /><YAxis type="category" dataKey="title" width={130} stroke="var(--muted-foreground)" fontSize={12} /><Tooltip {...tip} /><Bar dataKey="view_count" fill="var(--primary)" radius={[0, 4, 4, 0]} /></BarChart>
+      <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
+        <h2 className="mb-4 flex items-center gap-2 text-xl sm:text-2xl"><Clapperboard className="size-5 text-primary" /> Most watched</h2>
+        <ResponsiveContainer width="100%" height={260}>
+          <BarChart data={data.top} layout="vertical"><XAxis type="number" stroke="var(--muted-foreground)" fontSize={11} /><YAxis type="category" dataKey="title" width={96} stroke="var(--muted-foreground)" fontSize={11} /><Tooltip {...tip} /><Bar dataKey="view_count" fill="var(--primary)" radius={[0, 4, 4, 0]} /></BarChart>
         </ResponsiveContainer>
       </div>
     </div>

@@ -99,26 +99,26 @@ function AdminMovies() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-5xl">Movies</h1>
-        <div className="flex gap-2">
-          <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-48 bg-surface" />
+        <h1 className="text-3xl sm:text-5xl">Movies</h1>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full bg-surface sm:w-48" />
           <BulkImport genres={genres} categories={categories} />
-          <Button variant="hero" onClick={() => setForm({ ...empty })}><Plus /> Add movie</Button>
+          <Button variant="hero" className="flex-1 sm:flex-initial" onClick={() => setForm({ ...empty })}><Plus /> Add movie</Button>
         </div>
       </div>
       {isLoading ? <Spinner /> : (
         <div className="overflow-x-auto rounded-xl border border-border">
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[640px] text-sm">
             <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Title</th><th className="p-3">Year</th><th className="p-3">Genres</th><th className="p-3">Views</th><th className="p-3">Featured</th><th className="p-3"></th></tr></thead>
             <tbody>
               {list.map((m) => (
                 <tr key={m.id} className="border-t border-border">
-                  <td className="p-3"><div className="flex items-center gap-3"><img src={m.poster_url} alt="" className="h-12 w-8 rounded object-cover" /><span className="font-semibold">{m.title}</span>{!m.published && <span className="text-xs text-warning">Draft</span>}</div></td>
+                  <td className="p-3"><div className="flex items-center gap-3"><img src={m.poster_url} alt="" className="h-12 w-8 shrink-0 rounded object-cover" /><span className="font-semibold">{m.title}</span>{!m.published && <span className="text-xs text-warning">Draft</span>}</div></td>
                   <td className="p-3">{m.release_year}</td>
                   <td className="p-3 text-muted-foreground">{m.genres.map((g) => g.name).join(", ")}</td>
                   <td className="p-3">{m.view_count.toLocaleString()}</td>
-                  <td className="p-3"><button onClick={() => toggleFeatured.mutate(m)} aria-label="Toggle featured"><Star className={m.is_featured ? "size-5 fill-gold text-gold" : "size-5 text-muted-foreground"} /></button></td>
-                  <td className="p-3 text-right">
+                  <td className="p-3"><button onClick={() => toggleFeatured.mutate(m)} aria-label="Toggle featured" className="inline-flex size-9 items-center justify-center rounded-md hover:bg-accent"><Star className={m.is_featured ? "size-5 fill-gold text-gold" : "size-5 text-muted-foreground"} /></button></td>
+                  <td className="p-3 whitespace-nowrap text-right">
                     <Button size="icon" variant="ghost" onClick={() => edit(m)} aria-label="Edit"><Pencil /></Button>
                     <Button size="icon" variant="ghost" onClick={() => setDel(m)} aria-label="Delete"><Trash2 className="text-destructive" /></Button>
                   </td>
@@ -155,8 +155,8 @@ function AdminMovies() {
               }))} /></div>
               <div className="space-y-2"><Label>Genres</Label><div className="flex flex-wrap gap-3">{genres.map((g) => <label key={g.id} className="flex items-center gap-1.5 text-sm"><Checkbox checked={f.genreIds.includes(g.id)} onCheckedChange={() => toggleIn("genreIds", g.id)} />{g.name}</label>)}</div></div>
               <div className="space-y-2"><Label>Categories</Label><div className="flex flex-wrap gap-3">{categories.map((c) => <label key={c.id} className="flex items-center gap-1.5 text-sm"><Checkbox checked={f.categoryIds.includes(c.id)} onCheckedChange={() => toggleIn("categoryIds", c.id)} />{c.name}</label>)}</div></div>
-              <div className="space-y-2"><Label>Video quality</Label><div className="flex gap-3">{["480p", "720p", "1080p"].map((qv) => <label key={qv} className="flex items-center gap-1.5 text-sm"><Checkbox checked={f.qualities.includes(qv)} onCheckedChange={() => set("qualities", f.qualities.includes(qv) ? f.qualities.filter((x) => x !== qv) : [...f.qualities, qv])} />{qv}</label>)}</div></div>
-              <div className="flex items-center gap-6">
+              <div className="space-y-2"><Label>Video quality</Label><div className="flex flex-wrap gap-3">{["480p", "720p", "1080p"].map((qv) => <label key={qv} className="flex items-center gap-1.5 text-sm"><Checkbox checked={f.qualities.includes(qv)} onCheckedChange={() => set("qualities", f.qualities.includes(qv) ? f.qualities.filter((x) => x !== qv) : [...f.qualities, qv])} />{qv}</label>)}</div></div>
+              <div className="flex flex-wrap items-center gap-4 sm:gap-6">
                 <label className="flex items-center gap-2 text-sm"><Switch checked={f.is_featured} onCheckedChange={(v) => set("is_featured", v)} /> Featured on homepage</label>
                 <label className="flex items-center gap-2 text-sm"><Switch checked={f.published} onCheckedChange={(v) => set("published", v)} /> Published</label>
               </div>

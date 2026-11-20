@@ -122,10 +122,10 @@ export function BulkImport({ genres, categories }: { genres: Named[]; categories
                 const s = state[r.line]; const problem = r.error ?? (missingFile(r) ? `Select the file "${r.video_file}"` : null);
                 return (
                   <div key={r.line} className="rounded-lg border border-border bg-surface p-3 text-sm">
-                    <div className="flex items-center gap-2">
-                      {s?.status === "done" ? <CheckCircle2 className="size-4 text-primary" /> : s?.status === "failed" ? <XCircle className="size-4 text-destructive" /> : s?.status === "working" ? <Loader2 className="size-4 animate-spin" /> : null}
-                      <span className="font-medium">{r.title || `Row ${r.line}`}</span>
-                      <span className="ml-auto text-xs text-muted-foreground">{r.video_url ? "From link" : r.video_file || ""}</span>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      {s?.status === "done" ? <CheckCircle2 className="size-4 shrink-0 text-primary" /> : s?.status === "failed" ? <XCircle className="size-4 shrink-0 text-destructive" /> : s?.status === "working" ? <Loader2 className="size-4 shrink-0 animate-spin" /> : null}
+                      <span className="min-w-0 truncate font-medium">{r.title || `Row ${r.line}`}</span>
+                      <span className="ml-auto max-w-full truncate text-xs text-muted-foreground">{r.video_url ? "From link" : r.video_file || ""}</span>
                     </div>
                     {(s?.note || problem) && <p className={`mt-1 text-xs ${s?.status === "failed" || (!s && problem) ? "text-destructive" : "text-muted-foreground"}`}>{s?.note ?? problem}</p>}
                     {s?.status === "working" && s.pct !== undefined && <Progress value={s.pct} className="mt-2 h-1.5" />}

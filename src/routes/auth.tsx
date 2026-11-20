@@ -147,11 +147,11 @@ function AuthPage() {
     return (
       <AuthShell>
         <div className="space-y-4 text-center">
-          <h1 className="text-4xl">Check your email</h1>
-          <p className="text-muted-foreground">
-            We sent a confirmation link to <span className="text-foreground">{sentTo}</span>. Click it to activate your account.
+          <h1 className="text-3xl sm:text-4xl">Check your email</h1>
+          <p className="text-sm text-muted-foreground sm:text-base">
+            We sent a confirmation link to <span className="break-all text-foreground">{sentTo}</span>. Click it to activate your account.
           </p>
-          <div className="flex flex-wrap justify-center gap-2">
+          <div className="flex flex-col justify-center gap-2 sm:flex-row sm:flex-wrap">
             <Button variant="secondary" disabled={resending} onClick={() => onResendConfirmation(sentTo)}>
               {resending ? "Resending…" : "Resend confirmation email"}
             </Button>

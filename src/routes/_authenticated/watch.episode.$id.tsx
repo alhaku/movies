@@ -31,6 +31,7 @@ function WatchEpisode() {
     queryKey: ["stream-ep", id],
     staleTime: 0,
     gcTime: 0,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const [s, resume] = await Promise.all([fetchStream({ data: { episodeId: id } }), getResumePosition(userId, { episodeId: id })]);
       return { ...s, resume };
@@ -43,7 +44,9 @@ function WatchEpisode() {
   if (!e || !e.series) return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
   const s = stream.data;
   if (!s || stream.error) return <div className="p-20 text-center">Couldn't start playback. Please try again.</div>;
-  if (!s.ok && s.reason === "preview-used") return <Paywall title={e.series.title} backdrop={e.series.backdrop_url} />;
+  if (!s.ok && s.reason === "preview-used") {
+    return <Paywall title={e.series.title} backdrop={e.series.backdrop_url} backTo={`/series/${e.series.slug}`} />;
+  }
   if (!s.ok && s.reason === "provider-error") return <div className="p-20 text-center text-muted-foreground">{s.message || "Streaming provider error."}</div>;
   if (!s.ok) return <div className="p-20 text-center">This episode isn't available to stream yet.</div>;
 
@@ -62,7 +65,16 @@ function WatchEpisode() {
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
-      preview={s.previewRemaining === null ? undefined : { remaining: s.previewRemaining, beat: async () => (await beat({ data: { episodeId: id } })).remaining }}
+      backTo={`/series/${e.series.slug}`}
+      downloadTarget={{ episodeId: id }}
+      preview={
+        s.previewRemaining === null
+          ? undefined
+          : {
+              remaining: s.previewRemaining,
+              beat: (action) => beat({ data: { episodeId: id, action } }),
+            }
+      }
       next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
     />
   );

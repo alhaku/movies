@@ -183,8 +183,12 @@ export function yocinemaBaseUrl(): string {
   }
 }
 
+export function getYocinemaApiKeyForServer(): string | null {
+  return readServerEnv("YOCINEMA_API_KEY")?.replace(/^copy\s+/i, "").trim() || null;
+}
+
 function getApiKey(): string {
-  const key = readServerEnv("YOCINEMA_API_KEY")?.replace(/^copy\s+/i, "").trim();
+  const key = getYocinemaApiKeyForServer();
   if (!key) {
     throw new YocinemaApiError(
       "YOCINEMA_API_KEY is not configured in server environment secrets.",

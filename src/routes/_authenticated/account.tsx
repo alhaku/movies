@@ -101,22 +101,25 @@ function Account() {
   if (profile.isLoading) return <div className="pt-24"><Spinner /></div>;
 
   return (
-    <div className="mx-auto max-w-6xl px-4 pb-10 pt-28 md:px-8">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-        <div>
+    <div className="mx-auto max-w-6xl px-4 pb-10 pt-22 sm:pt-24 md:px-8 md:pt-28">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8 sm:gap-4">
+        <div className="min-w-0">
           <p className="text-sm text-muted-foreground">Welcome back</p>
-          <h1 className="flex items-center gap-3 text-5xl">{profile.data?.full_name || "My account"}{active && <PremiumCrown className="text-4xl" />}</h1>
+          <h1 className="flex flex-wrap items-center gap-2 break-words text-3xl sm:gap-3 sm:text-5xl">
+            <span className="min-w-0 break-words">{profile.data?.full_name || "My account"}</span>
+            {active && <PremiumCrown className="text-2xl sm:text-4xl" />}
+          </h1>
         </div>
         <Button variant="secondary" onClick={logout}><LogOut /> Log out</Button>
       </div>
 
       <div className="mb-8 grid gap-4 md:grid-cols-3">
-        <div className="rounded-2xl border border-border bg-surface p-5 md:col-span-2">
+        <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5 md:col-span-2">
           <div className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarClock className="size-4" /> Subscription</div>
           {sub ? (
             <div className="mt-2 space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="font-display text-4xl">{sub.plan_name || (sub.subscription_plans as { name: string } | null)?.name || ""} plan</span>
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <span className="font-display text-3xl sm:text-4xl">{sub.plan_name || (sub.subscription_plans as { name: string } | null)?.name || ""} plan</span>
                 <Badge className={!active ? "bg-destructive/15 text-destructive" : cancelled ? "bg-warning/15 text-warning" : "bg-success/15 text-success"}>
                   {!active ? "EXPIRED · FREE PLAN" : cancelled ? "CANCELLED" : "ACTIVE"}
                 </Badge>
@@ -147,7 +150,7 @@ function Account() {
             )}
           </div>
         </div>
-        <div className="rounded-2xl border border-border bg-surface p-5">
+        <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
           <div className="flex items-center gap-2 text-sm text-muted-foreground"><User className="size-4" /> Account</div>
           <p className="mt-2 truncate">{profile.data?.email}</p>
           <p className="text-sm text-muted-foreground">{profile.data?.phone || "No phone added"}</p>
@@ -156,12 +159,12 @@ function Account() {
       </div>
 
       <Tabs defaultValue="continue">
-        <TabsList className="mb-6 flex h-auto flex-wrap justify-start">
-          <TabsTrigger value="continue"><Film className="mr-1 size-4" />Continue watching</TabsTrigger>
-          <TabsTrigger value="watchlist"><Heart className="mr-1 size-4" />Watchlist</TabsTrigger>
-          <TabsTrigger value="history"><History className="mr-1 size-4" />History</TabsTrigger>
-          <TabsTrigger value="payments"><CreditCard className="mr-1 size-4" />Payments</TabsTrigger>
-          <TabsTrigger value="profile"><User className="mr-1 size-4" />Profile</TabsTrigger>
+        <TabsList className="scrollbar-none mb-6 flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto p-1 sm:flex-wrap">
+          <TabsTrigger value="continue" className="min-h-[40px] shrink-0"><Film className="mr-1.5 size-4" />Continue watching</TabsTrigger>
+          <TabsTrigger value="watchlist" className="min-h-[40px] shrink-0"><Heart className="mr-1.5 size-4" />Watchlist</TabsTrigger>
+          <TabsTrigger value="history" className="min-h-[40px] shrink-0"><History className="mr-1.5 size-4" />History</TabsTrigger>
+          <TabsTrigger value="payments" className="min-h-[40px] shrink-0"><CreditCard className="mr-1.5 size-4" />Payments</TabsTrigger>
+          <TabsTrigger value="profile" className="min-h-[40px] shrink-0"><User className="mr-1.5 size-4" />Profile</TabsTrigger>
         </TabsList>
 
         <TabsContent value="continue">
@@ -195,7 +198,7 @@ function Account() {
 
         <TabsContent value="watchlist">
           {(watchlist.data ?? []).length === 0 ? <Empty text="Your watchlist is empty. Tap “My list” on any movie to save it." /> : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">{watchlist.data!.map((m) => <MovieCard key={m.id} movie={m} />)}</div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5">{watchlist.data!.map((m) => <MovieCard key={m.id} movie={m} />)}</div>
           )}
         </TabsContent>
 
@@ -203,9 +206,9 @@ function Account() {
           {(history.data ?? []).length === 0 ? <Empty text="No watch history yet." /> : (
             <ul className="divide-y divide-border rounded-xl border border-border">
               {history.data!.map((h) => (
-                <li key={h.id} className="flex items-center justify-between gap-4 p-4 text-sm">
-                  <span>{h.movies ? (h.movies as { title: string }).title : `${h.episodes?.series?.title} — S${h.episodes?.season_number} E${h.episodes?.episode_number} ${h.episodes?.title}`}</span>
-                  <span className="text-muted-foreground">{formatDateTime(h.updated_at)}</span>
+                <li key={h.id} className="flex flex-col gap-1 p-3.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4">
+                  <span className="min-w-0 font-medium">{h.movies ? (h.movies as { title: string }).title : `${h.episodes?.series?.title} — S${h.episodes?.season_number} E${h.episodes?.episode_number} ${h.episodes?.title}`}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{formatDateTime(h.updated_at)}</span>
                 </li>
               ))}
             </ul>
@@ -215,15 +218,15 @@ function Account() {
         <TabsContent value="payments">
           {(payments.data ?? []).length === 0 ? <Empty text="No payments yet." /> : (
             <div className="overflow-x-auto rounded-xl border border-border">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[580px] text-sm">
                 <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Plan</th><th className="p-3">Amount</th><th className="p-3">Phone</th><th className="p-3">Reference</th><th className="p-3">Status</th></tr></thead>
                 <tbody>
                   {payments.data!.map((p) => (
                     <tr key={p.id} className="border-t border-border">
-                      <td className="p-3">{formatDateTime(p.created_at)}</td>
-                      <td className="p-3">{(p.subscription_plans as { name: string } | null)?.name}</td>
-                      <td className="p-3">{formatUGX(p.amount_ugx)}</td>
-                      <td className="p-3">{p.phone}</td>
+                      <td className="whitespace-nowrap p-3">{formatDateTime(p.created_at)}</td>
+                      <td className="whitespace-nowrap p-3">{(p.subscription_plans as { name: string } | null)?.name}</td>
+                      <td className="whitespace-nowrap p-3">{formatUGX(p.amount_ugx)}</td>
+                      <td className="whitespace-nowrap p-3">{p.phone}</td>
                       <td className="p-3 font-mono text-xs">{p.reference.slice(0, 8)}</td>
                       <td className="p-3"><StatusBadge status={p.status} /></td>
                     </tr>
@@ -235,19 +238,19 @@ function Account() {
         </TabsContent>
 
         <TabsContent value="profile">
-          <div className="grid gap-6 md:grid-cols-2">
-            <form onSubmit={(e) => { e.preventDefault(); saveProfile.mutate(); }} className="space-y-4 rounded-2xl border border-border bg-surface p-6">
-              <h2 className="text-3xl">Profile</h2>
-              <div className="space-y-1.5"><Label htmlFor="fn">Full name</Label><Input id="fn" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="h-11 bg-background" /></div>
-              <div className="space-y-1.5"><Label htmlFor="ph">Phone number</Label><Input id="ph" type="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="h-11 bg-background" /></div>
-              <Button type="submit" variant="hero" disabled={saveProfile.isPending}>Save changes</Button>
+          <div className="grid gap-5 sm:gap-6 md:grid-cols-2">
+            <form onSubmit={(e) => { e.preventDefault(); saveProfile.mutate(); }} className="space-y-4 rounded-2xl border border-border bg-surface p-4 sm:p-6">
+              <h2 className="text-2xl sm:text-3xl">Profile</h2>
+              <div className="space-y-1.5"><Label htmlFor="fn">Full name</Label><Input id="fn" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="h-11 bg-background text-base sm:text-sm" /></div>
+              <div className="space-y-1.5"><Label htmlFor="ph">Phone number</Label><Input id="ph" type="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="h-11 bg-background text-base sm:text-sm" /></div>
+              <Button type="submit" variant="hero" className="w-full sm:w-auto" disabled={saveProfile.isPending}>Save changes</Button>
             </form>
-            <form onSubmit={changePassword} className="space-y-4 rounded-2xl border border-border bg-surface p-6">
-              <h2 className="text-3xl">Change password</h2>
+            <form onSubmit={changePassword} className="space-y-4 rounded-2xl border border-border bg-surface p-4 sm:p-6">
+              <h2 className="text-2xl sm:text-3xl">Change password</h2>
               <div className="space-y-1.5"><Label htmlFor="cur">Current password</Label><PasswordInput id="cur" name="current" required /></div>
               <div className="space-y-1.5"><Label htmlFor="np">New password</Label><PasswordInput id="np" name="password" required minLength={8} /></div>
               <div className="space-y-1.5"><Label htmlFor="cp">Confirm new password</Label><PasswordInput id="cp" name="confirm" required minLength={8} /></div>
-              <Button type="submit" variant="hero">Update password</Button>
+              <Button type="submit" variant="hero" className="w-full sm:w-auto">Update password</Button>
             </form>
           </div>
         </TabsContent>
