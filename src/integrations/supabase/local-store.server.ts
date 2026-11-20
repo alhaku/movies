@@ -23,6 +23,7 @@ interface LocalDbState {
   movie_genres: Row[];
   movie_categories: Row[];
   series: Row[];
+  seasons: Row[];
   episodes: Row[];
   media_sources: Row[];
   subscription_plans: Row[];
@@ -32,6 +33,8 @@ interface LocalDbState {
   watchlist: Row[];
   free_previews: Row[];
   yocinema_sync_logs: Row[];
+  yocinema_error_logs: Row[];
+  yocinema_api_config: Row[];
 }
 
 function getDbFile() {
@@ -155,6 +158,7 @@ function createInitialState(): LocalDbState {
     movie_genres: [],
     movie_categories: [],
     series: [],
+    seasons: [],
     episodes: [],
     media_sources: [],
     subscription_plans,
@@ -164,21 +168,44 @@ function createInitialState(): LocalDbState {
     watchlist: [],
     free_previews: [],
     yocinema_sync_logs: [],
+    yocinema_error_logs: [],
+    yocinema_api_config: [
+      {
+        id: "default",
+        provider: "yocinema",
+        base_url: "https://api.yocinema.cc.cd/api/v1",
+        sync_enabled: true,
+        sync_interval_minutes: 360,
+        default_audio_type: "translated",
+        rate_limit_max: null,
+        rate_limit_remaining: null,
+        rate_limit_updated_at: null,
+        last_connected_at: null,
+        last_sync_at: null,
+        last_sync_status: null,
+        updated_at: new Date().toISOString(),
+      },
+    ],
   };
 }
 
 let cachedState: LocalDbState | null = null;
 let cachedDbFile: string | null = null;
+let cachedMtimeMs = -1;
 
 function loadState(): LocalDbState {
   const dbFile = getDbFile();
-  if (cachedState && cachedDbFile === dbFile && fs.existsSync(dbFile)) return cachedState;
   try {
     if (fs.existsSync(dbFile)) {
+      const mtimeMs = fs.statSync(dbFile).mtimeMs;
+      if (cachedState && cachedDbFile === dbFile && mtimeMs === cachedMtimeMs) {
+        return cachedState;
+      }
       const parsed = JSON.parse(fs.readFileSync(dbFile, "utf8")) as Partial<LocalDbState>;
       const base = createInitialState();
       cachedState = { ...base, ...parsed };
       cachedDbFile = dbFile;
+      cachedMtimeMs = mtimeMs;
       return cachedState;
     }
   } catch {
@@ -196,6 +223,7 @@ function saveState(state: LocalDbState) {
   cachedDbFile = dbFile;
   try {
     fs.writeFileSync(dbFile, JSON.stringify(state), "utf8");
+    cachedMtimeMs = fs.statSync(dbFile).mtimeMs;
   } catch {
     // ignore read-only fs errors
   }
@@ -263,6 +291,9 @@ function enrichRow(state: LocalDbState, table: string, row: Row, selectStr?: str
         .map((mc) => ({ categories: state.categories.find((c) => c["id"] === mc["category_id"]) ?? null }));
     }
   } else if (table === "series") {
+    if (selectStr.includes("seasons")) {
+      out["seasons"] = state.seasons.filter((s) => s["series_id"] === row["id"]).map((s) => ({ ...s }));
+    }
     if (selectStr.includes("episodes")) {
       out["episodes"] = state.episodes.filter((e) => e["series_id"] === row["id"]).map((e) => ({ ...e }));
     }
@@ -308,11 +339,38 @@ function defaultCols(table: string, row: Row): Row {
   }
   if (
     !base["created_at"] &&
-    ["movies", "series", "episodes", "media_sources", "payments", "subscriptions", "watchlist", "free_previews", "profiles"].includes(table)
+    [
+      "genres",
+      "categories",
+      "movies",
+      "series",
+      "seasons",
+      "episodes",
+      "media_sources",
+      "payments",
+      "subscriptions",
+      "watchlist",
+      "free_previews",
+      "profiles",
+      "yocinema_sync_logs",
+    ].includes(table)
   ) {
     base["created_at"] = now;
   }
-  if (!base["updated_at"] && ["movies", "payments", "profiles", "watch_history"].includes(table)) {
+  if (
+    !base["updated_at"] &&
+    [
+      "movies",
+      "series",
+      "seasons",
+      "episodes",
+      "media_sources",
+      "payments",
+      "profiles",
+      "watch_history",
+      "yocinema_api_config",
+    ].includes(table)
+  ) {
     base["updated_at"] = now;
   }
   if (table === "payments" && !base["reference"]) {
@@ -349,15 +407,33 @@ function defaultCols(table: string, row: Row): Row {
     base["cast_details"] ??= [];
     base["crew"] ??= {};
   }
+  if (table === "seasons") {
+    base["title"] ??= `Season ${base["season_number"] ?? 1}`;
+    base["description"] ??= "";
+    base["poster_url"] ??= "";
+  }
   if (table === "yocinema_sync_logs") {
     base["started_at"] ??= now;
     base["status"] ??= "running";
     base["trigger_type"] ??= "manual";
     base["movies_synced"] ??= 0;
     base["series_synced"] ??= 0;
+    base["seasons_synced"] ??= 0;
     base["episodes_synced"] ??= 0;
     base["newly_added"] ??= 0;
     base["errors"] ??= [];
+  }
+  if (table === "yocinema_error_logs") {
+    base["context"] ??= {};
+    base["occurred_at"] ??= now;
+  }
+  if (table === "yocinema_api_config") {
+    base["id"] ??= "default";
+    base["provider"] ??= "yocinema";
+    base["base_url"] ??= "https://api.yocinema.cc.cd/api/v1";
+    base["sync_enabled"] ??= true;
+    base["sync_interval_minutes"] ??= 360;
+    base["default_audio_type"] ??= "translated";
   }
   return base;
 }
@@ -469,6 +545,7 @@ export function executeLocalQuery(q: QueryOp): {
     } else if (q.table === "series") {
       const ids = new Set(deleted.map((d) => d["id"]));
       const epIds = new Set(state.episodes.filter((e) => ids.has(e["series_id"])).map((e) => e["id"]));
+      state.seasons = state.seasons.filter((s) => !ids.has(s["series_id"]));
       state.episodes = state.episodes.filter((e) => !ids.has(e["series_id"]));
       state.media_sources = state.media_sources.filter((m) => !epIds.has(m["episode_id"]));
     } else if (q.table === "episodes") {

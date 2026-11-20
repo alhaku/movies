@@ -6,10 +6,12 @@ import {
   useRouter,
   HeadContent,
   Scripts,
+  useMatch,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 import { useLocation } from "@tanstack/react-router";
+import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/hooks/use-auth";
 import { SiteHeader } from "@/components/ms/SiteHeader";
@@ -17,7 +19,7 @@ import { SiteFooter } from "@/components/ms/SiteFooter";
 import { supabase } from "@/integrations/supabase/client";
 
 import appCss from "../styles.css?url";
-import { reportLovableError } from "../lib/lovable-error-reporting";
+import { isAbortError } from "../lib/error-capture";
 
 function NotFoundComponent() {
   return (
@@ -42,11 +44,12 @@ function NotFoundComponent() {
 }
 
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
-  console.error(error);
   const router = useRouter();
+  const aborted = isAbortError(error);
   useEffect(() => {
-    reportLovableError(error, { boundary: "tanstack_root_error_component" });
-  }, [error]);
+    if (aborted) return;
+    console.error(error);
+  }, [error, aborted]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -109,6 +112,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
     ],
   }),
+  loader: async () => {
+    try {
+      const publicSupabase = await getPublicSupabaseRuntimeConfig();
+      return { publicSupabase };
+    } catch {
+      return { publicSupabase: { url: null, publishableKey: null } };
+    }
+  },
   shellComponent: RootShell,
   component: RootComponent,
   notFoundComponent: NotFoundComponent,
@@ -116,10 +127,23 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  const rootMatch = useMatch({ from: "__root__", shouldThrow: false });
+  const publicSupabase = rootMatch?.loaderData?.publicSupabase;
+  const serializedConfig = publicSupabase
+    ? JSON.stringify(publicSupabase).replace(/</g, "\\u003c")
+    : null;
+
   return (
     <html lang="en" className="dark">
       <head>
         <HeadContent />
+        {serializedConfig && (
+          <script
+            dangerouslySetInnerHTML={{
+              __html: `window.__MOVIESTREAM_SUPABASE__=${serializedConfig};`,
+            }}
+          />
+        )}
       </head>
       <body>
         {children}

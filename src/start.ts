@@ -1,14 +1,29 @@
 import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/react-start";
 
+import { isAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
 
-const errorMiddleware = createMiddleware().server(async ({ next }) => {
+const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
   try {
     return await next();
   } catch (error) {
+    if (isAbortError(error, request)) {
+      return new Response(null, { status: 499 });
+    }
     if (error != null && typeof error === "object" && "statusCode" in error) {
       throw error;
+    }
+    const url = request?.url ?? "";
+    const isServerFn =
+      request?.headers?.get("x-tsr-serverfn") === "true" || url.includes("/_serverFn");
+    if (isServerFn) {
+      const msg = error instanceof Error ? error.message : "Server function failed";
+      const status = msg.startsWith("Unauthorized") ? 401 : msg === "Forbidden" ? 403 : 500;
+      return new Response(msg, {
+        status,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
     }
     console.error(error);
     return new Response(renderErrorPage(), {
@@ -25,12 +40,8 @@ const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
 });
 
-// requestMiddleware runs on every request; functionMiddleware only on server functions, where
-// client sendContext is unvalidated input. Append to these arrays, never replace them.
-// Enabling Lovable Cloud adds functionMiddleware: [attachSupabaseAuth], the bearer token that
-// requireSupabaseAuth server functions need. Add it by hand only if Lovable Cloud or a
-// user-managed Supabase project is connected, no middleware here sets Authorization, and the
-// project did not intentionally replace it.
+// requestMiddleware runs on every request; functionMiddleware runs on TanStack Start
+// server functions and attaches the active Supabase user Bearer token.
 export const startInstance = createStart(() => ({
   functionMiddleware: [attachSupabaseAuth],
   requestMiddleware: [errorMiddleware, csrfMiddleware],

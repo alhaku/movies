@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
+import { isAbortError } from "@/lib/error-capture";
 import { buildEpisodePlayUrl, buildPlayUrl, fetchYocinemaAsset } from "@/lib/yocinema.server";
 
 const SECRET = process.env["YOCINEMA_TICKET_SECRET"] || process.env["YOCINEMA_API_KEY"] || "moviestream-playback-ticket";
@@ -55,7 +56,7 @@ export const Route = createFileRoute("/api/yocinema/play")({
         if (range) extraHeaders["Range"] = range;
 
         try {
-          const upstream = await fetchYocinemaAsset(target, extraHeaders);
+          const upstream = await fetchYocinemaAsset(target, extraHeaders, request.signal);
           const headers = new Headers();
           for (const key of ["content-type", "content-length", "content-range", "accept-ranges"]) {
             const val = upstream.headers.get(key);
@@ -64,6 +65,9 @@ export const Route = createFileRoute("/api/yocinema/play")({
           if (!headers.has("accept-ranges")) headers.set("Accept-Ranges", "bytes");
           return new Response(upstream.body, { status: upstream.status, headers });
         } catch (err) {
+          if (isAbortError(err, request)) {
+            return new Response(null, { status: 499 });
+          }
           console.error("[YOCINEMA play proxy] error:", err);
           return new Response("Playback unavailable", { status: 502 });
         }

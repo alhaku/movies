@@ -1,8 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { executeLocalAuth, executeLocalQuery, executeLocalRpc, type QueryOp } from "@/integrations/supabase/local-store.server";
 
+import { resolveServerSupabaseConfig } from "@/lib/supabase-url.server";
+
 function isLocalMode() {
-  return !process.env["SUPABASE_URL"] || !process.env["SUPABASE_PUBLISHABLE_KEY"];
+  const cfg = resolveServerSupabaseConfig();
+  return !cfg.url || !cfg.publishableKey;
 }
 
 export const Route = createFileRoute("/api/local-db")({

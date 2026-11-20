@@ -77,3 +77,13 @@ export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
       .maybeSingle();
     return row ?? null;
   });
+
+export const fetchCatalogPlans = createServerFn({ method: "GET" }).handler(async () => {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data, error } = await supabaseAdmin
+    .from("subscription_plans")
+    .select("*")
+    .order("sort_order");
+  if (error) return [];
+  return data ?? [];
+});

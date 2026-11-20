@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { hasPremiumAccess } from "@/lib/access.server";
+import { isAbortError } from "@/lib/error-capture";
 import { buildDownloadUrl, buildEpisodeDownloadUrl, fetchYocinemaAsset } from "@/lib/yocinema.server";
 
 async function resolveUserId(request: Request): Promise<string | null> {
@@ -10,20 +11,26 @@ async function resolveUserId(request: Request): Promise<string | null> {
     : u.searchParams.get("token");
   if (!token) return null;
 
-  const SUPABASE_URL = process.env["SUPABASE_URL"];
-  const SUPABASE_PUBLISHABLE_KEY = process.env["SUPABASE_PUBLISHABLE_KEY"];
-  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+  const { resolveServerSupabaseConfig } = await import("@/lib/supabase-url.server");
+  const { createDirectSupabaseFetch } = await import("@/lib/supabase-config");
+  const config = resolveServerSupabaseConfig();
+  if (!config.url || !config.publishableKey) {
     const { verifyLocalToken } = await import("@/integrations/supabase/local-store.server");
     const claims = verifyLocalToken(token);
     return claims?.sub ?? null;
   }
 
   const { createClient } = await import("@supabase/supabase-js");
-  const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  const sb = createClient(config.url, config.publishableKey, {
+    global: {
+      fetch: createDirectSupabaseFetch(config.publishableKey),
+    },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data } = await sb.auth.getClaims(token);
-  return data?.claims?.sub ?? null;
+  if (data?.claims?.sub) return data.claims.sub;
+  const userRes = await sb.auth.getUser(token);
+  return userRes.data?.user?.id ?? null;
 }
 
 export const Route = createFileRoute("/api/yocinema/download")({
@@ -83,7 +90,7 @@ export const Route = createFileRoute("/api/yocinema/download")({
         if (range) extraHeaders["Range"] = range;
 
         try {
-          const upstream = await fetchYocinemaAsset(downloadUrl, extraHeaders);
+          const upstream = await fetchYocinemaAsset(downloadUrl, extraHeaders, request.signal);
           if (!upstream.ok && upstream.status !== 206) {
             return new Response(JSON.stringify({ error: `Upstream download error (${upstream.status})` }), {
               status: upstream.status,
@@ -101,6 +108,9 @@ export const Route = createFileRoute("/api/yocinema/download")({
           }
           return new Response(upstream.body, { status: upstream.status, headers });
         } catch (err) {
+          if (isAbortError(err, request)) {
+            return new Response(null, { status: 499 });
+          }
           console.error("[YOCINEMA download] error:", err);
           return new Response(JSON.stringify({ error: "Download connection interrupted" }), {
             status: 502,

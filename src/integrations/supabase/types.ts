@@ -16,18 +16,21 @@ export type Database = {
     Tables: {
       categories: {
         Row: {
+          created_at: string
           description: string
           id: string
           name: string
           slug: string
         }
         Insert: {
+          created_at?: string
           description?: string
           id?: string
           name: string
           slug: string
         }
         Update: {
+          created_at?: string
           description?: string
           id?: string
           name?: string
@@ -42,11 +45,14 @@ export type Database = {
           duration_minutes: number
           episode_number: number
           id: string
+          season_id: string | null
           season_number: number
           series_id: string
           thumbnail_url: string
           title: string
+          updated_at: string
           yocinema_episode_id: string | null
+          yocinema_synced_at: string | null
         }
         Insert: {
           created_at?: string
@@ -54,11 +60,14 @@ export type Database = {
           duration_minutes?: number
           episode_number?: number
           id?: string
+          season_id?: string | null
           season_number?: number
           series_id: string
           thumbnail_url?: string
           title: string
+          updated_at?: string
           yocinema_episode_id?: string | null
+          yocinema_synced_at?: string | null
         }
         Update: {
           created_at?: string
@@ -66,13 +75,23 @@ export type Database = {
           duration_minutes?: number
           episode_number?: number
           id?: string
+          season_id?: string | null
           season_number?: number
           series_id?: string
           thumbnail_url?: string
           title?: string
+          updated_at?: string
           yocinema_episode_id?: string | null
+          yocinema_synced_at?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "episodes_season_id_fkey"
+            columns: ["season_id"]
+            isOneToOne: false
+            referencedRelation: "seasons"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "episodes_series_id_fkey"
             columns: ["series_id"]
@@ -111,16 +130,19 @@ export type Database = {
       }
       genres: {
         Row: {
+          created_at: string
           id: string
           name: string
           slug: string
         }
         Insert: {
+          created_at?: string
           id?: string
           name: string
           slug: string
         }
         Update: {
+          created_at?: string
           id?: string
           name?: string
           slug?: string
@@ -140,6 +162,7 @@ export type Database = {
           movie_id: string | null
           subtitle_label: string | null
           subtitle_url: string | null
+          updated_at: string
           video_path: string | null
           video_url: string | null
           yocinema_episode: number | null
@@ -158,6 +181,7 @@ export type Database = {
           movie_id?: string | null
           subtitle_label?: string | null
           subtitle_url?: string | null
+          updated_at?: string
           video_path?: string | null
           video_url?: string | null
           yocinema_episode?: number | null
@@ -176,6 +200,7 @@ export type Database = {
           movie_id?: string | null
           subtitle_label?: string | null
           subtitle_url?: string | null
+          updated_at?: string
           video_path?: string | null
           video_url?: string | null
           yocinema_episode?: number | null
@@ -438,6 +463,56 @@ export type Database = {
         }
         Relationships: []
       }
+      seasons: {
+        Row: {
+          created_at: string
+          description: string
+          id: string
+          poster_url: string
+          release_year: number | null
+          season_number: number
+          series_id: string
+          title: string
+          updated_at: string
+          yocinema_season_id: string | null
+          yocinema_synced_at: string | null
+        }
+        Insert: {
+          created_at?: string
+          description?: string
+          id?: string
+          poster_url?: string
+          release_year?: number | null
+          season_number: number
+          series_id: string
+          title?: string
+          updated_at?: string
+          yocinema_season_id?: string | null
+          yocinema_synced_at?: string | null
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          id?: string
+          poster_url?: string
+          release_year?: number | null
+          season_number?: number
+          series_id?: string
+          title?: string
+          updated_at?: string
+          yocinema_season_id?: string | null
+          yocinema_synced_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "seasons_series_id_fkey"
+            columns: ["series_id"]
+            isOneToOne: false
+            referencedRelation: "series"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       series: {
         Row: {
           age_rating: string
@@ -459,6 +534,7 @@ export type Database = {
           slug: string
           title: string
           trailer_url: string
+          updated_at: string
           vj_name: string
           yocinema_id: string | null
           yocinema_synced_at: string | null
@@ -483,6 +559,7 @@ export type Database = {
           slug: string
           title: string
           trailer_url?: string
+          updated_at?: string
           vj_name?: string
           yocinema_id?: string | null
           yocinema_synced_at?: string | null
@@ -507,6 +584,7 @@ export type Database = {
           slug?: string
           title?: string
           trailer_url?: string
+          updated_at?: string
           vj_name?: string
           yocinema_id?: string | null
           yocinema_synced_at?: string | null
@@ -701,8 +779,98 @@ export type Database = {
           },
         ]
       }
+      yocinema_api_config: {
+        Row: {
+          base_url: string
+          default_audio_type: string
+          id: string
+          last_connected_at: string | null
+          last_sync_at: string | null
+          last_sync_status: string | null
+          provider: string
+          rate_limit_max: number | null
+          rate_limit_remaining: number | null
+          rate_limit_updated_at: string | null
+          sync_enabled: boolean
+          sync_interval_minutes: number
+          updated_at: string
+        }
+        Insert: {
+          base_url?: string
+          default_audio_type?: string
+          id?: string
+          last_connected_at?: string | null
+          last_sync_at?: string | null
+          last_sync_status?: string | null
+          provider?: string
+          rate_limit_max?: number | null
+          rate_limit_remaining?: number | null
+          rate_limit_updated_at?: string | null
+          sync_enabled?: boolean
+          sync_interval_minutes?: number
+          updated_at?: string
+        }
+        Update: {
+          base_url?: string
+          default_audio_type?: string
+          id?: string
+          last_connected_at?: string | null
+          last_sync_at?: string | null
+          last_sync_status?: string | null
+          provider?: string
+          rate_limit_max?: number | null
+          rate_limit_remaining?: number | null
+          rate_limit_updated_at?: string | null
+          sync_enabled?: boolean
+          sync_interval_minutes?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      yocinema_error_logs: {
+        Row: {
+          context: Json
+          endpoint: string
+          error_code: string | null
+          http_status: number | null
+          id: string
+          message: string
+          occurred_at: string
+          sync_log_id: string | null
+        }
+        Insert: {
+          context?: Json
+          endpoint: string
+          error_code?: string | null
+          http_status?: number | null
+          id?: string
+          message: string
+          occurred_at?: string
+          sync_log_id?: string | null
+        }
+        Update: {
+          context?: Json
+          endpoint?: string
+          error_code?: string | null
+          http_status?: number | null
+          id?: string
+          message?: string
+          occurred_at?: string
+          sync_log_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "yocinema_error_logs_sync_log_id_fkey"
+            columns: ["sync_log_id"]
+            isOneToOne: false
+            referencedRelation: "yocinema_sync_logs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       yocinema_sync_logs: {
         Row: {
+          created_at: string
           episodes_synced: number
           errors: Json
           finished_at: string | null
@@ -710,12 +878,14 @@ export type Database = {
           last_error: string | null
           movies_synced: number
           newly_added: number
+          seasons_synced: number
           series_synced: number
           started_at: string
           status: string
           trigger_type: string
         }
         Insert: {
+          created_at?: string
           episodes_synced?: number
           errors?: Json
           finished_at?: string | null
@@ -723,12 +893,14 @@ export type Database = {
           last_error?: string | null
           movies_synced?: number
           newly_added?: number
+          seasons_synced?: number
           series_synced?: number
           started_at?: string
           status?: string
           trigger_type?: string
         }
         Update: {
+          created_at?: string
           episodes_synced?: number
           errors?: Json
           finished_at?: string | null
@@ -736,6 +908,7 @@ export type Database = {
           last_error?: string | null
           movies_synced?: number
           newly_added?: number
+          seasons_synced?: number
           series_synced?: number
           started_at?: string
           status?: string

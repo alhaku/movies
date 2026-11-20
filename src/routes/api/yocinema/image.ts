@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { isAbortError } from "@/lib/error-capture";
 import { fetchYocinemaAsset, isAllowedYocinemaImagePath } from "@/lib/yocinema.server";
 
 export const Route = createFileRoute("/api/yocinema/image")({
@@ -12,7 +13,7 @@ export const Route = createFileRoute("/api/yocinema/image")({
         }
 
         try {
-          const upstream = await fetchYocinemaAsset(path);
+          const upstream = await fetchYocinemaAsset(path, {}, request.signal);
           if (!upstream.ok || !upstream.body) {
             return new Response("Image unavailable", { status: upstream.status || 502 });
           }
@@ -23,6 +24,9 @@ export const Route = createFileRoute("/api/yocinema/image")({
           if (len) headers.set("Content-Length", len);
           return new Response(upstream.body, { status: 200, headers });
         } catch (err) {
+          if (isAbortError(err, request)) {
+            return new Response(null, { status: 499 });
+          }
           console.error("[YOCINEMA image proxy] error:", err);
           return new Response("Image proxy error", { status: 502 });
         }

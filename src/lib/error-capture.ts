@@ -15,6 +15,43 @@ function record(error: unknown) {
 const CAUSE_DEPTH_LIMIT = 5;
 const DESCRIPTION_LENGTH_LIMIT = 8_000;
 
+export function isAbortError(error: unknown, request?: Request | null): boolean {
+  if (request?.signal?.aborted) return true;
+  let current: unknown = error;
+  for (let depth = 0; depth < CAUSE_DEPTH_LIMIT && current != null; depth++) {
+    if (typeof current === "object") {
+      const e = current as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+      const name = typeof e.name === "string" ? e.name : "";
+      const code = typeof e.code === "string" ? e.code : "";
+      const message = typeof e.message === "string" ? e.message.trim().toLowerCase() : "";
+      if (
+        name === "AbortError" ||
+        code === "ABORT_ERR" ||
+        code === "UND_ERR_ABORTED" ||
+        code === "ECONNRESET" ||
+        code === "ERR_STREAM_PREMATURE_CLOSE" ||
+        code === "EPIPE" ||
+        message === "aborted" ||
+        message === "request aborted" ||
+        message === "the operation was aborted" ||
+        message === "this operation was aborted" ||
+        message === "the operation was aborted." ||
+        message === "signal is aborted without reason" ||
+        message.includes("user aborted a request")
+      ) {
+        return true;
+      }
+      current = e.cause;
+      continue;
+    }
+    if (typeof current === "string" && current.trim().toLowerCase() === "aborted") {
+      return true;
+    }
+    break;
+  }
+  return false;
+}
+
 export function describeError(error: unknown): string {
   const parts: string[] = [];
   let current: unknown = error;
@@ -54,6 +91,9 @@ function isErrorLike(value: unknown): value is Error {
 // recorded for consumeLastCapturedError and expanded before serialization.
 const originalConsoleError = console.error.bind(console);
 console.error = (...args: unknown[]) => {
+  if (args.some((arg) => isAbortError(arg))) {
+    return;
+  }
   const expanded = args.map((arg) => {
     if (!isErrorLike(arg)) return arg;
     record(arg);
@@ -63,10 +103,14 @@ console.error = (...args: unknown[]) => {
 };
 
 if (typeof globalThis.addEventListener === "function") {
-  globalThis.addEventListener("error", (event) => record((event as ErrorEvent).error ?? event));
-  globalThis.addEventListener("unhandledrejection", (event) =>
-    record((event as PromiseRejectionEvent).reason),
-  );
+  globalThis.addEventListener("error", (event) => {
+    const err = (event as ErrorEvent).error ?? event;
+    if (!isAbortError(err)) record(err);
+  });
+  globalThis.addEventListener("unhandledrejection", (event) => {
+    const reason = (event as PromiseRejectionEvent).reason;
+    if (!isAbortError(reason)) record(reason);
+  });
 }
 
 export function consumeLastCapturedError(): unknown {

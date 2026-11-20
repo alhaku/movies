@@ -21,13 +21,23 @@ export const Route = createFileRoute("/plans")({
 
 function Plans() {
   const { data: plans = [], isLoading } = useQuery(plansQuery());
+  const activePlans = plans.filter((p) => p.active);
   return (
     <>
       <PageHeader title="Choose your plan" subtitle="Unlimited movies and series. Pay with MTN or Airtel Mobile Money. No hidden fees." />
       <div className="mx-auto max-w-6xl px-4 md:px-8">
-        {isLoading ? <Spinner /> : (
+        {isLoading ? (
+          <Spinner />
+        ) : activePlans.length === 0 ? (
+          <div className="mx-auto max-w-lg rounded-2xl border border-border bg-surface p-8 text-center">
+            <h2 className="text-3xl">Plans not initialized yet</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Subscription plans are loaded from the database. Apply the initial database migration in Supabase to load the UGX Weekly, Monthly, and Yearly plans.
+            </p>
+          </div>
+        ) : (
           <div className="grid gap-6 md:grid-cols-3 md:items-center">
-            {plans.filter((p) => p.active).map((p) => (
+            {activePlans.map((p) => (
               <div
                 key={p.id}
                 className={cn(

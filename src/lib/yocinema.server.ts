@@ -169,15 +169,22 @@ function readServerEnv(name: string): string | undefined {
 }
 
 export function yocinemaConfigured(): boolean {
-  return !!readServerEnv("YOCINEMA_API_KEY");
+  return !!readServerEnv("YOCINEMA_API_KEY")?.replace(/^copy\s+/i, "").trim();
 }
 
 export function yocinemaBaseUrl(): string {
-  return (readServerEnv("YOCINEMA_API_BASE_URL") || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const raw = readServerEnv("YOCINEMA_API_BASE_URL") || "";
+  const match = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  const candidate = (match ? match[0] : raw || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  try {
+    return new URL(candidate).toString().replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_BASE_URL;
+  }
 }
 
 function getApiKey(): string {
-  const key = readServerEnv("YOCINEMA_API_KEY");
+  const key = readServerEnv("YOCINEMA_API_KEY")?.replace(/^copy\s+/i, "").trim();
   if (!key) {
     throw new YocinemaApiError(
       "YOCINEMA_API_KEY is not configured in server environment secrets.",
@@ -476,6 +483,7 @@ export function buildEpisodeDownloadUrl(
 export async function fetchYocinemaAsset(
   apiPath: string,
   extraHeaders: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<Response> {
   const origin = new URL(yocinemaBaseUrl()).origin;
   const targetUrl = apiPath.startsWith("http") ? apiPath : `${origin}${apiPath}`;
@@ -487,16 +495,20 @@ export async function fetchYocinemaAsset(
   }
 
   // Handle initial request manually so we strip X-API-Key before following CDN 302 redirects
-  const first = await fetch(targetUrl, {
+  const firstInit: RequestInit = {
     headers,
     redirect: "manual",
-  });
+  };
+  if (signal) firstInit.signal = signal;
+  const first = await fetch(targetUrl, firstInit);
 
   if (first.status >= 300 && first.status < 400) {
     const loc = first.headers.get("location");
     if (loc) {
       const resolved = new URL(loc, targetUrl).toString();
-      return fetch(resolved, { headers: extraHeaders, redirect: "follow" });
+      const followInit: RequestInit = { headers: extraHeaders, redirect: "follow" };
+      if (signal) followInit.signal = signal;
+      return fetch(resolved, followInit);
     }
   }
   return first;

@@ -5,9 +5,21 @@ import {
   fetchCatalogGenres,
   fetchCatalogMovieBySlug,
   fetchCatalogMovies,
+  fetchCatalogPlans,
   fetchCatalogSeriesBySlug,
   fetchCatalogSeriesList,
 } from "./catalog.functions";
+
+function isMissingRelationError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const { code, message } = err as { code?: unknown; message?: unknown };
+  if (code === "42P01" || code === "PGRST205" || code === "PGRST204") return true;
+  if (typeof message === "string") {
+    const m = message.toLowerCase();
+    return m.includes("schema cache") || m.includes("does not exist");
+  }
+  return false;
+}
 
 export const MOVIE_SELECT =
   "*, movie_genres(genres(id,name,slug)), movie_categories(categories(id,name,slug))";
@@ -120,7 +132,10 @@ export const genresQuery = () =>
       const serverGenres = await fetchCatalogGenres().catch(() => []);
       if (serverGenres.length > 0) return serverGenres;
       const { data, error } = await supabase.from("genres").select("*").order("name");
-      if (error) throw error;
+      if (error) {
+        if (isMissingRelationError(error)) return [];
+        throw error;
+      }
       return data ?? [];
     },
   });
@@ -132,7 +147,10 @@ export const categoriesQuery = () =>
       const serverCats = await fetchCatalogCategories().catch(() => []);
       if (serverCats.length > 0) return serverCats;
       const { data, error } = await supabase.from("categories").select("*").order("name");
-      if (error) throw error;
+      if (error) {
+        if (isMissingRelationError(error)) return [];
+        throw error;
+      }
       return data ?? [];
     },
   });
@@ -175,11 +193,16 @@ export const plansQuery = () =>
   queryOptions({
     queryKey: ["plans"],
     queryFn: async () => {
+      const serverPlans = await fetchCatalogPlans().catch(() => []);
+      if (serverPlans.length > 0) return serverPlans;
       const { data, error } = await supabase
         .from("subscription_plans")
         .select("*")
         .order("sort_order");
-      if (error) throw error;
+      if (error) {
+        if (isMissingRelationError(error)) return [];
+        throw error;
+      }
       return data ?? [];
     },
   });

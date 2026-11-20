@@ -1,11 +1,15 @@
 // Server-only YOCINEMA catalogue synchronization service.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
 import {
   getEpisodes,
   getFacets,
   getMovie,
+  getYocinemaTelemetry,
   listMovies,
   normaliseDurationMinutes,
   toProxyImageUrl,
+  YocinemaApiError,
   yocinemaBaseUrl,
   yocinemaConfigured,
   type YocinemaCastItem,
@@ -13,15 +17,43 @@ import {
   type YocinemaMovie,
 } from "./yocinema.server";
 
+import { auditSupabaseEnvConfig } from "./supabase-diagnostics.server";
+import { resolveServerSupabaseConfig } from "./supabase-url.server";
+
+export type SchemaCheckResult = {
+  ready: boolean;
+  error: string | null;
+  credentialError?: string | null;
+  checkedTables: string[];
+  missingTables: Array<{ table: string; error: string }>;
+};
+
 export type SyncResult = {
   logId: string;
   status: "success" | "partial" | "failed";
   moviesSynced: number;
   seriesSynced: number;
+  seasonsSynced: number;
   episodesSynced: number;
   newlyAdded: number;
   errors: string[];
 };
+
+const REQUIRED_SCHEMA_PROBES = [
+  { table: "movies", columns: "id, yocinema_id, yocinema_synced_at, updated_at" },
+  { table: "series", columns: "id, yocinema_id, yocinema_synced_at, updated_at" },
+  { table: "seasons", columns: "id, series_id, season_number, yocinema_season_id, updated_at" },
+  { table: "episodes", columns: "id, series_id, season_id, yocinema_episode_id, yocinema_synced_at, updated_at" },
+  { table: "genres", columns: "id, name, slug, created_at" },
+  { table: "categories", columns: "id, name, slug, created_at" },
+  { table: "movie_genres", columns: "movie_id, genre_id" },
+  { table: "movie_categories", columns: "movie_id, category_id" },
+  { table: "media_sources", columns: "id, movie_id, episode_id, yocinema_movie_id, updated_at" },
+  { table: "subscription_plans", columns: "id, code, price_ugx" },
+  { table: "yocinema_sync_logs", columns: "id, seasons_synced, created_at" },
+  { table: "yocinema_error_logs", columns: "id, sync_log_id, endpoint, occurred_at" },
+  { table: "yocinema_api_config", columns: "id, base_url, sync_enabled, last_sync_at" },
+] as const;
 
 let activeSync: Promise<SyncResult> | null = null;
 let schedulerStarted = false;
@@ -91,6 +123,131 @@ function collectEpisodes(detail: YocinemaMovie, fallbackList?: YocinemaEpisode[]
   return out;
 }
 
+/**
+ * Verifies every required MovieStream + YOCINEMA table and integration column exists
+ * in PostgreSQL before any sync or write operation is attempted.
+ */
+export async function verifyYocinemaDatabaseSchema(
+  supabaseAdmin: SupabaseClient<Database>,
+): Promise<SchemaCheckResult> {
+  const envAudit = auditSupabaseEnvConfig();
+  const keyMismatchIssue = envAudit.issues.find(
+    (i) => i.includes("Project mismatch") || i.includes("SUPABASE_SERVICE_ROLE_KEY"),
+  );
+  if (envAudit.mode === "supabase" && keyMismatchIssue) {
+    return {
+      ready: false,
+      error: keyMismatchIssue,
+      credentialError: keyMismatchIssue,
+      checkedTables: [],
+      missingTables: [],
+    };
+  }
+
+  const results = await Promise.all(
+    REQUIRED_SCHEMA_PROBES.map(async (probe) => {
+      try {
+        const res = await supabaseAdmin
+          .from(probe.table)
+          .select(probe.columns, { head: true, count: "exact" });
+        return {
+          table: probe.table,
+          error: res.error ? res.error.message : null,
+        };
+      } catch (err) {
+        return {
+          table: probe.table,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }),
+  );
+
+  const authFailure = results.find(
+    (r) =>
+      r.error &&
+      (r.error.toLowerCase().includes("invalid api key") ||
+        r.error.toLowerCase().includes("jwt") ||
+        r.error.toLowerCase().includes("unauthorized")),
+  );
+  if (authFailure?.error) {
+    const credMsg = `Supabase service-role authentication failed (${authFailure.error}). Verify SUPABASE_SERVICE_ROLE_KEY belongs to project ${envAudit.resolvedProjectRef ?? envAudit.projectId ?? "active"}.`;
+    return {
+      ready: false,
+      error: credMsg,
+      credentialError: credMsg,
+      checkedTables: REQUIRED_SCHEMA_PROBES.map((p) => p.table),
+      missingTables: [],
+    };
+  }
+
+  const missingTables = results
+    .filter((r): r is { table: (typeof REQUIRED_SCHEMA_PROBES)[number]["table"]; error: string } => !!r.error)
+    .map((r) => ({ table: r.table, error: r.error }));
+
+  return {
+    ready: missingTables.length === 0,
+    error: missingTables[0] ? `${missingTables[0].table}: ${missingTables[0].error}` : null,
+    credentialError: null,
+    checkedTables: REQUIRED_SCHEMA_PROBES.map((p) => p.table),
+    missingTables,
+  };
+}
+
+async function logPersistentError(
+  supabaseAdmin: SupabaseClient<Database>,
+  params: {
+    syncLogId: string | null;
+    endpoint: string;
+    error: unknown;
+    context?: Record<string, string | number | boolean | null>;
+  },
+) {
+  const message = params.error instanceof Error ? params.error.message : String(params.error);
+  const httpStatus = params.error instanceof YocinemaApiError ? params.error.status : null;
+  const endpoint =
+    params.error instanceof YocinemaApiError && params.error.endpoint ? params.error.endpoint : params.endpoint;
+  try {
+    await supabaseAdmin.from("yocinema_error_logs").insert({
+      sync_log_id: params.syncLogId,
+      endpoint,
+      http_status: httpStatus,
+      error_code: params.error instanceof YocinemaApiError ? `HTTP_${params.error.status}` : "SYNC_ERROR",
+      message,
+      context: params.context ?? {},
+      occurred_at: new Date().toISOString(),
+    });
+  } catch {
+    // Do not break sync flow if error-log persistence itself fails
+  }
+}
+
+async function updateApiConfigAfterSync(
+  supabaseAdmin: SupabaseClient<Database>,
+  status: SyncResult["status"],
+  finishedAt: string,
+) {
+  const telemetry = getYocinemaTelemetry();
+  try {
+    await supabaseAdmin.from("yocinema_api_config").upsert(
+      {
+        id: "default",
+        provider: "yocinema",
+        base_url: yocinemaBaseUrl(),
+        rate_limit_max: telemetry.rateLimit.limit,
+        rate_limit_remaining: telemetry.rateLimit.remaining,
+        rate_limit_updated_at: telemetry.rateLimit.updatedAt,
+        last_sync_at: finishedAt,
+        last_sync_status: status,
+        updated_at: finishedAt,
+      },
+      { onConflict: "id" },
+    );
+  } catch {
+    // Ignore config update errors cleanly
+  }
+}
+
 export async function syncYocinemaCatalog(opts: {
   triggerType?: "manual" | "scheduled";
   maxPages?: number;
@@ -101,6 +258,41 @@ export async function syncYocinemaCatalog(opts: {
     const triggerType = opts.triggerType ?? "manual";
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
+    // 0. Guard: verify PostgreSQL service-role config and required tables BEFORE any writes or sync calls
+    const sbConfig = resolveServerSupabaseConfig();
+    if (sbConfig.url && !sbConfig.serviceRoleKey) {
+      return {
+        logId: "",
+        status: "failed",
+        moviesSynced: 0,
+        seriesSynced: 0,
+        seasonsSynced: 0,
+        episodesSynced: 0,
+        newlyAdded: 0,
+        errors: [
+          "SUPABASE_SERVICE_ROLE_KEY is missing in server environment secrets. Database sync aborted.",
+        ],
+      };
+    }
+
+    const schema = await verifyYocinemaDatabaseSchema(supabaseAdmin);
+    if (!schema.ready) {
+      return {
+        logId: "",
+        status: "failed",
+        moviesSynced: 0,
+        seriesSynced: 0,
+        seasonsSynced: 0,
+        episodesSynced: 0,
+        newlyAdded: 0,
+        errors: [
+          schema.credentialError
+            ? `${schema.credentialError} Synchronization aborted.`
+            : `Database schema is not initialized (${schema.error}). Apply drizzle/migrations/0003_yocinema_integration.sql before running movie synchronization.`,
+        ],
+      };
+    }
+
     const { data: logRow } = await supabaseAdmin
       .from("yocinema_sync_logs")
       .insert({
@@ -108,6 +300,7 @@ export async function syncYocinemaCatalog(opts: {
         trigger_type: triggerType,
         movies_synced: 0,
         series_synced: 0,
+        seasons_synced: 0,
         episodes_synced: 0,
         newly_added: 0,
         errors: [],
@@ -118,20 +311,29 @@ export async function syncYocinemaCatalog(opts: {
 
     if (!yocinemaConfigured()) {
       const msg = "YOCINEMA_API_KEY is not configured in server environment secrets.";
+      const finishedAt = new Date().toISOString();
+      await logPersistentError(supabaseAdmin, {
+        syncLogId: logId,
+        endpoint: "config",
+        error: new YocinemaApiError(msg, 401, "config"),
+        context: { triggerType },
+      });
       await supabaseAdmin
         .from("yocinema_sync_logs")
         .update({
-          finished_at: new Date().toISOString(),
+          finished_at: finishedAt,
           status: "failed",
           errors: [msg],
           last_error: msg,
         })
         .eq("id", logId);
+      await updateApiConfigAfterSync(supabaseAdmin, "failed", finishedAt);
       return {
         logId,
         status: "failed",
         moviesSynced: 0,
         seriesSynced: 0,
+        seasonsSynced: 0,
         episodesSynced: 0,
         newlyAdded: 0,
         errors: [msg],
@@ -141,6 +343,7 @@ export async function syncYocinemaCatalog(opts: {
     const errors: string[] = [];
     let moviesSynced = 0;
     let seriesSynced = 0;
+    let seasonsSynced = 0;
     let episodesSynced = 0;
     let newlyAdded = 0;
 
@@ -169,7 +372,13 @@ export async function syncYocinemaCatalog(opts: {
         const facets = await getFacets();
         for (const g of facets.genres ?? []) await ensureGenre(g);
       } catch (e) {
-        errors.push(`Facets fetch warning: ${e instanceof Error ? e.message : String(e)}`);
+        const msg = `Facets fetch warning: ${e instanceof Error ? e.message : String(e)}`;
+        errors.push(msg);
+        await logPersistentError(supabaseAdmin, {
+          syncLogId: logId,
+          endpoint: "/movies/facets",
+          error: e,
+        });
       }
 
       const categoryMap = new Map<string, string>();
@@ -323,6 +532,7 @@ export async function syncYocinemaCatalog(opts: {
                 const srcPayload = {
                   yocinema_movie_id: summary._id,
                   video_url: detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
+                  updated_at: nowIso,
                 };
                 if (existingSrc) {
                   await supabaseAdmin.from("media_sources").update(srcPayload).eq("id", existingSrc.id);
@@ -358,6 +568,7 @@ export async function syncYocinemaCatalog(opts: {
                 published: true,
                 yocinema_id: summary._id,
                 yocinema_synced_at: nowIso,
+                updated_at: nowIso,
               };
 
               let seriesId = existingSeries?.id;
@@ -375,7 +586,7 @@ export async function syncYocinemaCatalog(opts: {
                 newlyAdded++;
               }
 
-              // Fetch/sync episodes
+              // Fetch/sync seasons & episodes
               let rawEps = collectEpisodes(detail);
               if (rawEps.length === 0) {
                 const epRes = await getEpisodes(summary._id).catch(() => ({ episodes: [] }));
@@ -383,6 +594,41 @@ export async function syncYocinemaCatalog(opts: {
               }
 
               if (seriesId) {
+                const seasonNumbers = new Set<number>();
+                for (const s of detail.seasons ?? []) {
+                  const sn = Number(s.seasonNumber ?? 1);
+                  if (Number.isFinite(sn) && sn >= 1) seasonNumbers.add(sn);
+                }
+                for (const ep of rawEps) {
+                  const sn = Number(ep.season ?? ep.seasonNumber ?? 1) || 1;
+                  seasonNumbers.add(sn);
+                }
+
+                const seasonIdByNumber = new Map<number, string>();
+                for (const sn of [...seasonNumbers].sort((a, b) => a - b)) {
+                  const { data: seasonRow } = await supabaseAdmin
+                    .from("seasons")
+                    .upsert(
+                      {
+                        series_id: seriesId,
+                        season_number: sn,
+                        title: `Season ${sn}`,
+                        poster_url: coverProxy,
+                        release_year: seriesFields.release_year,
+                        yocinema_season_id: `${summary._id}:s${sn}`,
+                        yocinema_synced_at: nowIso,
+                        updated_at: nowIso,
+                      },
+                      { onConflict: "series_id,season_number" },
+                    )
+                    .select("id, season_number")
+                    .single();
+                  if (seasonRow?.id) {
+                    seasonIdByNumber.set(sn, seasonRow.id);
+                    seasonsSynced++;
+                  }
+                }
+
                 for (const ep of rawEps) {
                   const seasonNum = Number(ep.season ?? ep.seasonNumber ?? 1) || 1;
                   const epNum = Number(ep.episode ?? ep.episodeNumber ?? 1) || 1;
@@ -396,6 +642,7 @@ export async function syncYocinemaCatalog(opts: {
 
                   const epFields = {
                     series_id: seriesId,
+                    season_id: seasonIdByNumber.get(seasonNum) ?? null,
                     season_number: seasonNum,
                     episode_number: epNum,
                     title: ep.title?.trim() || `Season ${seasonNum} Episode ${epNum}`,
@@ -403,6 +650,8 @@ export async function syncYocinemaCatalog(opts: {
                     duration_minutes: normaliseDurationMinutes(ep.duration),
                     thumbnail_url: toProxyImageUrl(ep.still) || coverProxy,
                     yocinema_episode_id: ep._id ?? null,
+                    yocinema_synced_at: nowIso,
+                    updated_at: nowIso,
                   };
 
                   let epId = existingEp?.id;
@@ -430,6 +679,7 @@ export async function syncYocinemaCatalog(opts: {
                       video_url:
                         ep.streamUrl ??
                         `${yocinemaBaseUrl()}/movies/${summary._id}/episodes/${seasonNum}/${epNum}/play?type=translated`,
+                      updated_at: nowIso,
                     };
                     if (existingSrc) {
                       await supabaseAdmin
@@ -450,6 +700,12 @@ export async function syncYocinemaCatalog(opts: {
           } catch (itemErr) {
             const msg = `${summary.title} (${summary._id}): ${itemErr instanceof Error ? itemErr.message : String(itemErr)}`;
             errors.push(msg);
+            await logPersistentError(supabaseAdmin, {
+              syncLogId: logId,
+              endpoint: `/movies/${summary._id}`,
+              error: itemErr,
+              context: { yocinemaId: summary._id, title: summary.title, page },
+            });
           }
         }
 
@@ -459,14 +715,16 @@ export async function syncYocinemaCatalog(opts: {
 
       const status: SyncResult["status"] =
         errors.length === 0 ? "success" : moviesSynced + seriesSynced > 0 ? "partial" : "failed";
+      const finishedAt = new Date().toISOString();
 
       await supabaseAdmin
         .from("yocinema_sync_logs")
         .update({
-          finished_at: new Date().toISOString(),
+          finished_at: finishedAt,
           status,
           movies_synced: moviesSynced,
           series_synced: seriesSynced,
+          seasons_synced: seasonsSynced,
           episodes_synced: episodesSynced,
           newly_added: newlyAdded,
           errors: errors.slice(0, 50),
@@ -474,24 +732,53 @@ export async function syncYocinemaCatalog(opts: {
         })
         .eq("id", logId);
 
-      return { logId, status, moviesSynced, seriesSynced, episodesSynced, newlyAdded, errors };
+      await updateApiConfigAfterSync(supabaseAdmin, status, finishedAt);
+
+      return {
+        logId,
+        status,
+        moviesSynced,
+        seriesSynced,
+        seasonsSynced,
+        episodesSynced,
+        newlyAdded,
+        errors,
+      };
     } catch (fatalErr) {
       const msg = fatalErr instanceof Error ? fatalErr.message : String(fatalErr);
+      const finishedAt = new Date().toISOString();
       errors.push(msg);
+      await logPersistentError(supabaseAdmin, {
+        syncLogId: logId,
+        endpoint: "/movies",
+        error: fatalErr,
+        context: { triggerType, fatal: true },
+      });
       await supabaseAdmin
         .from("yocinema_sync_logs")
         .update({
-          finished_at: new Date().toISOString(),
+          finished_at: finishedAt,
           status: "failed",
           movies_synced: moviesSynced,
           series_synced: seriesSynced,
+          seasons_synced: seasonsSynced,
           episodes_synced: episodesSynced,
           newly_added: newlyAdded,
           errors: errors.slice(0, 50),
           last_error: msg,
         })
         .eq("id", logId);
-      return { logId, status: "failed", moviesSynced, seriesSynced, episodesSynced, newlyAdded, errors };
+      await updateApiConfigAfterSync(supabaseAdmin, "failed", finishedAt);
+      return {
+        logId,
+        status: "failed",
+        moviesSynced,
+        seriesSynced,
+        seasonsSynced,
+        episodesSynced,
+        newlyAdded,
+        errors,
+      };
     }
   })().finally(() => {
     activeSync = null;

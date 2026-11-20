@@ -10,55 +10,140 @@ async function assertAdmin(ctx: {
   if (!data) throw new Error("Forbidden");
 }
 
-/** Admin: read live YOCINEMA connection status, counts, sync history, and API error logs. */
+/** Admin: verify DB schema readiness and read live YOCINEMA connection status, counts, sync history, and API error logs. */
 export const getYocinemaDashboard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     await assertAdmin(context);
-    const { checkYocinemaConnection, getYocinemaTelemetry } = await import("./yocinema.server");
-    const { ensureYocinemaScheduler } = await import("./yocinema-sync.server");
+    const { checkYocinemaConnection, getYocinemaTelemetry, yocinemaBaseUrl } = await import(
+      "./yocinema.server"
+    );
+    const { ensureYocinemaScheduler, verifyYocinemaDatabaseSchema } = await import(
+      "./yocinema-sync.server"
+    );
+    const { diagnoseSupabaseConnection } = await import("./supabase-diagnostics.server");
     ensureYocinemaScheduler();
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const [connection, moviesRes, seriesRes, episodesRes, logsRes] = await Promise.all([
+    const { resolveServerSupabaseConfig } = await import("./supabase-url.server");
+    const sbCfg = resolveServerSupabaseConfig();
+    const serviceRoleConfigured = !sbCfg.url || !!sbCfg.serviceRoleKey;
+
+    const [connection, supabaseStatus] = await Promise.all([
       checkYocinemaConnection(),
-      supabaseAdmin.from("movies").select("id, yocinema_id"),
-      supabaseAdmin.from("series").select("id, yocinema_id"),
-      supabaseAdmin.from("episodes").select("id, yocinema_episode_id"),
-      supabaseAdmin
-        .from("yocinema_sync_logs")
-        .select("*")
-        .order("started_at", { ascending: false })
-        .limit(20),
+      diagnoseSupabaseConnection(),
     ]);
 
-    const serviceRoleConfigured =
-      !process.env["SUPABASE_URL"] || !!process.env["SUPABASE_SERVICE_ROLE_KEY"];
-    const firstSchemaErr = moviesRes.error || seriesRes.error || episodesRes.error || logsRes.error;
-    const schemaReady = !firstSchemaErr;
+    const schemaCheck =
+      !serviceRoleConfigured || (supabaseStatus.mode === "supabase" && !supabaseStatus.serviceRoleHealthy)
+        ? {
+            ready: false,
+            error:
+              supabaseStatus.serviceRoleError ||
+              supabaseStatus.issues[0] ||
+              "SUPABASE_SERVICE_ROLE_KEY is missing or invalid in server environment.",
+            credentialError:
+              supabaseStatus.serviceRoleError ||
+              supabaseStatus.issues[0] ||
+              "SUPABASE_SERVICE_ROLE_KEY is missing or invalid.",
+            checkedTables: [] as string[],
+            missingTables: [] as Array<{ table: string; error: string }>,
+          }
+        : await verifyYocinemaDatabaseSchema(supabaseAdmin);
+
+    const schemaReady = schemaCheck.ready;
+
+    if (!schemaReady) {
+      return {
+        connection,
+        telemetry: getYocinemaTelemetry(),
+        supabaseStatus,
+        serviceRoleConfigured,
+        schemaReady: false,
+        schemaError: schemaCheck.error,
+        schemaCheck,
+        counts: {
+          totalMovies: 0,
+          importedMovies: 0,
+          totalSeries: 0,
+          importedSeries: 0,
+          importedSeasons: 0,
+          importedEpisodes: 0,
+        },
+        apiConfig: null,
+        logs: [],
+        errorLogs: [],
+      };
+    }
+
+    const telemetry = getYocinemaTelemetry();
+    if (connection.authenticated) {
+      try {
+        await supabaseAdmin.from("yocinema_api_config").upsert(
+          {
+            id: "default",
+            provider: "yocinema",
+            base_url: yocinemaBaseUrl(),
+            rate_limit_max: telemetry.rateLimit.limit,
+            rate_limit_remaining: telemetry.rateLimit.remaining,
+            rate_limit_updated_at: telemetry.rateLimit.updatedAt,
+            last_connected_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "id" },
+        );
+      } catch {
+        // Non-blocking config timestamp update
+      }
+    }
+
+    const [moviesRes, seriesRes, seasonsRes, episodesRes, logsRes, errorLogsRes, configRes] =
+      await Promise.all([
+        supabaseAdmin.from("movies").select("id, yocinema_id"),
+        supabaseAdmin.from("series").select("id, yocinema_id"),
+        supabaseAdmin.from("seasons").select("id, yocinema_season_id"),
+        supabaseAdmin.from("episodes").select("id, yocinema_episode_id"),
+        supabaseAdmin
+          .from("yocinema_sync_logs")
+          .select("*")
+          .order("started_at", { ascending: false })
+          .limit(20),
+        supabaseAdmin
+          .from("yocinema_error_logs")
+          .select("*")
+          .order("occurred_at", { ascending: false })
+          .limit(30),
+        supabaseAdmin.from("yocinema_api_config").select("*").eq("id", "default").maybeSingle(),
+      ]);
 
     const importedMovies = (moviesRes.data ?? []).filter((m) => !!m.yocinema_id).length;
     const importedSeries = (seriesRes.data ?? []).filter((s) => !!s.yocinema_id).length;
+    const importedSeasons = (seasonsRes.data ?? []).filter((s) => !!s.yocinema_season_id).length;
     const importedEpisodes = (episodesRes.data ?? []).filter((e) => !!e.yocinema_episode_id).length;
 
     return {
       connection,
-      telemetry: getYocinemaTelemetry(),
+      telemetry,
+      supabaseStatus,
       serviceRoleConfigured,
-      schemaReady,
-      schemaError: firstSchemaErr?.message ?? null,
+      schemaReady: true,
+      schemaError: null,
+      schemaCheck,
       counts: {
         totalMovies: moviesRes.data?.length ?? 0,
         importedMovies,
         totalSeries: seriesRes.data?.length ?? 0,
         importedSeries,
+        importedSeasons,
         importedEpisodes,
       },
+      apiConfig: configRes.data ?? null,
       logs: logsRes.data ?? [],
+      errorLogs: errorLogsRes.data ?? [],
     };
   });
 
-/** Admin: manually trigger a YOCINEMA catalogue synchronization. */
+/** Admin: manually trigger a YOCINEMA catalogue synchronization (strictly verified against schema first). */
 export const triggerYocinemaSync = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>

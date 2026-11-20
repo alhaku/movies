@@ -25,8 +25,12 @@ import {
   toProxyImageUrl,
   YocinemaApiError,
 } from "./yocinema.server";
-import { syncYocinemaCatalog } from "./yocinema-sync.server";
+import { syncYocinemaCatalog, verifyYocinemaDatabaseSchema } from "./yocinema-sync.server";
 import { hasPremiumAccess } from "./access.server";
+import { isAbortError } from "./error-capture";
+import { auditSupabaseEnvConfig } from "./supabase-diagnostics.server";
+import { isLovableManagedUrl, normalizeSupabaseUrl } from "./supabase-config";
+import { resolveServerSupabaseConfig } from "./supabase-url.server";
 import { signPlaybackTicket } from "@/routes/api/yocinema/play";
 
 const DB_FILE = path.join("/tmp", "moviestream-test-db.json");
@@ -234,7 +238,7 @@ describe("YOCINEMA catalog synchronization & subscription access rules", () => {
     if (fs.existsSync(DB_FILE)) fs.unlinkSync(DB_FILE);
   });
 
-  it("syncs paginated movies and series idempotently while preserving watch history & watchlist", async () => {
+  it("verifies database schema and syncs movies, seasons, episodes, and config idempotently", async () => {
     const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
       const u = String(url);
       if (u.includes("/movies/facets")) {
@@ -309,14 +313,21 @@ describe("YOCINEMA catalog synchronization & subscription access rules", () => {
     });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const schema = await verifyYocinemaDatabaseSchema(supabaseAdmin);
+    expect(schema.ready).toBe(true);
+    expect(schema.checkedTables).toContain("seasons");
+    expect(schema.checkedTables).toContain("yocinema_error_logs");
+    expect(schema.checkedTables).toContain("yocinema_api_config");
+
     const first = await syncYocinemaCatalog({ triggerType: "manual" });
     expect(first.status).toBe("success");
     expect(first.moviesSynced).toBe(1);
     expect(first.seriesSynced).toBe(1);
+    expect(first.seasonsSynced).toBe(1);
     expect(first.episodesSynced).toBe(1);
     expect(first.newlyAdded).toBe(2);
 
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: syncedMovie } = await supabaseAdmin
       .from("movies")
       .select("id, title, poster_url, vj_name, country, duration_minutes")
@@ -326,6 +337,28 @@ describe("YOCINEMA catalog synchronization & subscription access rules", () => {
     expect(syncedMovie?.poster_url).toContain("/api/yocinema/image?path=");
     expect(syncedMovie?.vj_name).toBe("VJ Junior");
     expect(syncedMovie?.duration_minutes).toBe(110);
+
+    const { data: syncedSeason } = await supabaseAdmin
+      .from("seasons")
+      .select("id, season_number, yocinema_season_id")
+      .eq("yocinema_season_id", "yo_ser_1:s1")
+      .single();
+    expect(syncedSeason?.season_number).toBe(1);
+
+    const { data: syncedEp } = await supabaseAdmin
+      .from("episodes")
+      .select("id, season_id")
+      .eq("yocinema_episode_id", "yo_ep_1")
+      .single();
+    expect(syncedEp?.season_id).toBe(syncedSeason?.id);
+
+    const { data: cfg } = await supabaseAdmin
+      .from("yocinema_api_config")
+      .select("last_sync_status, last_sync_at")
+      .eq("id", "default")
+      .single();
+    expect(cfg?.last_sync_status).toBe("success");
+    expect(cfg?.last_sync_at).toBeTruthy();
 
     // Seed watch history & watchlist referencing synced movie, then run sync a second time
     const testUserId = "00000000-0000-4000-8000-000000000099";
@@ -366,6 +399,25 @@ describe("YOCINEMA catalog synchronization & subscription access rules", () => {
     expect(preservedWatchlist).toHaveLength(1);
   });
 
+  it("aborts sync safely before contacting YOCINEMA if required tables are missing", async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const fakeMissingClient = {
+      from: (table: string) => ({
+        select: async () =>
+          table === "seasons"
+            ? { data: null, error: { message: 'relation "public.seasons" does not exist' } }
+            : { data: null, error: null },
+      }),
+    } as unknown as Parameters<typeof verifyYocinemaDatabaseSchema>[0];
+
+    const check = await verifyYocinemaDatabaseSchema(fakeMissingClient);
+    expect(check.ready).toBe(false);
+    expect(check.missingTables[0]?.table).toBe("seasons");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("enforces active, cancelled-unexpired, and expired subscription access rules", async () => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const future = new Date(Date.now() + 3 * 86400_000).toISOString();
@@ -390,5 +442,98 @@ describe("YOCINEMA catalog synchronization & subscription access rules", () => {
       exp: Math.floor(Date.now() / 1000) + 300,
     });
     expect(ticket.split(".")).toHaveLength(2);
+  });
+
+  it("identifies aborted requests and nested abort error chains without masking genuine errors", () => {
+    const abortedWithCause = new Error("aborted", { cause: new Error("aborted") });
+    expect(isAbortError(abortedWithCause)).toBe(true);
+
+    const domAbort = new Error("The operation was aborted");
+    domAbort.name = "AbortError";
+    expect(isAbortError(domAbort)).toBe(true);
+
+    const connReset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    expect(isAbortError(new Error("stream failed", { cause: connReset }))).toBe(true);
+
+    const controller = new AbortController();
+    controller.abort();
+    const abortedRequest = new Request("https://example.com/", { signal: controller.signal });
+    expect(isAbortError(new Error("anything"), abortedRequest)).toBe(true);
+
+    expect(isAbortError(new TypeError("Cannot read properties of undefined"))).toBe(false);
+  });
+
+  it("detects Supabase project mismatches, misused keys, and invalid Drizzle DB URLs", () => {
+    const fakeJwt = (payload: Record<string, string>) =>
+      `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+
+    const mismatch = auditSupabaseEnvConfig({
+      SUPABASE_PROJECT_ID: "proj_new",
+      VITE_SUPABASE_PROJECT_ID: "proj_new",
+      SUPABASE_URL: "https://proj_new.supabase.co",
+      VITE_SUPABASE_URL: "https://proj_new.supabase.co",
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_demo_key",
+      VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_demo_key",
+      SUPABASE_SERVICE_ROLE_KEY: fakeJwt({ role: "service_role", ref: "proj_old" }),
+      DATABASE_URL: "https://proj_new.supabase.co",
+    });
+
+    expect(mismatch.mode).toBe("supabase");
+    expect(mismatch.serviceRoleKey.projectRef).toBe("proj_old");
+    expect(mismatch.drizzleDbValidProtocol).toBe(false);
+    expect(mismatch.issues.some((i) => i.includes('belongs to project "proj_old"'))).toBe(true);
+    expect(mismatch.issues.some((i) => i.includes("postgres://"))).toBe(true);
+
+    const aligned = auditSupabaseEnvConfig({
+      SUPABASE_PROJECT_ID: "proj_new",
+      VITE_SUPABASE_PROJECT_ID: "proj_new",
+      SUPABASE_URL: "https://proj_new.supabase.co",
+      VITE_SUPABASE_URL: "https://proj_new.supabase.co",
+      SUPABASE_PUBLISHABLE_KEY: fakeJwt({ role: "anon", ref: "proj_new" }),
+      VITE_SUPABASE_PUBLISHABLE_KEY: fakeJwt({ role: "anon", ref: "proj_new" }),
+      SUPABASE_SERVICE_ROLE_KEY: fakeJwt({ role: "service_role", ref: "proj_new" }),
+      DATABASE_URL: "postgresql://postgres:pass@db.proj_new.supabase.co:5432/postgres",
+    });
+    expect(aligned.issues).toEqual([]);
+    expect(aligned.drizzleDbValidProtocol).toBe(true);
+  });
+
+  it("normalizes Supabase URLs with accidental /rest/v1 paths and bypasses legacy Lovable proxy URLs", () => {
+    const fakeJwt = (payload: Record<string, string>) =>
+      `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+
+    expect(normalizeSupabaseUrl("https://cbeqcxecafbuzupjoppj.supabase.co/rest/v1/")).toBe(
+      "https://cbeqcxecafbuzupjoppj.supabase.co",
+    );
+    expect(normalizeSupabaseUrl("Copy https://cbeqcxecafbuzupjoppj.supabase.co/auth/v1")).toBe(
+      "https://cbeqcxecafbuzupjoppj.supabase.co",
+    );
+    expect(isLovableManagedUrl("https://c--1234-prod.lovable.cloud")).toBe(true);
+    expect(isLovableManagedUrl("https://cbeqcxecafbuzupjoppj.supabase.co")).toBe(false);
+
+    const resolved = resolveServerSupabaseConfig({
+      SUPABASE_URL: "https://c--1234-prod.lovable.cloud",
+      VITE_SUPABASE_URL: "https://cbeqcxecafbuzupjoppj.supabase.co/rest/v1/",
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_user_key",
+      SUPABASE_SERVICE_ROLE_KEY: fakeJwt({ role: "service_role", ref: "cbeqcxecafbuzupjoppj" }),
+    });
+    expect(resolved.url).toBe("https://cbeqcxecafbuzupjoppj.supabase.co");
+    expect(resolved.projectRef).toBe("cbeqcxecafbuzupjoppj");
+    expect(resolved.staleLovableUrlIgnored).toBe(true);
+    expect(resolved.normalizedUrlPathStripped).toBe(true);
+
+    const audit = auditSupabaseEnvConfig({
+      SUPABASE_PROJECT_ID: "ivnpzjjbwbwcelvavjbl",
+      SUPABASE_URL: "https://c--1234-prod.lovable.cloud",
+      VITE_SUPABASE_URL: "https://cbeqcxecafbuzupjoppj.supabase.co/rest/v1/",
+      VITE_SUPABASE_PROJECT_ID: "https://cbeqcxecafbuzupjoppj.supabase.co",
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_user_key",
+      VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_old_lovable_key",
+      SUPABASE_SERVICE_ROLE_KEY: fakeJwt({ role: "service_role", ref: "cbeqcxecafbuzupjoppj" }),
+    });
+    expect(audit.resolvedUrl).toBe("https://cbeqcxecafbuzupjoppj.supabase.co");
+    expect(audit.issues.some((i) => i.includes("legacy Lovable Cloud proxy"))).toBe(true);
+    expect(audit.issues.some((i) => i.includes("/rest/v1/"))).toBe(true);
+    expect(audit.issues.some((i) => i.includes("VITE_SUPABASE_PUBLISHABLE_KEY"))).toBe(true);
   });
 });

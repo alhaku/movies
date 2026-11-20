@@ -43,8 +43,8 @@ function Overview() {
         const d = new Date(Date.now() - (13 - i) * 864e5).toISOString().slice(0, 10);
         return {
           day: d.slice(5),
-          revenue: ok.filter((p) => p.created_at.slice(0, 10) === d).reduce((a, p) => a + p.amount_ugx, 0),
-          signups: (users.data ?? []).filter((u) => u.created_at.slice(0, 10) === d).length,
+          revenue: ok.filter((p) => p.created_at?.slice(0, 10) === d).reduce((a, p) => a + p.amount_ugx, 0),
+          signups: (users.data ?? []).filter((u) => u.created_at?.slice(0, 10) === d).length,
         };
       });
       return { users: users.count ?? 0, active, expired, revenue, days, top: movies.data ?? [], movieCount: movies.data?.length ?? 0 };
@@ -57,7 +57,7 @@ function Overview() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-5xl">Overview</h1>
-        {yo.data && (
+        {yo.data?.connection && yo.data?.counts && (
           <div className="flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-sm">
             <span className={`size-2.5 rounded-full ${yo.data.connection.authenticated ? "bg-success" : "bg-warning"}`} />
             <span>

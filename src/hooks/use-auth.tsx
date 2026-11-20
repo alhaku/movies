@@ -54,7 +54,13 @@ export function useSubscription() {
         .order("expires_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (error) throw error;
+      if (error) {
+        const msg = (error.message ?? "").toLowerCase();
+        if (error.code === "42P01" || error.code === "PGRST205" || msg.includes("schema cache") || msg.includes("does not exist")) {
+          return null;
+        }
+        throw error;
+      }
       return data;
     },
   });
