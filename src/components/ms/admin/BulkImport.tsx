@@ -8,6 +8,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { parseCsv, parseRows, TEMPLATE_HEADERS, type ImportRow } from "@/lib/bulk-import";
 import { bunnyFetchFromUrl, createBunnyUpload } from "@/lib/bunny.functions";
 import { uploadToBunny } from "@/lib/bunny-upload";
+import { invalidateCatalogClientAndServer } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -91,7 +92,7 @@ export function BulkImport({ genres, categories }: { genres: Named[]; categories
       catch (e) { console.error(e); set(r.line, { status: "failed", note: e instanceof Error ? e.message : "Import failed" }); }
     }
     setRunning(false);
-    qc.invalidateQueries({ queryKey: ["movies"] });
+    if (ok > 0) void invalidateCatalogClientAndServer(qc);
     toast.success(`${ok} movie${ok === 1 ? "" : "s"} imported`);
   }
 

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
-import { imageProxyCache } from "@/lib/cache.server";
+import { imageProxyCache, matchesIfNoneMatch } from "@/lib/cache.server";
 import { isAbortError } from "@/lib/error-capture";
 import { fetchYocinemaAsset, isAllowedYocinemaImagePath } from "@/lib/yocinema.server";
 
@@ -11,8 +11,8 @@ type CachedImage = {
 };
 
 const MAX_CACHEABLE_IMAGE_BYTES = 512 * 1024; // 512 KB cap per hot poster
-const IMAGE_TTL_MS = 1000 * 60 * 15; // 15m fresh in-memory
-const IMAGE_STALE_MS = 1000 * 60 * 60; // 1h stale-while-revalidate in-memory
+const IMAGE_TTL_MS = 1000 * 60 * 30; // 30m fresh in-memory
+const IMAGE_STALE_MS = 1000 * 60 * 60 * 2; // 2h stale-while-revalidate in-memory
 
 function preferredFormatBucket(accept: string | null): "avif" | "webp" | "default" {
   if (!accept) return "default";
@@ -33,11 +33,11 @@ function buildImageHeaders(contentType: string, etag: string, byteLength?: numbe
   );
   headers.set(
     "CDN-Cache-Control",
-    "public, max-age=2592000, stale-while-revalidate=86400",
+    "public, max-age=2592000, stale-while-revalidate=86400, stale-if-error=604800",
   );
   headers.set(
     "Vercel-CDN-Cache-Control",
-    "public, max-age=2592000, stale-while-revalidate=86400",
+    "public, max-age=2592000, stale-while-revalidate=86400, stale-if-error=604800",
   );
   if (byteLength !== undefined) {
     headers.set("Content-Length", String(byteLength));
@@ -117,7 +117,7 @@ export const Route = createFileRoute("/api/yocinema/image")({
           );
 
           if (cached) {
-            if (ifNoneMatch && ifNoneMatch === cached.etag) {
+            if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
               return new Response(null, {
                 status: 304,
                 headers: buildImageHeaders(cached.contentType, cached.etag),

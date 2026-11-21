@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
   fetchCatalogCategories,
@@ -12,6 +12,7 @@ import {
   fetchHomepageCatalog,
   fetchPaginatedMovies,
   fetchSimilarMovies,
+  invalidateCatalogCacheFn,
 } from "./catalog.functions";
 
 function isMissingRelationError(err: unknown): boolean {
@@ -353,3 +354,28 @@ export function hasGenre(m: Movie, slug: string) {
 export function hasCategory(m: Movie, slug: string) {
   return m.categories.some((c) => c.slug === slug);
 }
+
+const CATALOG_QUERY_KEYS = [
+  ["homepage-catalog"],
+  ["movies-paginated"],
+  ["catalog-summary"],
+  ["similar-movies"],
+  ["movies"],
+  ["movie"],
+  ["series"],
+  ["genres"],
+  ["categories"],
+  ["plans"],
+] as const;
+
+/**
+ * Invalidates both the server-side catalog SWR cache (and mobile catalog ETag epoch)
+ * and all browser TanStack Query catalog entries so admin edits appear immediately.
+ */
+export async function invalidateCatalogClientAndServer(qc: QueryClient): Promise<void> {
+  await invalidateCatalogCacheFn().catch(() => {});
+  await Promise.all(
+    CATALOG_QUERY_KEYS.map((queryKey) => qc.invalidateQueries({ queryKey })),
+  );
+}
+

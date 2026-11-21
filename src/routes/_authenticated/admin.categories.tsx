@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { categoriesQuery, genresQuery } from "@/lib/catalog";
+import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,16 +19,16 @@ function Manager({ kind }: { kind: "genres" | "categories" }) {
   const [name, setName] = useState("");
   const add = useMutation({
     mutationFn: async () => { const r = await supabase.from(kind).insert({ name: name.trim(), slug: slugify(name) }); if (r.error) throw r.error; },
-    onSuccess: () => { setName(""); toast.success("Added"); qc.invalidateQueries({ queryKey: [kind] }); },
+    onSuccess: () => { setName(""); toast.success("Added"); void invalidateCatalogClientAndServer(qc); },
     onError: (e: Error) => toast.error(e.message),
   });
   const del = useMutation({
     mutationFn: async (id: string) => { const r = await supabase.from(kind).delete().eq("id", id); if (r.error) throw r.error; },
-    onSuccess: () => { toast.success("Removed"); qc.invalidateQueries({ queryKey: [kind] }); qc.invalidateQueries({ queryKey: ["movies"] }); },
+    onSuccess: () => { toast.success("Removed"); void invalidateCatalogClientAndServer(qc); },
   });
   const rename = async (id: string, value: string) => {
     const r = await supabase.from(kind).update({ name: value }).eq("id", id);
-    if (r.error) toast.error(r.error.message); else qc.invalidateQueries({ queryKey: [kind] });
+    if (r.error) toast.error(r.error.message); else void invalidateCatalogClientAndServer(qc);
   };
   return (
     <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">

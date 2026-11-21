@@ -25,12 +25,53 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.Response
 
+private class TtlLruCache<V>(
+    private val maxEntries: Int,
+    private val ttlMs: Long
+) {
+    private data class Entry<V>(val value: V, val expiresAt: Long)
+
+    private val map = object : LinkedHashMap<String, Entry<V>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<V>>?): Boolean {
+            return size > maxEntries
+        }
+    }
+
+    @Synchronized
+    fun get(key: String): V? {
+        val entry = map[key] ?: return null
+        if (System.currentTimeMillis() > entry.expiresAt) {
+            map.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    @Synchronized
+    fun put(key: String, value: V) {
+        map[key] = Entry(value, System.currentTimeMillis() + ttlMs)
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+}
+
 class MovieStreamRepository(
     private val api: MovieStreamApi,
     private val tokenStore: TokenStore,
-    private val localDb: MovieStreamLocalDb
+    private val localDb: MovieStreamLocalDb,
+    private val clearHttpCache: () -> Unit = {}
 ) {
     private val gson = Gson()
+
+    // Bounded in-memory TTL caches strictly for public catalog reads (search, paginated browse,
+    // movie/series details). Private auth, account, subscription, payment, stream, and download
+    // requests are NEVER cached here.
+    private val catalogQueryCache = TtlLruCache<CatalogResponse>(maxEntries = 48, ttlMs = 120_000L)
+    private val movieDetailCache = TtlLruCache<MovieDto>(maxEntries = 64, ttlMs = 180_000L)
+    private val seriesDetailCache = TtlLruCache<SeriesDto>(maxEntries = 64, ttlMs = 180_000L)
 
     private fun extractError(response: Response<*>): String {
         val raw = runCatching { response.errorBody()?.string() }.getOrNull()
@@ -117,8 +158,19 @@ class MovieStreamRepository(
 
     fun isLoggedIn(): Boolean = tokenStore.hasSession()
 
+    fun clearCatalogCaches() {
+        catalogQueryCache.clear()
+        movieDetailCache.clear()
+        seriesDetailCache.clear()
+        clearHttpCache()
+    }
+
     suspend fun loadCachedCatalog(): CatalogResponse? = withContext(Dispatchers.IO) {
         runCatching { localDb.loadCachedCatalog() }.getOrNull()
+    }
+
+    suspend fun isCatalogCacheFresh(maxAgeMs: Long = 120_000L): Boolean = withContext(Dispatchers.IO) {
+        runCatching { localDb.isCatalogFresh(maxAgeMs) }.getOrDefault(false)
     }
 
     suspend fun loadCachedAccount(): AccountResponse? = withContext(Dispatchers.IO) {
@@ -128,17 +180,34 @@ class MovieStreamRepository(
     suspend fun loadCatalog(
         query: String? = null,
         genre: String? = null,
-        category: String? = null
+        category: String? = null,
+        page: Int = 1,
+        limit: Int = 30,
+        forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
-        val isHome = query.isNullOrBlank() && genre.isNullOrBlank() && category.isNullOrBlank()
+        val isHome = query.isNullOrBlank() && genre.isNullOrBlank() && category.isNullOrBlank() && page == 1
+        val normalizedKey = "cat:${if (isHome) "home" else "search"}:${query.orEmpty().trim().lowercase()}:${genre.orEmpty().lowercase()}:${category.orEmpty().lowercase()}:$page:$limit"
+
+        if (forceRefresh) {
+            clearCatalogCaches()
+        } else {
+            catalogQueryCache.get(normalizedKey)?.let { cached ->
+                return@runCatching cached
+            }
+        }
+
         val res = api.getCatalog(
             type = if (isHome) "home" else "search",
             query = query?.takeIf { it.isNotBlank() },
             genre = genre?.takeIf { it.isNotBlank() },
-            category = category?.takeIf { it.isNotBlank() }
+            category = category?.takeIf { it.isNotBlank() },
+            page = page,
+            limit = limit
         )
         val body = res.body()
         if (!res.isSuccessful || body == null) error(extractError(res))
+        catalogQueryCache.put(normalizedKey, body)
+
         if (isHome) {
             withContext(Dispatchers.IO) {
                 runCatching { localDb.saveCatalog(body) }
@@ -147,10 +216,81 @@ class MovieStreamRepository(
         body
     }
 
-    suspend fun loadMovieDetail(slugOrId: String): Result<MovieDto> = runCatching {
+    suspend fun loadMoviesPage(
+        page: Int,
+        limit: Int = 24,
+        genre: String? = null,
+        forceRefresh: Boolean = false
+    ): Result<CatalogResponse> = runCatching {
+        val normalizedGenre = genre?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val cacheKey = "movies:${normalizedGenre.orEmpty()}:$page:$limit"
+        if (!forceRefresh) {
+            catalogQueryCache.get(cacheKey)?.let { cached ->
+                return@runCatching cached
+            }
+        }
+
+        val res = api.getCatalog(
+            type = "movies",
+            genre = normalizedGenre,
+            page = page,
+            limit = limit
+        )
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(extractError(res))
+        catalogQueryCache.put(cacheKey, body)
+
+        if (normalizedGenre == null && body.movies.isNotEmpty()) {
+            val offset = (page - 1) * limit
+            withContext(Dispatchers.IO) {
+                runCatching { localDb.appendMovies(body.movies, offset) }
+            }
+        }
+        body
+    }
+
+    suspend fun loadSeriesPage(
+        page: Int,
+        limit: Int = 24,
+        forceRefresh: Boolean = false
+    ): Result<CatalogResponse> = runCatching {
+        val cacheKey = "series:$page:$limit"
+        if (!forceRefresh) {
+            catalogQueryCache.get(cacheKey)?.let { cached ->
+                return@runCatching cached
+            }
+        }
+
+        val res = api.getCatalog(
+            type = "series",
+            page = page,
+            limit = limit
+        )
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(extractError(res))
+        catalogQueryCache.put(cacheKey, body)
+
+        if (body.series.isNotEmpty()) {
+            val offset = (page - 1) * limit
+            withContext(Dispatchers.IO) {
+                runCatching { localDb.appendSeries(body.series, offset) }
+            }
+        }
+        body
+    }
+
+    suspend fun loadMovieDetail(slugOrId: String, forceRefresh: Boolean = false): Result<MovieDto> = runCatching {
+        if (!forceRefresh) {
+            movieDetailCache.get(slugOrId)?.let { cached ->
+                return@runCatching cached
+            }
+        }
+
         val res = api.getMovieDetail(slug = slugOrId)
         val movie = res.body()?.movie
         if (res.isSuccessful && movie != null) {
+            movieDetailCache.put(slugOrId, movie)
+            movieDetailCache.put(movie.slug, movie)
             withContext(Dispatchers.IO) {
                 runCatching { localDb.upsertMovie(movie) }
             }
@@ -163,10 +303,18 @@ class MovieStreamRepository(
         error(res.body()?.error ?: extractError(res))
     }
 
-    suspend fun loadSeriesDetail(slugOrId: String): Result<SeriesDto> = runCatching {
+    suspend fun loadSeriesDetail(slugOrId: String, forceRefresh: Boolean = false): Result<SeriesDto> = runCatching {
+        if (!forceRefresh) {
+            seriesDetailCache.get(slugOrId)?.let { cached ->
+                return@runCatching cached
+            }
+        }
+
         val res = api.getSeriesDetail(slug = slugOrId)
         val show = res.body()?.series
         if (res.isSuccessful && show != null) {
+            seriesDetailCache.put(slugOrId, show)
+            seriesDetailCache.put(show.slug, show)
             withContext(Dispatchers.IO) {
                 runCatching { localDb.upsertSeries(show) }
             }

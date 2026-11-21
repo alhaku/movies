@@ -1,12 +1,23 @@
-// Server-side in-memory LRU + Stale-While-Revalidate (SWR) cache with in-flight deduplication.
-// Never store private per-user secrets, auth tokens, payment statuses, or expiring signed stream URLs here.
+// Server-side multi-tier LRU + Stale-While-Revalidate (SWR) cache with:
+// - L1 bounded in-memory LRU + SWR + in-flight request deduplication (always active)
+// - Optional L2 Upstash REST Redis backing (zero-dependency fetch, auto-enabled only if configured)
+// - Atomic catalog version epoch for instant cache invalidation & deterministic ETag generation
+//
+// SECURITY: Never store private per-user data, auth tokens, payment status,
+// subscription status, or expiring/signed stream URLs in this cache.
+
+import crypto from "node:crypto";
+import { getServerEnv } from "./env.server";
 
 export type CacheStats = {
   hits: number;
   staleHits: number;
+  redisHits: number;
   misses: number;
   deduped: number;
   entries: number;
+  version: number;
+  redisEnabled: boolean;
 };
 
 type CacheEntry<T> = {
@@ -23,23 +34,106 @@ export type SwrOptions = {
   staleTtlMs?: number;
   /** Optional approximate byte size (used when maxBytes is configured). */
   estimateBytes?: (value: unknown) => number;
+  /** Allow mirroring JSON-serializable public entries to optional L2 Redis (default true for catalogCache). */
+  allowDistributed?: boolean;
 };
+
+type RedisRestConfig = {
+  url: string;
+  token: string;
+};
+
+function resolveOptionalRedisConfig(): RedisRestConfig | null {
+  const rawUrl = getServerEnv("UPSTASH_REDIS_REST_URL");
+  const token = getServerEnv("UPSTASH_REDIS_REST_TOKEN");
+  if (!rawUrl || !token) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return null;
+    return { url: parsed.origin + parsed.pathname.replace(/\/$/, ""), token };
+  } catch {
+    return null;
+  }
+}
+
+async function redisRestGet<T>(cfg: RedisRestConfig, key: string): Promise<T | undefined> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as { result?: string | null };
+    if (typeof body.result !== "string" || body.result.length === 0) return undefined;
+    return JSON.parse(body.result) as T;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function redisRestSet(cfg: RedisRestConfig, key: string, value: unknown, ttlSec: number): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length > 512 * 1024) return;
+    await fetch(`${cfg.url}/set/${encodeURIComponent(key)}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify([serialized, "EX", Math.max(5, Math.floor(ttlSec))]),
+      signal: controller.signal,
+    }).catch(() => {});
+  } catch {
+    // Distributed cache failures must never break request handling
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class ServerSwrCache {
   private readonly store = new Map<string, CacheEntry<unknown>>();
   private readonly inFlight = new Map<string, Promise<unknown>>();
   private readonly maxEntries: number;
   private readonly maxBytes: number;
+  private readonly namespace: string;
+  private readonly allowDistributedByDefault: boolean;
   private totalBytes = 0;
-  private stats = { hits: 0, staleHits: 0, misses: 0, deduped: 0 };
+  private version = 1;
+  private stats = { hits: 0, staleHits: 0, redisHits: 0, misses: 0, deduped: 0 };
 
-  constructor(opts: { maxEntries?: number; maxBytes?: number } = {}) {
+  constructor(
+    opts: {
+      maxEntries?: number;
+      maxBytes?: number;
+      namespace?: string;
+      allowDistributed?: boolean;
+    } = {},
+  ) {
     this.maxEntries = opts.maxEntries ?? 250;
     this.maxBytes = opts.maxBytes ?? 64 * 1024 * 1024;
+    this.namespace = opts.namespace ?? "ms";
+    this.allowDistributedByDefault = opts.allowDistributed ?? false;
+  }
+
+  getVersion(): number {
+    return this.version;
   }
 
   getStats(): CacheStats {
-    return { ...this.stats, entries: this.store.size };
+    return {
+      ...this.stats,
+      entries: this.store.size,
+      version: this.version,
+      redisEnabled: Boolean(this.allowDistributedByDefault && resolveOptionalRedisConfig()),
+    };
   }
 
   private evictIfNeeded(incomingBytes: number) {
@@ -84,6 +178,10 @@ export class ServerSwrCache {
     this.store.set(key, entry);
   }
 
+  private redisKey(key: string): string {
+    return `${this.namespace}:v${this.version}:${key}`;
+  }
+
   async getOrLoad<T>(key: string, loader: () => Promise<T>, opts: SwrOptions): Promise<T> {
     const now = Date.now();
     const existing = this.store.get(key) as CacheEntry<T> | undefined;
@@ -94,6 +192,9 @@ export class ServerSwrCache {
       return existing.value;
     }
 
+    const useRedis = opts.allowDistributed ?? this.allowDistributedByDefault;
+    const redisCfg = useRedis ? resolveOptionalRedisConfig() : null;
+
     if (existing && now < existing.staleUntil) {
       this.stats.staleHits++;
       this.touch(key, existing);
@@ -102,6 +203,10 @@ export class ServerSwrCache {
         const bg = loader()
           .then((fresh) => {
             this.setEntry(key, fresh, opts);
+            if (redisCfg) {
+              const ttlSec = Math.ceil((opts.ttlMs + (opts.staleTtlMs ?? opts.ttlMs * 4)) / 1000);
+              void redisRestSet(redisCfg, this.redisKey(key), fresh, ttlSec);
+            }
             return fresh;
           })
           .catch(() => existing.value)
@@ -119,15 +224,33 @@ export class ServerSwrCache {
       return pending;
     }
 
-    this.stats.misses++;
-    const promise = loader()
-      .then((value) => {
+    const loadVersion = this.version;
+    const promise = (async () => {
+      // Optional L2 distributed lookup on L1 miss (only when Redis env is configured)
+      if (redisCfg) {
+        const fromRedis = await redisRestGet<T>(redisCfg, this.redisKey(key));
+        if (fromRedis !== undefined) {
+          this.stats.redisHits++;
+          if (this.version === loadVersion) {
+            this.setEntry(key, fromRedis, opts);
+          }
+          return fromRedis;
+        }
+      }
+
+      this.stats.misses++;
+      const value = await loader();
+      if (this.version === loadVersion) {
         this.setEntry(key, value, opts);
-        return value;
-      })
-      .finally(() => {
-        this.inFlight.delete(key);
-      });
+        if (redisCfg) {
+          const ttlSec = Math.ceil((opts.ttlMs + (opts.staleTtlMs ?? opts.ttlMs * 4)) / 1000);
+          void redisRestSet(redisCfg, this.redisKey(key), value, ttlSec);
+        }
+      }
+      return value;
+    })().finally(() => {
+      this.inFlight.delete(key);
+    });
 
     this.inFlight.set(key, promise);
     return promise;
@@ -151,24 +274,49 @@ export class ServerSwrCache {
   }
 
   clear() {
+    this.version++;
     this.store.clear();
     this.totalBytes = 0;
   }
 }
 
-/** Shared server-side SWR cache for public catalogue data (movies, series, genres, categories, plans, facets). */
+/** Deterministic weak ETag generator for JSON/text catalog responses. */
+export function buildWeakEtag(payload: string | Buffer, version = 1): string {
+  const digest = crypto.createHash("sha1").update(payload).digest("base64url").slice(0, 16);
+  return `W/"v${version}-${digest}"`;
+}
+
+/** RFC 7232 weak ETag matcher supporting comma-separated If-None-Match headers and `*`. */
+export function matchesIfNoneMatch(ifNoneMatchHeader: string | null, currentEtag: string): boolean {
+  if (!ifNoneMatchHeader || !currentEtag) return false;
+  const trimmed = ifNoneMatchHeader.trim();
+  if (trimmed === "*") return true;
+  const normalize = (tag: string) => tag.trim().replace(/^W\//i, "");
+  const target = normalize(currentEtag);
+  return trimmed.split(",").some((candidate) => normalize(candidate) === target);
+}
+
+/** Shared server-side SWR cache for public catalogue data (movies, series, genres, categories, plans, search, facets). */
 export const catalogCache = new ServerSwrCache({
-  maxEntries: 300,
-  maxBytes: 32 * 1024 * 1024,
+  maxEntries: 500,
+  maxBytes: 40 * 1024 * 1024,
+  namespace: "ms:catalog",
+  allowDistributed: true,
 });
 
-/** Bounded LRU cache for hot proxied poster/backdrop images (max 200 images, 32 MB total). */
+/** Bounded LRU cache for hot proxied poster/backdrop images (max 250 images, 40 MB total). */
 export const imageProxyCache = new ServerSwrCache({
-  maxEntries: 200,
-  maxBytes: 32 * 1024 * 1024,
+  maxEntries: 250,
+  maxBytes: 40 * 1024 * 1024,
+  namespace: "ms:img",
+  allowDistributed: false,
 });
 
-/** Invalidates all public catalogue entries after admin mutations or YoCinema catalog syncs. */
+export function getCatalogCacheVersion(): number {
+  return catalogCache.getVersion();
+}
+
+/** Invalidates all public catalogue entries and bumps version epoch after admin mutations or YoCinema catalog syncs. */
 export function invalidateCatalogCache() {
   catalogCache.clear();
 }

@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { plansQuery } from "@/lib/catalog";
+import { invalidateCatalogClientAndServer, plansQuery } from "@/lib/catalog";
 import { daysToDuration, durationToDays, type DurationUnit } from "@/lib/subscription-rules";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,7 +62,7 @@ function AdminPlans() {
   const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
   const { data: plans = [], isLoading } = useQuery(plansQuery());
-  const refresh = () => qc.invalidateQueries({ queryKey: ["plans"] });
+  const refresh = () => { void invalidateCatalogClientAndServer(qc); };
   if (isLoading) return <Spinner />;
   return (
     <div className="space-y-6">

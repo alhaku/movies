@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { categoriesQuery, genresQuery, moviesQuery, type Movie } from "@/lib/catalog";
+import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer, moviesQuery, type Movie } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -76,19 +76,19 @@ function AdminMovies() {
       const r2 = existing ? await supabase.from("media_sources").update(src).eq("id", existing.id) : await supabase.from("media_sources").insert({ movie_id: id, ...src });
       if (r2.error) throw r2.error;
     },
-    onSuccess: () => { toast.success("Movie saved"); setForm(null); qc.invalidateQueries({ queryKey: ["movies"] }); qc.invalidateQueries({ queryKey: ["movie"] }); },
+    onSuccess: () => { toast.success("Movie saved"); setForm(null); void invalidateCatalogClientAndServer(qc); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const remove = useMutation({
     mutationFn: async (id: string) => { const { error } = await supabase.from("movies").delete().eq("id", id); if (error) throw error; },
-    onSuccess: () => { toast.success("Movie deleted"); setDel(null); qc.invalidateQueries({ queryKey: ["movies"] }); },
+    onSuccess: () => { toast.success("Movie deleted"); setDel(null); void invalidateCatalogClientAndServer(qc); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const toggleFeatured = useMutation({
     mutationFn: async (m: Movie) => { const { error } = await supabase.from("movies").update({ is_featured: !m.is_featured }).eq("id", m.id); if (error) throw error; },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["movies"] }),
+    onSuccess: () => { void invalidateCatalogClientAndServer(qc); },
   });
 
   const list = movies.filter((m) => m.title.toLowerCase().includes(q.toLowerCase()));

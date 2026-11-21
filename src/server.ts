@@ -52,6 +52,91 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+const PRIVATE_PATH_PREFIXES = [
+  "/account",
+  "/admin",
+  "/checkout",
+  "/watch",
+  "/auth",
+  "/forgot-password",
+  "/reset-password",
+  "/_serverFn",
+  "/api/mobile/auth",
+  "/api/mobile/account",
+  "/api/mobile/payments",
+  "/api/mobile/stream",
+  "/api/mobile/download",
+  "/api/preview/",
+  "/api/download",
+  "/api/yocinema/play",
+  "/api/yocinema/download",
+  "/api/public/marzpay/",
+  "/api/cron/",
+  "/api/local-db",
+];
+
+const PUBLIC_STATIC_EXT_RE = /\.(?:svg|ico|png|jpe?g|webp|avif|woff2?|ttf|eot)$/i;
+
+export function applyResponseCachePolicy(request: Request, response: Response): Response {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const isPrivatePath = PRIVATE_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
+
+  // Always lock down private, auth, payment, account, and playback/download routes
+  if (isPrivatePath || request.headers.has("authorization")) {
+    const current = response.headers.get("cache-control") ?? "";
+    if (!current.includes("no-store")) {
+      const headers = new Headers(response.headers);
+      headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
+      headers.set("Pragma", "no-cache");
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }
+    return response;
+  }
+
+  // Only add public cache headers to successful GET/HEAD responses without cookies
+  if (
+    (request.method !== "GET" && request.method !== "HEAD") ||
+    response.status !== 200 ||
+    response.headers.has("set-cookie")
+  ) {
+    return response;
+  }
+
+  // Respect explicit Cache-Control headers already set by specialized API routes
+  const existingCc = response.headers.get("cache-control");
+  if (existingCc && existingCc !== "no-cache") {
+    return response;
+  }
+
+  const headers = new Headers(response.headers);
+
+  if (path.startsWith("/assets/")) {
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  } else if (PUBLIC_STATIC_EXT_RE.test(path) || path === "/robots.txt") {
+    headers.set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+  } else {
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentType.includes("text/html")) {
+      // Public catalog SSR HTML: revalidate immediately in browser, allow brief edge SWR cache
+      headers.set("Cache-Control", "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
+      headers.set("CDN-Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    } else {
+      return response;
+    }
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
@@ -62,7 +147,8 @@ export default {
     try {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response, request);
+      const normalized = await normalizeCatastrophicSsrResponse(response, request);
+      return applyResponseCachePolicy(request, normalized);
     } catch (error) {
       if (isAbortError(error, request)) {
         return new Response(null, { status: 499 });

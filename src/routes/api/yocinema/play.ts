@@ -106,7 +106,9 @@ export const Route = createFileRoute("/api/yocinema/play")({
             if (val) headers.set(key, val);
           }
           if (!headers.has("accept-ranges")) headers.set("Accept-Ranges", "bytes");
-          if (payload.isFreePreview) headers.set("Cache-Control", "no-store");
+          // Signed playback tickets are user-scoped and time-limited — never allow public or proxy caching
+          headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
+          headers.set("Pragma", "no-cache");
           return new Response(upstream.body, { status: upstream.status, headers });
         } catch (err) {
           if (isAbortError(err, request)) {

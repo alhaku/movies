@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { ServerSwrCache } from "@/lib/cache.server";
+import {
+  ServerSwrCache,
+  buildWeakEtag,
+  getCatalogCacheVersion,
+  invalidateCatalogCache,
+  matchesIfNoneMatch,
+} from "@/lib/cache.server";
+import { applyResponseCachePolicy } from "@/server";
 
 describe("ServerSwrCache", () => {
   it("returns cached values within fresh TTL without calling loader again", async () => {
@@ -67,5 +74,122 @@ describe("ServerSwrCache", () => {
 
     cache.invalidatePrefix("cat:");
     expect(cache.getStats().entries).toBe(1);
+  });
+
+  it("increments version epoch on clear() and invalidateCatalogCache()", async () => {
+    const cache = new ServerSwrCache({ maxEntries: 10 });
+    expect(cache.getVersion()).toBe(1);
+    await cache.getOrLoad("a", async () => "x", { ttlMs: 5_000 });
+    cache.clear();
+    expect(cache.getVersion()).toBe(2);
+    expect(cache.getStats().entries).toBe(0);
+
+    const before = getCatalogCacheVersion();
+    invalidateCatalogCache();
+    expect(getCatalogCacheVersion()).toBe(before + 1);
+  });
+});
+
+describe("ETag & If-None-Match helpers", () => {
+  it("generates deterministic weak ETags that change with payload or cache version", () => {
+    const a1 = buildWeakEtag('{"ok":true}', 1);
+    const a2 = buildWeakEtag('{"ok":true}', 1);
+    const b1 = buildWeakEtag('{"ok":false}', 1);
+    const aV2 = buildWeakEtag('{"ok":true}', 2);
+
+    expect(a1).toBe(a2);
+    expect(a1).toMatch(/^W\/"v1-[A-Za-z0-9_-]+"$/);
+    expect(a1).not.toBe(b1);
+    expect(a1).not.toBe(aV2);
+  });
+
+  it("matches weak, strong, comma-separated, and wildcard If-None-Match headers", () => {
+    const tag = 'W/"v3-abc123"';
+    expect(matchesIfNoneMatch(tag, tag)).toBe(true);
+    expect(matchesIfNoneMatch('"v3-abc123"', tag)).toBe(true);
+    expect(matchesIfNoneMatch('W/"v1-old", W/"v3-abc123"', tag)).toBe(true);
+    expect(matchesIfNoneMatch("*", tag)).toBe(true);
+    expect(matchesIfNoneMatch('W/"v3-different"', tag)).toBe(false);
+    expect(matchesIfNoneMatch(null, tag)).toBe(false);
+  });
+});
+
+describe("applyResponseCachePolicy", () => {
+  it("applies immutable browser caching to hashed /assets/* files", () => {
+    const req = new Request("https://moviestream.ug/assets/app-abc123.js");
+    const res = new Response("console.log(1)", {
+      status: 200,
+      headers: { "content-type": "application/javascript" },
+    });
+    const out = applyResponseCachePolicy(req, res);
+    expect(out.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  });
+
+  it("applies 7-day SWR browser caching to static images/icons", () => {
+    const req = new Request("https://moviestream.ug/favicon.svg");
+    const res = new Response("<svg/>", {
+      status: 200,
+      headers: { "content-type": "image/svg+xml", "cache-control": "no-cache" },
+    });
+    const out = applyResponseCachePolicy(req, res);
+    expect(out.headers.get("cache-control")).toBe("public, max-age=604800, stale-while-revalidate=86400");
+  });
+
+  it("applies brief edge SWR caching to public SSR HTML pages without Set-Cookie", () => {
+    const req = new Request("https://moviestream.ug/");
+    const res = new Response("<html></html>", {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+    const out = applyResponseCachePolicy(req, res);
+    expect(out.headers.get("cache-control")).toContain("s-maxage=30");
+    expect(out.headers.get("cdn-cache-control")).toContain("stale-while-revalidate=120");
+  });
+
+  it("enforces private no-store on account, payment, auth, stream, and download routes", () => {
+    const privatePaths = [
+      "/account",
+      "/admin/movies",
+      "/checkout",
+      "/api/mobile/account",
+      "/api/mobile/payments",
+      "/api/mobile/auth",
+      "/api/mobile/stream",
+      "/api/mobile/download",
+      "/api/yocinema/play?ticket=abc",
+      "/api/yocinema/download?ticket=abc",
+      "/api/preview/beat",
+    ];
+
+    for (const p of privatePaths) {
+      const req = new Request(`https://moviestream.ug${p}`);
+      const res = new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+      const out = applyResponseCachePolicy(req, res);
+      expect(out.headers.get("cache-control")).toContain("private");
+      expect(out.headers.get("cache-control")).toContain("no-store");
+    }
+  });
+
+  it("never publicly caches requests carrying Authorization headers or responses setting cookies", () => {
+    const authedReq = new Request("https://moviestream.ug/api/mobile/catalog?type=home", {
+      headers: { Authorization: "Bearer secret-jwt" },
+    });
+    const res1 = new Response("{}", {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "public, max-age=60" },
+    });
+    const out1 = applyResponseCachePolicy(authedReq, res1);
+    expect(out1.headers.get("cache-control")).toContain("no-store");
+
+    const publicReq = new Request("https://moviestream.ug/");
+    const resWithCookie = new Response("<html></html>", {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "set-cookie": "sb-access-token=xyz; Path=/; HttpOnly",
+      },
+    });
+    const out2 = applyResponseCachePolicy(publicReq, resWithCookie);
+    expect(out2.headers.get("cache-control")).toBeNull();
   });
 });

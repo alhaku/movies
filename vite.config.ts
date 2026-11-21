@@ -20,15 +20,43 @@ export default defineConfig({
     preset: resolveNitroPreset(),
   },
   tanstackStart: {
+    // Serve client bootstrap from src/client.tsx instead of node_modules default-entry/client.tsx
+    client: { entry: "client" },
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
   },
   vite: {
+    optimizeDeps: {
+      include: [
+        "react",
+        "react-dom",
+        "react-dom/client",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "@tanstack/react-query",
+        "@tanstack/react-router",
+        "@supabase/supabase-js",
+        "lucide-react",
+        "sonner",
+        "clsx",
+        "tailwind-merge",
+        "class-variance-authority",
+        "@radix-ui/react-dialog",
+        "@radix-ui/react-dropdown-menu",
+        "@radix-ui/react-slider",
+        "@radix-ui/react-slot",
+        "@radix-ui/react-select",
+        "@radix-ui/react-tabs",
+        "hls.js",
+      ],
+      exclude: ["drizzle-orm", "postgres", "h3-v2"],
+    },
     server: {
       host: "0.0.0.0",
       port: 3000,
       allowedHosts: true,
+      hmr: false,
     },
   },
 });

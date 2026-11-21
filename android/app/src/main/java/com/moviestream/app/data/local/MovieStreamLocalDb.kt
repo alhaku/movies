@@ -119,7 +119,82 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
             if (catalog.plans.isNotEmpty()) {
                 putMetadata(db, KEY_PLANS, gson.toJson(catalog.plans), now)
             }
+            putMetadata(db, KEY_CATALOG_SYNCED_AT, now.toString(), now)
 
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun appendMovies(movies: List<MovieDto>, startOffset: Int) {
+        if (movies.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            movies.forEachIndexed { idx, movie ->
+                val cv = ContentValues().apply {
+                    put("id", movie.id)
+                    put("slug", movie.slug)
+                    put("title", movie.title)
+                    put("sort_index", startOffset + idx)
+                    put("payload_json", gson.toJson(movie))
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict("movies_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun appendSeries(series: List<SeriesDto>, startOffset: Int) {
+        if (series.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            series.forEachIndexed { idx, show ->
+                val cv = ContentValues().apply {
+                    put("id", show.id)
+                    put("slug", show.slug)
+                    put("title", show.title)
+                    put("sort_index", startOffset + idx)
+                    put("payload_json", gson.toJson(show))
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict("series_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getCatalogLastUpdatedAt(): Long {
+        val raw = readMetadata(readableDatabase, KEY_CATALOG_SYNCED_AT) ?: return 0L
+        return raw.toLongOrNull() ?: 0L
+    }
+
+    fun isCatalogFresh(maxAgeMs: Long): Boolean {
+        val updatedAt = getCatalogLastUpdatedAt()
+        if (updatedAt <= 0L) return false
+        return (System.currentTimeMillis() - updatedAt) < maxAgeMs
+    }
+
+    fun clearCatalogCache() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("movies_cache", null, null)
+            db.delete("series_cache", null, null)
+            db.delete(
+                "metadata_cache",
+                "cache_key IN (?, ?, ?, ?)",
+                arrayOf(KEY_GENRES, KEY_CATEGORIES, KEY_PLANS, KEY_CATALOG_SYNCED_AT)
+            )
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -280,6 +355,12 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
         return runCatching { gson.fromJson(raw, AccountResponse::class.java) }.getOrNull()
     }
 
+    fun isAccountFresh(maxAgeMs: Long): Boolean {
+        val updatedAt = readMetadataUpdatedAt(readableDatabase, KEY_ACCOUNT)
+        if (updatedAt <= 0L) return false
+        return (System.currentTimeMillis() - updatedAt) < maxAgeMs
+    }
+
     fun clearAccountCache() {
         writableDatabase.delete("metadata_cache", "cache_key = ?", arrayOf(KEY_ACCOUNT))
     }
@@ -311,6 +392,24 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
         return null
     }
 
+    private fun readMetadataUpdatedAt(db: SQLiteDatabase, key: String): Long {
+        db.query(
+            "metadata_cache",
+            arrayOf("updated_at"),
+            "cache_key = ?",
+            arrayOf(key),
+            null,
+            null,
+            null,
+            "1"
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                return cursor.getLong(0)
+            }
+        }
+        return 0L
+    }
+
     companion object {
         private const val DATABASE_NAME = "moviestream_local.db"
         private const val DATABASE_VERSION = 1
@@ -318,5 +417,6 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
         private const val KEY_CATEGORIES = "categories"
         private const val KEY_PLANS = "plans"
         private const val KEY_ACCOUNT = "account_snapshot"
+        private const val KEY_CATALOG_SYNCED_AT = "catalog_synced_at"
     }
 }

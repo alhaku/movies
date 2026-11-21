@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,11 +65,21 @@ fun MoviesBrowseScreen(
     onSearchClick: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    var selectedGenreSlug by remember { mutableStateOf<String?>(null) }
+    val gridState = rememberLazyGridState()
+    val movies = state.browseMovies.ifEmpty { state.catalog.movies }
 
-    val filtered = remember(state.catalog.movies, selectedGenreSlug) {
-        if (selectedGenreSlug == null) state.catalog.movies
-        else state.catalog.movies.filter { m -> m.genres.any { it.slug == selectedGenreSlug } }
+    val shouldLoadMore by remember(movies.size, state.hasMoreMovies, state.isLoadingMoreMovies) {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = gridState.layoutInfo.totalItemsCount
+            state.hasMoreMovies && !state.isLoadingMoreMovies && totalItems > 0 && lastVisible >= totalItems - 6
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            viewModel.loadMoreMovies()
+        }
     }
 
     Column(
@@ -94,35 +108,36 @@ fun MoviesBrowseScreen(
                 item {
                     GenreChip(
                         label = "All",
-                        selected = selectedGenreSlug == null,
-                        onClick = { selectedGenreSlug = null }
+                        selected = state.selectedMovieGenre == null,
+                        onClick = { viewModel.selectMovieGenre(null) }
                     )
                 }
                 items(state.catalog.genres, key = { it.id }) { genre ->
                     GenreChip(
                         label = genre.name,
-                        selected = selectedGenreSlug == genre.slug,
-                        onClick = { selectedGenreSlug = genre.slug }
+                        selected = state.selectedMovieGenre == genre.slug,
+                        onClick = { viewModel.selectMovieGenre(genre.slug) }
                     )
                 }
             }
             Spacer(Modifier.height(12.dp))
         }
 
-        if (filtered.isEmpty()) {
+        if (movies.isEmpty() && !state.isLoadingMoreMovies) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No movies found in this genre.", color = MsTextSecondary)
             }
         } else {
             // Adaptive grid automatically shows 3 cols on phones and 5-6 cols on tablets
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 110.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filtered, key = { it.id }) { movie ->
+                items(movies, key = { it.id }) { movie ->
                     MoviePosterCard(
                         title = movie.title,
                         posterUrl = movie.posterUrl,
@@ -131,6 +146,18 @@ fun MoviesBrowseScreen(
                         width = null,
                         onClick = { onMovieClick(movie) }
                     )
+                }
+                if (state.isLoadingMoreMovies) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp)
+                        ) {
+                            CircularProgressIndicator(color = MsRed)
+                        }
+                    }
                 }
             }
         }
@@ -144,7 +171,22 @@ fun SeriesBrowseScreen(
     onSearchClick: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    val series = state.catalog.series
+    val gridState = rememberLazyGridState()
+    val series = state.browseSeries.ifEmpty { state.catalog.series }
+
+    val shouldLoadMore by remember(series.size, state.hasMoreSeries, state.isLoadingMoreSeries) {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = gridState.layoutInfo.totalItemsCount
+            state.hasMoreSeries && !state.isLoadingMoreSeries && totalItems > 0 && lastVisible >= totalItems - 6
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            viewModel.loadMoreSeries()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -164,12 +206,13 @@ fun SeriesBrowseScreen(
             }
         }
 
-        if (series.isEmpty()) {
+        if (series.isEmpty() && !state.isLoadingMoreSeries) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No TV series available yet.", color = MsTextSecondary)
             }
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 110.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -185,6 +228,18 @@ fun SeriesBrowseScreen(
                         width = null,
                         onClick = { onSeriesClick(item) }
                     )
+                }
+                if (state.isLoadingMoreSeries) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp)
+                        ) {
+                            CircularProgressIndicator(color = MsRed)
+                        }
+                    }
                 }
             }
         }

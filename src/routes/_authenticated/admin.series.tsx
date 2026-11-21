@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { seriesListQuery } from "@/lib/catalog";
+import { invalidateCatalogClientAndServer, seriesListQuery } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,7 +31,7 @@ function AdminSeries() {
     enabled: !!sel,
     queryFn: async () => (await supabase.from("episodes").select("*").eq("series_id", sel!).order("season_number").order("episode_number")).data ?? [],
   });
-  const refresh = () => { qc.invalidateQueries({ queryKey: ["series"] }); qc.invalidateQueries({ queryKey: ["admin-episodes"] }); };
+  const refresh = () => { void invalidateCatalogClientAndServer(qc); qc.invalidateQueries({ queryKey: ["admin-episodes"] }); };
 
   const saveSeries = useMutation({
     mutationFn: async (f: SForm) => {

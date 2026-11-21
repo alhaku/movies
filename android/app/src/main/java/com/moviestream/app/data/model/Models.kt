@@ -142,8 +142,10 @@ data class CatalogResponse(
     val plans: List<SubscriptionPlanDto> = emptyList(),
     val totalMovies: Int = 0,
     val totalSeries: Int = 0,
+    val hasMoreMovies: Boolean = false,
+    val hasMoreSeries: Boolean = false,
     val page: Int = 1,
-    val limit: Int = 150
+    val limit: Int = 30
 )
 
 data class MovieDetailResponse(

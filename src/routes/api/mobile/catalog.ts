@@ -1,6 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { catalogCache } from "@/lib/cache.server";
+import {
+  buildWeakEtag,
+  catalogCache,
+  getCatalogCacheVersion,
+  matchesIfNoneMatch,
+} from "@/lib/cache.server";
 import { MOVIE_CARD_SELECT, MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
+import { getPublicSiteOrigin } from "@/lib/env.server";
 import { mobileJson, mobileOptions, resolveMobileAssetUrl } from "@/lib/mobile-auth.server";
 
 const SERIES_LIST_SELECT =
@@ -12,13 +18,40 @@ function parsePositiveInt(raw: string | null, fallback: number, max: number): nu
   return Math.min(n, max);
 }
 
-function withCatalogCacheHeaders(res: Response, maxAge = 30, sMaxAge = 120): Response {
-  const headers = new Headers(res.headers);
-  headers.set(
+/**
+ * Serializes a public catalog JSON response with RFC-compliant weak ETag,
+ * 304 Not Modified support, and aligned browser + CDN SWR caching headers.
+ * Never used for authenticated, account, payment, or stream endpoints.
+ */
+function buildCachedCatalogResponse(
+  payload: unknown,
+  request: Request,
+  maxAge = 30,
+  sMaxAge = 120,
+  swr = 300,
+): Response {
+  const json = JSON.stringify(payload);
+  const etag = buildWeakEtag(json, getCatalogCacheVersion());
+  const baseHeaders = new Headers(mobileJson({}, 200, request).headers);
+  baseHeaders.set(
     "Cache-Control",
-    `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=300`,
+    `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=${swr}`,
   );
-  return new Response(res.body, { status: res.status, headers });
+  baseHeaders.set(
+    "CDN-Cache-Control",
+    `public, max-age=${sMaxAge}, stale-while-revalidate=${swr}, stale-if-error=3600`,
+  );
+  baseHeaders.set(
+    "Vercel-CDN-Cache-Control",
+    `public, max-age=${sMaxAge}, stale-while-revalidate=${swr}, stale-if-error=3600`,
+  );
+  baseHeaders.set("ETag", etag);
+
+  if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
+
+  return new Response(json, { status: 200, headers: baseHeaders });
 }
 
 export const Route = createFileRoute("/api/mobile/catalog")({
@@ -35,9 +68,10 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         const page = parsePositiveInt(u.searchParams.get("page"), 1, 500);
         const limit = parsePositiveInt(
           u.searchParams.get("limit"),
-          type === "home" ? 80 : 30,
-          200,
+          type === "home" ? 40 : 24,
+          120,
         );
+        const assetOrigin = getPublicSiteOrigin(request);
 
         const mapMovie = (row: unknown) => {
           const m = normaliseMovie(row);
@@ -103,7 +137,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             { ttlMs: 90_000, staleTtlMs: 300_000 },
           );
           if (!row) return mobileJson({ error: "Movie not found" }, 404, request);
-          return withCatalogCacheHeaders(mobileJson({ movie: mapMovie(row) }, 200, request), 60, 180);
+          return buildCachedCatalogResponse({ movie: mapMovie(row) }, request, 60, 180, 600);
         }
 
         if (type === "series-detail" && slug) {
@@ -129,10 +163,12 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             { ttlMs: 90_000, staleTtlMs: 300_000 },
           );
           if (!row) return mobileJson({ error: "Series not found" }, 404, request);
-          return withCatalogCacheHeaders(
-            mobileJson({ series: mapSeries(row as Record<string, unknown>) }, 200, request),
+          return buildCachedCatalogResponse(
+            { series: mapSeries(row as Record<string, unknown>) },
+            request,
             60,
             180,
+            600,
           );
         }
 
@@ -150,127 +186,151 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             },
             { ttlMs: 300_000, staleTtlMs: 900_000 },
           );
-          return withCatalogCacheHeaders(mobileJson({ plans }, 200, request), 120, 300);
+          return buildCachedCatalogResponse({ plans }, request, 120, 300, 900);
         }
 
-        // Load shared slim catalog index from server SWR cache (1 Supabase query shared across all requests)
-        const snapshot = await catalogCache.getOrLoad(
-          "mobile:catalog:snapshot",
+        // Cache pre-filtered, paginated response per normalized query key + asset origin
+        const responseCacheKey = `mobile:resp:${assetOrigin}:${JSON.stringify([
+          type,
+          q,
+          genreSlug,
+          categorySlug,
+          page,
+          limit,
+        ])}`;
+
+        const payload = await catalogCache.getOrLoad(
+          responseCacheKey,
           async () => {
-            const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-            const [moviesRes, seriesRes, genresRes, categoriesRes, plansRes] = await Promise.all([
-              supabaseAdmin
-                .from("movies")
-                .select(MOVIE_CARD_SELECT, { count: "exact" })
-                .eq("published", true)
-                .order("created_at", { ascending: false }),
-              supabaseAdmin
-                .from("series")
-                .select(SERIES_LIST_SELECT, { count: "exact" })
-                .eq("published", true)
-                .order("created_at", { ascending: false }),
-              supabaseAdmin.from("genres").select("*").order("name"),
-              supabaseAdmin.from("categories").select("*").order("name"),
-              supabaseAdmin
-                .from("subscription_plans")
-                .select("*")
-                .eq("active", true)
-                .order("sort_order"),
-            ]);
+            // Load shared slim catalog index once across all filter/page requests
+            const snapshot = await catalogCache.getOrLoad(
+              "mobile:catalog:snapshot",
+              async () => {
+                const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+                const [moviesRes, seriesRes, genresRes, categoriesRes, plansRes] =
+                  await Promise.all([
+                    supabaseAdmin
+                      .from("movies")
+                      .select(MOVIE_CARD_SELECT, { count: "exact" })
+                      .eq("published", true)
+                      .order("created_at", { ascending: false }),
+                    supabaseAdmin
+                      .from("series")
+                      .select(SERIES_LIST_SELECT, { count: "exact" })
+                      .eq("published", true)
+                      .order("created_at", { ascending: false }),
+                    supabaseAdmin.from("genres").select("*").order("name"),
+                    supabaseAdmin.from("categories").select("*").order("name"),
+                    supabaseAdmin
+                      .from("subscription_plans")
+                      .select("*")
+                      .eq("active", true)
+                      .order("sort_order"),
+                  ]);
+                return {
+                  moviesRaw: moviesRes.data ?? [],
+                  totalMoviesAll: moviesRes.count ?? (moviesRes.data?.length ?? 0),
+                  seriesRaw: seriesRes.data ?? [],
+                  totalSeriesAll: seriesRes.count ?? (seriesRes.data?.length ?? 0),
+                  genres: genresRes.data ?? [],
+                  categories: categoriesRes.data ?? [],
+                  plans: plansRes.data ?? [],
+                };
+              },
+              { ttlMs: 60_000, staleTtlMs: 300_000 },
+            );
+
+            const isFiltering = Boolean(q || genreSlug || categorySlug);
+            let movies = type === "series" ? [] : snapshot.moviesRaw.map(mapMovie);
+            let series =
+              type === "movies"
+                ? []
+                : snapshot.seriesRaw.map((s) => mapSeries(s as unknown as Record<string, unknown>));
+
+            if (genreSlug) {
+              movies = movies.filter((m) =>
+                m.genres.some(
+                  (g) =>
+                    g.slug.toLowerCase() === genreSlug || g.name.toLowerCase() === genreSlug,
+                ),
+              );
+              series = series.filter((s) =>
+                String((s as Record<string, unknown>)["genre"] ?? "")
+                  .toLowerCase()
+                  .includes(genreSlug),
+              );
+            }
+
+            if (categorySlug) {
+              movies = movies.filter((m) =>
+                m.categories.some(
+                  (c) =>
+                    c.slug.toLowerCase() === categorySlug ||
+                    c.name.toLowerCase() === categorySlug,
+                ),
+              );
+            }
+
+            if (q) {
+              movies = movies.filter(
+                (m) =>
+                  m.title.toLowerCase().includes(q) ||
+                  m.description.toLowerCase().includes(q) ||
+                  m.vj_name.toLowerCase().includes(q) ||
+                  m.director.toLowerCase().includes(q) ||
+                  m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
+                  m.cast_members.some((c) => c.toLowerCase().includes(q)),
+              );
+              series = series.filter((s) => {
+                const title = String((s as Record<string, unknown>)["title"] ?? "").toLowerCase();
+                const desc = String(
+                  (s as Record<string, unknown>)["description"] ?? "",
+                ).toLowerCase();
+                const genre = String((s as Record<string, unknown>)["genre"] ?? "").toLowerCase();
+                const vj = String((s as Record<string, unknown>)["vj_name"] ?? "").toLowerCase();
+                return (
+                  title.includes(q) || desc.includes(q) || genre.includes(q) || vj.includes(q)
+                );
+              });
+            }
+
+            const totalMovies = isFiltering ? movies.length : snapshot.totalMoviesAll;
+            const totalSeries = isFiltering ? series.length : snapshot.totalSeriesAll;
+
+            const offset = (page - 1) * limit;
+            if (type === "home") {
+              movies = movies.slice(0, limit);
+              series = series.slice(0, Math.min(limit, 24));
+            } else {
+              if (type === "movies" || type === "search") {
+                movies = movies.slice(offset, offset + limit);
+              }
+              if (type === "series" || type === "search") {
+                series = series.slice(offset, offset + limit);
+              }
+            }
+
+            const includeTaxonomy = type === "home" && page === 1;
             return {
-              moviesRaw: moviesRes.data ?? [],
-              totalMoviesAll: moviesRes.count ?? (moviesRes.data?.length ?? 0),
-              seriesRaw: seriesRes.data ?? [],
-              totalSeriesAll: seriesRes.count ?? (seriesRes.data?.length ?? 0),
-              genres: genresRes.data ?? [],
-              categories: categoriesRes.data ?? [],
-              plans: plansRes.data ?? [],
+              movies,
+              series,
+              genres: includeTaxonomy ? snapshot.genres : [],
+              categories: includeTaxonomy ? snapshot.categories : [],
+              plans: includeTaxonomy ? snapshot.plans : [],
+              totalMovies,
+              totalSeries,
+              page,
+              limit,
+              hasMoreMovies: offset + movies.length < totalMovies,
+              hasMoreSeries: offset + series.length < totalSeries,
             };
           },
-          { ttlMs: 60_000, staleTtlMs: 300_000 },
+          { ttlMs: 45_000, staleTtlMs: 240_000 },
         );
 
-        const isFiltering = Boolean(q || genreSlug || categorySlug);
-        let movies =
-          type === "series" ? [] : snapshot.moviesRaw.map(mapMovie);
-        let series =
-          type === "movies"
-            ? []
-            : snapshot.seriesRaw.map((s) => mapSeries(s as unknown as Record<string, unknown>));
-
-        if (genreSlug) {
-          movies = movies.filter((m) =>
-            m.genres.some(
-              (g) => g.slug.toLowerCase() === genreSlug || g.name.toLowerCase() === genreSlug,
-            ),
-          );
-          series = series.filter((s) =>
-            String((s as Record<string, unknown>)["genre"] ?? "")
-              .toLowerCase()
-              .includes(genreSlug),
-          );
-        }
-
-        if (categorySlug) {
-          movies = movies.filter((m) =>
-            m.categories.some(
-              (c) =>
-                c.slug.toLowerCase() === categorySlug || c.name.toLowerCase() === categorySlug,
-            ),
-          );
-        }
-
-        if (q) {
-          movies = movies.filter(
-            (m) =>
-              m.title.toLowerCase().includes(q) ||
-              m.description.toLowerCase().includes(q) ||
-              m.vj_name.toLowerCase().includes(q) ||
-              m.director.toLowerCase().includes(q) ||
-              m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
-              m.cast_members.some((c) => c.toLowerCase().includes(q)),
-          );
-          series = series.filter((s) => {
-            const title = String((s as Record<string, unknown>)["title"] ?? "").toLowerCase();
-            const desc = String((s as Record<string, unknown>)["description"] ?? "").toLowerCase();
-            const genre = String((s as Record<string, unknown>)["genre"] ?? "").toLowerCase();
-            const vj = String((s as Record<string, unknown>)["vj_name"] ?? "").toLowerCase();
-            return title.includes(q) || desc.includes(q) || genre.includes(q) || vj.includes(q);
-          });
-        }
-
-        const totalMovies = isFiltering ? movies.length : snapshot.totalMoviesAll;
-        const totalSeries = isFiltering ? series.length : snapshot.totalSeriesAll;
-
-        const offset = (page - 1) * limit;
-        if (type === "home") {
-          movies = movies.slice(0, limit);
-          series = series.slice(0, Math.min(limit, 30));
-        } else {
-          if (type === "movies" || type === "search") {
-            movies = movies.slice(offset, offset + limit);
-          }
-          if (type === "series" || type === "search") {
-            series = series.slice(offset, offset + limit);
-          }
-        }
-
-        const res = mobileJson(
-          {
-            movies,
-            series,
-            genres: type === "search" ? [] : snapshot.genres,
-            categories: type === "search" ? [] : snapshot.categories,
-            plans: type === "search" ? [] : snapshot.plans,
-            totalMovies,
-            totalSeries,
-            page,
-            limit,
-          },
-          200,
-          request,
-        );
-        return withCatalogCacheHeaders(res, 30, 120);
+        const maxAge = type === "search" ? 30 : 45;
+        const sMaxAge = type === "search" ? 90 : 180;
+        return buildCachedCatalogResponse(payload, request, maxAge, sMaxAge, 300);
       },
     },
   },

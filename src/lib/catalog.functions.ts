@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   MOVIE_CARD_SELECT,
   MOVIE_SELECT,
@@ -82,75 +83,90 @@ const paginatedSchema = z.object({
   limit: z.number().int().min(1).max(60).optional(),
 });
 
-/** Server-side filtered, sorted, paginated movies with facets (eliminates client-side full catalog downloads). */
+/** Server-side filtered, sorted, paginated movies with facets & SWR search result caching. */
 export const fetchPaginatedMovies = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => paginatedSchema.parse(d ?? {}))
   .handler(async ({ data }): Promise<PaginatedMoviesResult> => {
-    const movies = await getCachedSlimMovies();
-
-    const yearsSet = new Set<number>();
-    const vjSet = new Set<string>();
-    for (const m of movies) {
-      if (m.release_year) yearsSet.add(m.release_year);
-      if (m.vj_name) vjSet.add(m.vj_name);
-    }
-
+    const { catalogCache } = await import("./cache.server");
     const q = (data.q ?? "").trim().toLowerCase();
-    let list = movies.filter((m) => {
-      if (data.genre && !m.genres.some((g) => g.slug === data.genre)) return false;
-      if (data.category && !m.categories.some((c) => c.slug === data.category)) return false;
-      if (data.year && String(m.release_year) !== data.year) return false;
-      if (data.vj && m.vj_name.toLowerCase() !== data.vj.toLowerCase()) return false;
-      if (!q) return true;
-      return (
-        m.title.toLowerCase().includes(q) ||
-        String(m.release_year) === q ||
-        m.director.toLowerCase().includes(q) ||
-        m.vj_name.toLowerCase().includes(q) ||
-        m.country.toLowerCase().includes(q) ||
-        m.cast_members.some((c) => c.toLowerCase().includes(q)) ||
-        m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
-        m.categories.some((c) => c.name.toLowerCase().includes(q))
-      );
-    });
-
-    const s = data.sort ?? "relevance";
-    if (s !== "relevance") {
-      list = [...list].sort((a, b) =>
-        s === "newest"
-          ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
-          : s === "oldest"
-            ? a.release_year - b.release_year
-            : s === "rating"
-              ? b.rating - a.rating
-              : s === "popular"
-                ? b.view_count - a.view_count
-                : s === "title"
-                  ? a.title.localeCompare(b.title)
-                  : 0,
-      );
-    }
-
+    const genre = (data.genre ?? "").trim().toLowerCase();
+    const category = (data.category ?? "").trim().toLowerCase();
+    const year = (data.year ?? "").trim();
+    const vj = (data.vj ?? "").trim().toLowerCase();
+    const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const limit = data.limit ?? 24;
-    const total = list.length;
-    const totalPages = Math.max(1, Math.ceil(total / limit));
-    const page = Math.min(totalPages, Math.max(1, data.page ?? 1));
-    const start = (page - 1) * limit;
-    const items = list.slice(start, start + limit);
+    const requestedPage = Math.max(1, data.page ?? 1);
 
-    return {
-      items,
-      total,
-      page,
-      limit,
-      totalPages,
-      hasMore: page < totalPages,
-      years: [...yearsSet].sort((a, b) => b - a),
-      vjs: [...vjSet].sort((a, b) => a.localeCompare(b)),
-    };
+    const cacheKey = `catalog:search:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
+
+    return catalogCache.getOrLoad(
+      cacheKey,
+      async () => {
+        const movies = await getCachedSlimMovies();
+
+        const yearsSet = new Set<number>();
+        const vjSet = new Set<string>();
+        for (const m of movies) {
+          if (m.release_year) yearsSet.add(m.release_year);
+          if (m.vj_name) vjSet.add(m.vj_name);
+        }
+
+        let list = movies.filter((m) => {
+          if (genre && !m.genres.some((g) => g.slug === genre)) return false;
+          if (category && !m.categories.some((c) => c.slug === category)) return false;
+          if (year && String(m.release_year) !== year) return false;
+          if (vj && m.vj_name.toLowerCase() !== vj) return false;
+          if (!q) return true;
+          return (
+            m.title.toLowerCase().includes(q) ||
+            String(m.release_year) === q ||
+            m.director.toLowerCase().includes(q) ||
+            m.vj_name.toLowerCase().includes(q) ||
+            m.country.toLowerCase().includes(q) ||
+            m.cast_members.some((c) => c.toLowerCase().includes(q)) ||
+            m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
+            m.categories.some((c) => c.name.toLowerCase().includes(q))
+          );
+        });
+
+        if (sort !== "relevance") {
+          list = [...list].sort((a, b) =>
+            sort === "newest"
+              ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
+              : sort === "oldest"
+                ? a.release_year - b.release_year
+                : sort === "rating"
+                  ? b.rating - a.rating
+                  : sort === "popular"
+                    ? b.view_count - a.view_count
+                    : sort === "title"
+                      ? a.title.localeCompare(b.title)
+                      : 0,
+          );
+        }
+
+        const total = list.length;
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        const page = Math.min(totalPages, requestedPage);
+        const start = (page - 1) * limit;
+        const items = list.slice(start, start + limit);
+
+        return {
+          items,
+          total,
+          page,
+          limit,
+          totalPages,
+          hasMore: page < totalPages,
+          years: [...yearsSet].sort((a, b) => b - a),
+          vjs: [...vjSet].sort((a, b) => a.localeCompare(b)),
+        };
+      },
+      { ttlMs: 45_000, staleTtlMs: 180_000 },
+    );
   });
 
-/** Returns up to 12 similar movies for a movie detail page without downloading the entire catalogue. */
+/** Returns up to 12 similar movies for a movie detail page (cached per movie + genres). */
 export const fetchSimilarMovies = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
@@ -162,22 +178,30 @@ export const fetchSimilarMovies = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }): Promise<Movie[]> => {
-    const movies = await getCachedSlimMovies();
-    const relatedSet = new Set(data.yocinemaIds);
-    const genreSet = new Set(data.genreIds);
+    const { catalogCache } = await import("./cache.server");
+    const key = `catalog:similar:${data.movieId}:${[...data.genreIds].sort().join(",")}:${[...data.yocinemaIds].sort().join(",")}`;
+    return catalogCache.getOrLoad(
+      key,
+      async () => {
+        const movies = await getCachedSlimMovies();
+        const relatedSet = new Set(data.yocinemaIds);
+        const genreSet = new Set(data.genreIds);
 
-    const yoRelated = relatedSet.size
-      ? movies.filter(
-          (m) => m.id !== data.movieId && m.yocinema_id && relatedSet.has(m.yocinema_id),
-        )
-      : [];
-    const genreSimilar = movies.filter(
-      (m) =>
-        m.id !== data.movieId &&
-        !relatedSet.has(m.yocinema_id ?? "") &&
-        m.genres.some((g) => genreSet.has(g.id)),
+        const yoRelated = relatedSet.size
+          ? movies.filter(
+              (m) => m.id !== data.movieId && m.yocinema_id && relatedSet.has(m.yocinema_id),
+            )
+          : [];
+        const genreSimilar = movies.filter(
+          (m) =>
+            m.id !== data.movieId &&
+            !relatedSet.has(m.yocinema_id ?? "") &&
+            m.genres.some((g) => genreSet.has(g.id)),
+        );
+        return [...yoRelated, ...genreSimilar].slice(0, 12);
+      },
+      { ttlMs: 120_000, staleTtlMs: 300_000 },
     );
-    return [...yoRelated, ...genreSimilar].slice(0, 12);
   });
 
 /** Pre-aggregated category & genre counts + cover art for /categories page (no full catalog download). */
@@ -348,3 +372,24 @@ export const fetchCatalogPlans = createServerFn({ method: "GET" }).handler(async
     { ttlMs: 300_000, staleTtlMs: 900_000 },
   );
 });
+
+/**
+ * Admin-only server function to immediately invalidate server-side catalog caches
+ * (L1 + optional L2 Redis version epoch) when movies, series, genres, categories,
+ * or subscription plans are created, edited, or deleted.
+ */
+export const invalidateCatalogCacheFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { data: isAdmin } = await context.supabase.rpc("has_role", {
+      _user_id: context.userId,
+      _role: "admin",
+    });
+    if (!isAdmin) {
+      throw new Error("Forbidden");
+    }
+    const { getCatalogCacheVersion, invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
+    return { ok: true, version: getCatalogCacheVersion() };
+  });
+
