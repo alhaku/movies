@@ -56,19 +56,39 @@ function resolveOptionalRedisConfig(): RedisRestConfig | null {
   }
 }
 
+type RedisEnvelope<T> = {
+  __msCache: 1;
+  v: T;
+};
+
 async function redisRestGet<T>(cfg: RedisRestConfig, key: string): Promise<T | undefined> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
   try {
-    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/json" },
+    const res = await fetch(cfg.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(["GET", key]),
       signal: controller.signal,
     });
     if (!res.ok) return undefined;
-    const body = (await res.json()) as { result?: string | null };
+    const body = (await res.json()) as { result?: unknown };
     if (typeof body.result !== "string" || body.result.length === 0) return undefined;
-    return JSON.parse(body.result) as T;
+    const parsed = JSON.parse(body.result) as Partial<RedisEnvelope<T>> | null;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      parsed.__msCache !== 1 ||
+      !("v" in parsed)
+    ) {
+      return undefined;
+    }
+    return parsed.v as T;
   } catch {
     return undefined;
   } finally {
@@ -80,15 +100,17 @@ async function redisRestSet(cfg: RedisRestConfig, key: string, value: unknown, t
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
   try {
-    const serialized = JSON.stringify(value);
+    const envelope: RedisEnvelope<unknown> = { __msCache: 1, v: value };
+    const serialized = JSON.stringify(envelope);
     if (serialized.length > 512 * 1024) return;
-    await fetch(`${cfg.url}/set/${encodeURIComponent(key)}`, {
+    await fetch(cfg.url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${cfg.token}`,
         "Content-Type": "application/json",
+        Accept: "application/json",
       },
-      body: JSON.stringify([serialized, "EX", Math.max(5, Math.floor(ttlSec))]),
+      body: JSON.stringify(["SET", key, serialized, "EX", Math.max(5, Math.floor(ttlSec))]),
       signal: controller.signal,
     }).catch(() => {});
   } catch {
@@ -179,7 +201,7 @@ export class ServerSwrCache {
   }
 
   private redisKey(key: string): string {
-    return `${this.namespace}:v${this.version}:${key}`;
+    return `${this.namespace}:r2:v${this.version}:${key}`;
   }
 
   async getOrLoad<T>(key: string, loader: () => Promise<T>, opts: SwrOptions): Promise<T> {

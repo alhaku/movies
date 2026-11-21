@@ -6,14 +6,14 @@ import { MovieCard, MovieCardSkeleton } from "./MovieCard";
 
 export const MovieRow = memo(function MovieRow({
   title,
-  movies,
+  movies = [],
   loading,
   action,
   priority = false,
   defer = false,
 }: {
   title: string;
-  movies: Movie[];
+  movies?: Movie[];
   loading?: boolean;
   action?: ReactNode;
   /** Marks first visible cards as high priority (use only for the top row). */
@@ -48,7 +48,8 @@ export const MovieRow = memo(function MovieRow({
   const scroll = (dir: number) =>
     scrollerRef.current?.scrollBy({ left: dir * scrollerRef.current.clientWidth * 0.8, behavior: "smooth" });
 
-  if (!loading && movies.length === 0) return null;
+  const list = Array.isArray(movies) ? movies : [];
+  if (!loading && list.length === 0) return null;
 
   const showSkeletons = loading || !visible;
 
@@ -77,7 +78,7 @@ export const MovieRow = memo(function MovieRow({
                   <MovieCardSkeleton />
                 </div>
               ))
-            : movies.map((m, idx) => (
+            : list.map((m, idx) => (
                 <div key={m.id} className="w-[136px] shrink-0 snap-start sm:w-44 md:w-48">
                   <MovieCard movie={m} priority={priority && idx < 4} />
                 </div>

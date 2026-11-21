@@ -49,7 +49,14 @@ function AdminPayments() {
                 <td className="p-3">{p.phone}</td>
                 <td className="p-3 font-mono text-xs">{p.reference}</td>
                 <td className="p-3 font-mono text-xs">{p.provider_reference || "—"}</td>
-                <td className="p-3 capitalize"><span className={p.status === "successful" ? "text-success" : p.status === "failed" ? "text-destructive" : "text-warning"}>{p.status}</span></td>
+                <td className="p-3 capitalize">
+                  <span className={p.status === "successful" ? "text-success" : p.status === "failed" ? "text-destructive" : "text-warning"}>{p.status}</span>
+                  {p.status === "failed" && p.failure_reason && (
+                    <p className="mt-0.5 max-w-[240px] truncate text-xs normal-case text-muted-foreground" title={p.failure_reason}>
+                      {p.failure_reason}
+                    </p>
+                  )}
+                </td>
               </tr>
             ))}
             {list.length === 0 && <tr><td colSpan={8} className="p-10 text-center text-muted-foreground">No payments yet.</td></tr>}

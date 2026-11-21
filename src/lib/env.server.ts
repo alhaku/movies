@@ -87,8 +87,40 @@ export function getServerEnv(
   if (env === process.env) {
     ensureLocalEnvLoaded();
   }
-  const value = env[name]?.trim();
+  let value = env[name]?.trim();
+  if (
+    value &&
+    ((value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
   return value ? value : undefined;
+}
+
+function isLocalHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h === "0.0.0.0" ||
+    h.endsWith(".local")
+  );
+}
+
+function normalizeOriginCandidate(raw: string | undefined): string | null {
+  const trimmed = raw?.trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -99,30 +131,59 @@ export function getPublicSiteOrigin(
   request?: Request,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const explicit = getServerEnv("PUBLIC_SITE_URL", env)?.replace(/\/+$/, "");
-  if (explicit && /^https?:\/\//i.test(explicit)) return explicit;
+  const explicitOrigin = normalizeOriginCandidate(getServerEnv("PUBLIC_SITE_URL", env));
+  if (explicitOrigin) {
+    const explicitHost = new URL(explicitOrigin).hostname;
+    // Do not allow an accidentally copied localhost PUBLIC_SITE_URL to override a real deployed host
+    if (!isLocalHostname(explicitHost)) {
+      return explicitOrigin;
+    }
+  }
 
   if (request) {
     try {
-      const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-      const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
-      if (forwardedHost) {
-        return `${forwardedProto}://${forwardedHost}`.replace(/\/+$/, "");
+      const forwardedHost = request.headers
+        .get("x-forwarded-host")
+        ?.split(",")[0]
+        ?.trim()
+        ?.replace(/^https?:\/\//i, "");
+      const hostHeader = request.headers.get("host")?.split(",")[0]?.trim();
+      const rawHost = forwardedHost || hostHeader;
+      if (rawHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+        const hostOnly = rawHost.split(":")[0] ?? rawHost;
+        const rawProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+        const proto = isLocalHostname(hostOnly)
+          ? rawProto === "https"
+            ? "https"
+            : "http"
+          : "https";
+        const normalizedHost =
+          proto === "https" && rawHost.endsWith(":80") ? hostOnly : rawHost;
+        const candidate = normalizeOriginCandidate(`${proto}://${normalizedHost}`);
+        if (candidate && !isLocalHostname(new URL(candidate).hostname)) {
+          return candidate;
+        }
       }
-      return new URL(request.url).origin.replace(/\/+$/, "");
+      const reqOrigin = normalizeOriginCandidate(request.url);
+      if (reqOrigin && !isLocalHostname(new URL(reqOrigin).hostname)) {
+        return reqOrigin;
+      }
     } catch {
       // fall through
     }
   }
 
-  const vercelProd = getServerEnv("VERCEL_PROJECT_PRODUCTION_URL", env);
-  if (vercelProd) {
-    return /^https?:\/\//i.test(vercelProd) ? vercelProd.replace(/\/+$/, "") : `https://${vercelProd.replace(/\/+$/, "")}`;
-  }
+  const vercelProd = normalizeOriginCandidate(getServerEnv("VERCEL_PROJECT_PRODUCTION_URL", env));
+  if (vercelProd) return vercelProd;
 
-  const vercelUrl = getServerEnv("VERCEL_URL", env);
-  if (vercelUrl) {
-    return /^https?:\/\//i.test(vercelUrl) ? vercelUrl.replace(/\/+$/, "") : `https://${vercelUrl.replace(/\/+$/, "")}`;
+  const vercelUrl = normalizeOriginCandidate(getServerEnv("VERCEL_URL", env));
+  if (vercelUrl) return vercelUrl;
+
+  if (explicitOrigin) return explicitOrigin;
+
+  if (request) {
+    const reqOrigin = normalizeOriginCandidate(request.url);
+    if (reqOrigin) return reqOrigin;
   }
 
   return "http://localhost:3000";

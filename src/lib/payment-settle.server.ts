@@ -46,7 +46,7 @@ export async function settlePayment(paymentId: string) {
   const planRow = payment.subscription_plans as { duration_days: number; name: string } | null;
   const days = planRow?.duration_days ?? 30;
   const { startsAt, expiresAt } = computeSubscriptionPeriod(latest ? new Date(latest.expires_at) : null, new Date(), days);
-  await supabaseAdmin.from("subscriptions").insert({
+  const { error: subError } = await supabaseAdmin.from("subscriptions").insert({
     user_id: payment.user_id,
     plan_id: payment.plan_id,
     payment_id: payment.id,
@@ -56,5 +56,12 @@ export async function settlePayment(paymentId: string) {
     starts_at: startsAt.toISOString(),
     expires_at: expiresAt.toISOString(),
   });
+  if (subError && subError.code !== "23505") {
+    console.error("[MarzPay] Failed to activate subscription after confirmed payment", {
+      paymentId: payment.id,
+      code: subError.code ?? null,
+    });
+    throw new Error("Payment confirmed but subscription activation failed; retrying.");
+  }
   return "successful";
 }

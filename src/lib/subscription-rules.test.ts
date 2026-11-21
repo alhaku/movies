@@ -34,6 +34,7 @@ describe("subscription rules", () => {
   it("normalises Ugandan phone numbers", () => {
     expect(normaliseUgPhone("0772 123456")).toBe("+256772123456");
     expect(normaliseUgPhone("+256 701 234 567")).toBe("+256701234567");
+    expect(normaliseUgPhone("+256 0772 123456")).toBe("+256772123456");
     expect(normaliseUgPhone("12345")).toBeNull();
   });
 });

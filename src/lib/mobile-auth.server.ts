@@ -44,8 +44,17 @@ function buildCorsHeaders(request?: Request): Record<string, string> {
   if (!reqOrigin) return headers;
 
   const allowedOrigins = new Set<string>();
-  const publicSite = getServerEnv("PUBLIC_SITE_URL")?.replace(/\/$/, "");
-  if (publicSite) allowedOrigins.add(publicSite);
+  const rawPublicSite = getServerEnv("PUBLIC_SITE_URL")?.replace(/\/+$/, "");
+  if (rawPublicSite) {
+    try {
+      const normalized = new URL(
+        /^https?:\/\//i.test(rawPublicSite) ? rawPublicSite : `https://${rawPublicSite}`,
+      ).origin;
+      allowedOrigins.add(normalized);
+    } catch {
+      // ignore malformed PUBLIC_SITE_URL
+    }
+  }
   if (request) {
     try {
       allowedOrigins.add(new URL(request.url).origin);

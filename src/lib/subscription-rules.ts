@@ -38,6 +38,7 @@ export function normaliseUgPhone(input: string): string | null {
   if (digits.startsWith("256")) local = digits.slice(3);
   else if (digits.startsWith("0")) local = digits.slice(1);
   else local = digits;
+  if (local.startsWith("0") && local.length === 10) local = local.slice(1);
   if (!/^7\d{8}$/.test(local)) return null;
   return `+256${local}`;
 }

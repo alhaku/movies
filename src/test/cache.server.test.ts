@@ -88,6 +88,60 @@ describe("ServerSwrCache", () => {
     invalidateCatalogCache();
     expect(getCatalogCacheVersion()).toBe(before + 1);
   });
+
+  it("uses Upstash REST command arrays with a validated envelope and ignores corrupt Redis values", async () => {
+    const prevUrl = process.env["UPSTASH_REDIS_REST_URL"];
+    const prevToken = process.env["UPSTASH_REDIS_REST_TOKEN"];
+    process.env["UPSTASH_REDIS_REST_URL"] = "https://example.upstash.io";
+    process.env["UPSTASH_REDIS_REST_TOKEN"] = "test-token";
+
+    const redisStore = new Map<string, string>();
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const cmd = JSON.parse(String(init?.body ?? "[]")) as unknown[];
+      if (cmd[0] === "GET") {
+        const val = redisStore.get(String(cmd[1])) ?? null;
+        return new Response(JSON.stringify({ result: val }), { status: 200 });
+      }
+      if (cmd[0] === "SET") {
+        redisStore.set(String(cmd[1]), String(cmd[2]));
+        return new Response(JSON.stringify({ result: "OK" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "unexpected" }), { status: 400 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const cacheA = new ServerSwrCache({ maxEntries: 10, namespace: "test:redis", allowDistributed: true });
+      const loaderA = vi.fn(async () => ({ featured: { id: "m1" }, trending: [{ id: "m1" }] }));
+      const first = await cacheA.getOrLoad("home", loaderA, { ttlMs: 5_000, staleTtlMs: 10_000 });
+      expect(first.trending).toHaveLength(1);
+
+      // Flush microtasks so fire-and-forget Redis SET completes
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Second cold instance should read the validated envelope cleanly from Redis
+      const cacheB = new ServerSwrCache({ maxEntries: 10, namespace: "test:redis", allowDistributed: true });
+      const loaderB = vi.fn(async () => ({ featured: null, trending: [] }));
+      const fromRedis = await cacheB.getOrLoad("home", loaderB, { ttlMs: 5_000 });
+      expect(fromRedis).toEqual(first);
+      expect(loaderB).not.toHaveBeenCalled();
+      expect(cacheB.getStats().redisHits).toBe(1);
+
+      // Corrupt legacy Redis payload (bare array without __msCache envelope) must be ignored
+      redisStore.set("test:redis:r2:v1:corrupt", JSON.stringify(['{"featured":null}', "EX", 360]));
+      const cacheC = new ServerSwrCache({ maxEntries: 10, namespace: "test:redis", allowDistributed: true });
+      const loaderC = vi.fn(async () => ({ featured: null, trending: [{ id: "fresh" }] }));
+      const recovered = await cacheC.getOrLoad("corrupt", loaderC, { ttlMs: 5_000 });
+      expect(recovered.trending).toEqual([{ id: "fresh" }]);
+      expect(loaderC).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      if (prevUrl === undefined) delete process.env["UPSTASH_REDIS_REST_URL"];
+      else process.env["UPSTASH_REDIS_REST_URL"] = prevUrl;
+      if (prevToken === undefined) delete process.env["UPSTASH_REDIS_REST_TOKEN"];
+      else process.env["UPSTASH_REDIS_REST_TOKEN"] = prevToken;
+    }
+  });
 });
 
 describe("ETag & If-None-Match helpers", () => {

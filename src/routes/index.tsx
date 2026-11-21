@@ -64,7 +64,11 @@ function useContinueWatching() {
 }
 
 function Home() {
-  const { data: rows = EMPTY_HOME, isLoading } = useQuery(homepageCatalogQuery());
+  const { data, isLoading } = useQuery(homepageCatalogQuery());
+  const rows: HomepageCatalog =
+    data && typeof data === "object" && !Array.isArray(data)
+      ? { ...EMPTY_HOME, ...data }
+      : EMPTY_HOME;
   const { data: continueWatching = [] } = useContinueWatching();
 
   const seeAll = (search: Record<string, string>) => (
