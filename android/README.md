@@ -48,18 +48,33 @@ Or pass it directly via CLI:
 3. Let Gradle sync download dependencies (`Compose BOM 2024.12.01`, `Media3 1.5.0`, `Retrofit 2.11.0`, `Coil 2.7.0`, `Security-Crypto`).
 4. Run the `app` configuration on an emulator or physical Android device (API 24+).
 
-## Building a Signed Release APK
+## Building APK & Play Store App Bundle (AAB)
 
+This project includes the complete Gradle `8.11.1` wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`, `gradle/wrapper/gradle-wrapper.properties`) configured for **AGP 8.7.3**, **Kotlin 2.1.0**, **Java 17**, and **Android SDK 35** (`minSdk 24`).
+
+### 1. Debug APK (for testing on devices & emulators)
+```bash
+cd android
+./gradlew assembleDebug
+```
+Output: `android/app/build/outputs/apk/debug/app-debug.apk`
+
+### 2. Signed Release APK & Play Store AAB
 1. Generate a release upload keystore (keep this file private — never commit it):
    ```bash
    keytool -genkey -v -keystore android/release-keystore.jks \
      -alias moviestream -keyalg RSA -keysize 2048 -validity 10000
    ```
-2. Copy `android/keystore.properties.example` to `android/keystore.properties` and fill in your keystore password, alias, and key password.
-3. Build the signed release APK from Android Studio (**Build → Generate Signed App Bundle / APK**) or via CLI:
+2. Copy `android/keystore.properties.example` to `android/keystore.properties` and fill in your keystore path, password, alias, and key password.
+3. Build a signed **Release APK**:
    ```bash
    cd android
    ./gradlew assembleRelease -PMOVIESTREAM_API_BASE_URL=https://your-production-domain.com
    ```
-4. The signed release APK will be output at:
-   `android/app/build/outputs/apk/release/app-release.apk`
+   Output: `android/app/build/outputs/apk/release/app-release.apk`
+4. Build a signed **Google Play App Bundle (AAB)**:
+   ```bash
+   cd android
+   ./gradlew bundleRelease -PMOVIESTREAM_API_BASE_URL=https://your-production-domain.com
+   ```
+   Output: `android/app/build/outputs/bundle/release/app-release.aab`

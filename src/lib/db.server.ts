@@ -3,6 +3,7 @@
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "../../drizzle/schema";
+import { ensureLocalEnvLoaded } from "./env.server";
 
 export type DrizzleDb = PostgresJsDatabase<typeof schema>;
 
@@ -12,6 +13,9 @@ let _db: DrizzleDb | undefined;
 export function getDatabaseUrl(
   env: Record<string, string | undefined> = process.env,
 ): string | null {
+  if (env === process.env) {
+    ensureLocalEnvLoaded();
+  }
   const candidates = [env["DATABASE_URL"], env["SUPABASE_DB_URL"], env["POSTGRES_URL"]];
   for (const raw of candidates) {
     const trimmed = raw?.trim().replace(/^copy\s+/i, "").trim();

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
+import { getServerEnv } from "@/lib/env.server";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import {
   mobileJson,
@@ -206,7 +207,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
             }
           }
         } else if (src) {
-          const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]
+          const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")
             ?.replace(/^https?:\/\//, "")
             .replace(/\/$/, "");
           if (src.bunny_video_id && cdn) {

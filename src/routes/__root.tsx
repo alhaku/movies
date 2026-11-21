@@ -160,6 +160,7 @@ function RootComponent() {
   const bare = pathname.startsWith("/watch") || pathname.startsWith("/admin");
 
   useEffect(() => {
+    void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       router.invalidate();

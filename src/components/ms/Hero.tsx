@@ -1,14 +1,24 @@
+import { memo } from "react";
 import { Link } from "@tanstack/react-router";
 import { Info, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Movie } from "@/lib/catalog";
 import { formatDuration } from "@/lib/format";
 
-export function Hero({ movie }: { movie: Movie | undefined }) {
+export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefined }) {
   if (!movie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
   return (
-    <section className="relative flex min-h-[500px] w-full items-end overflow-hidden sm:min-h-[540px] md:h-[85vh] md:min-h-[560px]">
-      <img src={movie.backdrop_url} alt="" className="absolute inset-0 size-full object-cover" width={1920} height={1088} />
+    <section className="relative flex min-h-[500px] w-full items-end overflow-hidden bg-background sm:min-h-[540px] md:h-[85vh] md:min-h-[560px]">
+      <img
+        src={movie.backdrop_url || movie.poster_url}
+        alt=""
+        loading="eager"
+        decoding="async"
+        fetchPriority="high"
+        className="absolute inset-0 size-full object-cover"
+        width={1920}
+        height={1088}
+      />
       <div className="absolute inset-0 bg-hero-x" />
       <div className="absolute inset-0 bg-hero-y" />
       <div className="relative mx-auto flex w-full max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:pb-20 sm:pt-28 md:px-8 md:pb-28">
@@ -43,4 +53,4 @@ export function Hero({ movie }: { movie: Movie | undefined }) {
       </div>
     </section>
   );
-}
+});

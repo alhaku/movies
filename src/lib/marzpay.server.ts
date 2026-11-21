@@ -1,15 +1,17 @@
 // Server-only MarzPay client. Credentials come from secrets and never reach the browser.
+import { getServerEnv } from "./env.server";
+
 const BASE = "https://wallet.wearemarz.com/api/v1";
 
 function authHeader() {
-  const key = process.env['MARZPAY_API_KEY'];
-  const secret = process.env['MARZPAY_API_SECRET'];
+  const key = getServerEnv("MARZPAY_API_KEY");
+  const secret = getServerEnv("MARZPAY_API_SECRET");
   if (!key || !secret) throw new Error("Payments are not configured yet. Please try again later.");
   return `Basic ${btoa(`${key}:${secret}`)}`;
 }
 
 export function marzpayConfigured() {
-  return !!process.env['MARZPAY_API_KEY'] && !!process.env['MARZPAY_API_SECRET'];
+  return !!getServerEnv("MARZPAY_API_KEY") && !!getServerEnv("MARZPAY_API_SECRET");
 }
 
 export async function marzCollect(input: {

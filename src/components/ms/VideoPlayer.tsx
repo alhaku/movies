@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
-  ArrowLeft, Captions, Maximize, Minimize, Pause, Play, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw,
+  ArrowLeft, Captions, Maximize, Minimize, Pause, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
@@ -18,6 +18,15 @@ import { cn } from "@/lib/utils";
 type Level = { index: number; height: number };
 
 export type PreviewBeatAction = "start" | "tick" | "pause";
+
+function isConstrainedConnection(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (!conn) return false;
+  return Boolean(conn.saveData || conn.effectiveType === "2g" || conn.effectiveType === "slow-2g" || conn.effectiveType === "3g");
+}
 
 function fmt(t: number) {
   if (!Number.isFinite(t)) return "0:00";
@@ -51,8 +60,11 @@ export function VideoPlayer({
   const hlsRef = useRef<Hls | null>(null);
   const hideTimer = useRef<number | undefined>(undefined);
   const backFallbackTimer = useRef<number | undefined>(undefined);
+  const retryTimer = useRef<number | undefined>(undefined);
   const lastSave = useRef(0);
   const lastSeekHintAt = useRef(0);
+  const lastKnownTimeRef = useRef(0);
+  const mp4RetryCountRef = useRef(0);
   const accessTokenRef = useRef<string | null>(null);
 
   const [playing, setPlaying] = useState(false);
@@ -69,6 +81,8 @@ export function VideoPlayer({
   const [full, setFull] = useState(false);
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
@@ -186,58 +200,143 @@ export function VideoPlayer({
     }
     setPlaying(false);
     setLoading(false);
+    setRetrying(false);
     setShowUi(true);
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
   }, [locked]);
 
-  // Load source (HLS adaptive when needed)
+  // Load source with lazy hls.js import, adaptive buffering, and automatic recoverable error retry
   useEffect(() => {
     if (locked) return;
     const v = video.current;
     if (!v) return;
+
+    let cancelled = false;
+    window.clearTimeout(retryTimer.current);
     setError(null);
+    setRetrying(false);
     setLoading(true);
-    maxWatchedRef.current = clampedStartAt;
+    mp4RetryCountRef.current = 0;
+
+    const resumeTarget = lastKnownTimeRef.current > 5 ? lastKnownTimeRef.current : clampedStartAt;
+    maxWatchedRef.current = Math.max(maxWatchedRef.current, clampedStartAt);
+
     const isHls = /\.m3u8($|\?)/i.test(src);
+    const nativeHlsSupported = isHls && Boolean(v.canPlayType("application/vnd.apple.mpegurl"));
+
     const seek = () => {
-      if (clampedStartAt > 5) v.currentTime = clampedStartAt;
+      if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
+        try {
+          v.currentTime = resumeTarget;
+        } catch {
+          // Ignore seek errors before media is seekable
+        }
+      }
     };
-    if (isHls && Hls.isSupported()) {
-      const hls = new Hls({ capLevelToPlayerSize: false });
-      hlsRef.current = hls;
-      hls.loadSource(src);
-      hls.attachMedia(v);
-      hls.on(Hls.Events.MANIFEST_PARSED, (_e, d) => {
-        const lv = d.levels
-          .map((l, i) => ({ index: i, height: l.height }))
-          .filter((l) => l.height > 0)
-          .sort((a, b) => b.height - a.height);
-        const seen = new Set<number>();
-        setLevels(lv.filter((l) => (seen.has(l.height) ? false : (seen.add(l.height), true))));
-        seek();
-        v.play().catch(() => {});
-      });
-      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_e, d) => {
-        setSubs((prev) => [...prev.filter((s) => s.id.startsWith("vtt")), ...d.subtitleTracks.map((t, i) => ({ id: `hls-${i}`, label: t.name || t.lang || `Track ${i + 1}` }))]);
-      });
-      hls.on(Hls.Events.ERROR, (_e, d) => {
-        if (d.fatal) setError("This video couldn't be loaded. Please try again later.");
-      });
+
+    if (isHls && !nativeHlsSupported) {
+      let localHls: Hls | null = null;
+      let networkRetries = 0;
+      let mediaRetries = 0;
+
+      void import("hls.js")
+        .then(({ default: HlsLib }) => {
+          if (cancelled || !video.current) return;
+          if (!HlsLib.isSupported()) {
+            v.src = src;
+            v.addEventListener("loadedmetadata", seek, { once: true });
+            v.play().catch(() => {});
+            return;
+          }
+
+          const constrained = isConstrainedConnection();
+          const hls = new HlsLib({
+            enableWorker: true,
+            lowLatencyMode: false,
+            capLevelToPlayerSize: true,
+            startFragPrefetch: true,
+            maxBufferLength: constrained ? 15 : 30,
+            maxMaxBufferLength: constrained ? 30 : 60,
+            backBufferLength: 20,
+            manifestLoadingMaxRetry: 3,
+            levelLoadingMaxRetry: 4,
+            fragLoadingMaxRetry: 4,
+          });
+          localHls = hls;
+          hlsRef.current = hls;
+          hls.loadSource(src);
+          hls.attachMedia(v);
+
+          hls.on(HlsLib.Events.MANIFEST_PARSED, (_e, d) => {
+            const lv = d.levels
+              .map((l, i) => ({ index: i, height: l.height }))
+              .filter((l) => l.height > 0)
+              .sort((a, b) => b.height - a.height);
+            const seen = new Set<number>();
+            setLevels(lv.filter((l) => (seen.has(l.height) ? false : (seen.add(l.height), true))));
+            seek();
+            v.play().catch(() => {});
+          });
+
+          hls.on(HlsLib.Events.SUBTITLE_TRACKS_UPDATED, (_e, d) => {
+            setSubs((prev) => [
+              ...prev.filter((s) => s.id.startsWith("vtt")),
+              ...d.subtitleTracks.map((t, i) => ({ id: `hls-${i}`, label: t.name || t.lang || `Track ${i + 1}` })),
+            ]);
+          });
+
+          hls.on(HlsLib.Events.ERROR, (_e, d) => {
+            if (!d.fatal) return;
+            if (d.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
+              networkRetries++;
+              setRetrying(true);
+              setLoading(true);
+              retryTimer.current = window.setTimeout(() => {
+                if (!cancelled) hls.startLoad();
+              }, 800 * networkRetries);
+              return;
+            }
+            if (d.type === HlsLib.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+              mediaRetries++;
+              setRetrying(true);
+              setLoading(true);
+              hls.recoverMediaError();
+              return;
+            }
+            setRetrying(false);
+            setLoading(false);
+            setError("Playback was interrupted. Check your connection and try again.");
+          });
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setLoading(false);
+            setError("This video couldn't be loaded. Please try again.");
+          }
+        });
+
       return () => {
-        hls.destroy();
-        hlsRef.current = null;
+        cancelled = true;
+        window.clearTimeout(retryTimer.current);
+        if (localHls) localHls.destroy();
+        if (hlsRef.current === localHls) hlsRef.current = null;
       };
     }
+
+    // Native MP4 (HTTP Range streaming) or Safari native HLS — zero hls.js download!
     v.src = src;
     v.addEventListener("loadedmetadata", seek, { once: true });
     v.play().catch(() => {});
     return () => {
+      cancelled = true;
+      window.clearTimeout(retryTimer.current);
+      v.removeEventListener("loadedmetadata", seek);
       v.removeAttribute("src");
       v.load();
     };
-  }, [src, clampedStartAt, locked]);
+  }, [src, clampedStartAt, locked, reloadNonce]);
 
   useEffect(() => {
     if (subtitleUrl) setSubs((prev) => [{ id: "vtt-0", label: subtitleLabel || "Subtitles" }, ...prev.filter((s) => s.id !== "vtt-0")]);
@@ -274,6 +373,8 @@ export function VideoPlayer({
 
   useEffect(() => () => {
     window.clearTimeout(backFallbackTimer.current);
+    window.clearTimeout(retryTimer.current);
+    window.clearTimeout(hideTimer.current);
     save(true);
   }, [save]);
 
@@ -297,8 +398,16 @@ export function VideoPlayer({
       }
     }
     v.currentTime = nextTime;
+    lastKnownTimeRef.current = nextTime;
     setTime(nextTime);
   }, [duration, isFreePreview, locked, notifySeekBlocked]);
+
+  const handleRetryPlayback = useCallback(() => {
+    setError(null);
+    setRetrying(false);
+    setLoading(true);
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   const handleBack = useCallback(async (e?: MouseEvent<HTMLButtonElement>) => {
     e?.stopPropagation();
@@ -322,18 +431,29 @@ export function VideoPlayer({
     }
   }, [backTo, router, save]);
 
-  const toggle = () => {
+  const poke = useCallback(() => {
+    setShowUi(true);
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => { if (!video.current?.paused) setShowUi(false); }, 3000);
+  }, []);
+
+  const toggle = useCallback(() => {
     const v = video.current;
     if (!v || locked) return;
-    if (v.paused) v.play();
+    if (v.paused) v.play().catch(() => {});
     else v.pause();
-  };
-  const skip = (s: number) => {
+  }, [locked]);
+
+  const skip = useCallback((s: number) => {
     const v = video.current;
     if (!v || locked) return;
     seekTo(v.currentTime + s);
-  };
-  const toggleFull = () => { if (document.fullscreenElement) document.exitFullscreen(); else wrap.current?.requestFullscreen(); };
+  }, [locked, seekTo]);
+
+  const toggleFull = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void wrap.current?.requestFullscreen().catch(() => {});
+  }, []);
 
   useEffect(() => {
     const on = () => setFull(!!document.fullscreenElement);
@@ -341,6 +461,7 @@ export function VideoPlayer({
     return () => document.removeEventListener("fullscreenchange", on);
   }, []);
 
+  // Properly memoized keyboard listener (fixes re-binding on every timeupdate render)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (locked) return;
@@ -354,13 +475,7 @@ export function VideoPlayer({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  });
-
-  const poke = () => {
-    setShowUi(true);
-    window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => { if (!video.current?.paused) setShowUi(false); }, 3000);
-  };
+  }, [locked, toggle, skip, toggleFull, poke]);
 
   return (
     <div
@@ -372,6 +487,7 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
+        preload="metadata"
         playsInline
         crossOrigin={subtitleUrl ? "anonymous" : undefined}
         className="size-full object-contain"
@@ -384,14 +500,31 @@ export function VideoPlayer({
           }
           setPlaying(true);
           setEnded(false);
+          setRetrying(false);
           poke();
         }}
         onPause={() => { setPlaying(false); setShowUi(true); save(true); }}
         onWaiting={() => setLoading(true)}
-        onPlaying={() => setLoading(false)}
-        onCanPlay={() => setLoading(false)}
+        onPlaying={() => { setLoading(false); setRetrying(false); }}
+        onCanPlay={() => { setLoading(false); setRetrying(false); }}
         onEnded={() => { setEnded(true); save(true); }}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onError={() => {
+          if (locked || hlsRef.current) return;
+          if (mp4RetryCountRef.current < 2) {
+            mp4RetryCountRef.current++;
+            setRetrying(true);
+            setLoading(true);
+            window.clearTimeout(retryTimer.current);
+            retryTimer.current = window.setTimeout(() => {
+              setReloadNonce((n) => n + 1);
+            }, 900 * mp4RetryCountRef.current);
+            return;
+          }
+          setLoading(false);
+          setRetrying(false);
+          setError("This video couldn't be loaded right now. Check your connection and retry.");
+        }}
         onSeeking={(e) => {
           if (!isFreePreview) return;
           const v = e.currentTarget;
@@ -415,6 +548,7 @@ export function VideoPlayer({
               maxWatchedRef.current = v.currentTime;
             }
           }
+          lastKnownTimeRef.current = v.currentTime;
           setTime(v.currentTime);
           if (v.buffered.length) setBuffered(v.buffered.end(v.buffered.length - 1));
           save();
@@ -424,13 +558,23 @@ export function VideoPlayer({
       </video>
 
       {loading && !error && !locked && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3">
           <div className="size-14 animate-spin rounded-full border-4 border-foreground/20 border-t-primary" />
+          <span className="rounded-full bg-background/75 px-3 py-1 text-xs font-medium text-foreground/90">
+            {retrying ? "Reconnecting stream…" : "Buffering…"}
+          </span>
         </div>
       )}
       {error && !locked && (
-        <div className="absolute inset-0 flex items-center justify-center bg-background/80 p-6 text-center">
-          <p className="max-w-md">{error}</p>
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-background/85 p-6 text-center">
+          <p className="max-w-md text-sm text-foreground/90 sm:text-base">{error}</p>
+          <button
+            type="button"
+            onClick={handleRetryPlayback}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+          >
+            <RefreshCw className="size-4" /> Retry playback
+          </button>
         </div>
       )}
 

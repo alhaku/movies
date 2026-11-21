@@ -251,12 +251,17 @@ async function updateApiConfigAfterSync(
 export async function syncYocinemaCatalog(opts: {
   triggerType?: "manual" | "scheduled";
   maxPages?: number;
+  mode?: "incremental" | "full";
+  staleAfterHours?: number;
 } = {}): Promise<SyncResult> {
   if (activeSync) return activeSync;
 
   const run = (async (): Promise<SyncResult> => {
     const triggerType = opts.triggerType ?? "manual";
+    const syncMode = opts.mode ?? "incremental";
+    const staleAfterMs = (opts.staleAfterHours ?? 24) * 60 * 60 * 1000;
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { invalidateCatalogCache } = await import("./cache.server");
 
     // 0. Guard: verify PostgreSQL service-role config and required tables BEFORE any writes or sync calls
     const sbConfig = resolveServerSupabaseConfig();
@@ -348,10 +353,37 @@ export async function syncYocinemaCatalog(opts: {
     let newlyAdded = 0;
 
     try {
-      // 1. Ensure genres from YOCINEMA facets exist
+      // 1. Pre-load existing genres, categories, movies, and series in parallel (eliminates N+1 lookups)
+      const [existingGenresRes, existingCatsRes, existingMoviesRes, existingSeriesRes] =
+        await Promise.all([
+          supabaseAdmin.from("genres").select("id, name, slug"),
+          supabaseAdmin.from("categories").select("id, slug"),
+          supabaseAdmin
+            .from("movies")
+            .select("id, slug, title, rating, vj_name, view_count, is_featured, yocinema_id, yocinema_synced_at")
+            .not("yocinema_id", "is", null),
+          supabaseAdmin
+            .from("series")
+            .select("id, slug, title, rating, vj_name, is_featured, yocinema_id, yocinema_synced_at")
+            .not("yocinema_id", "is", null),
+        ]);
+
       const genreMap = new Map<string, string>();
-      const { data: existingGenres } = await supabaseAdmin.from("genres").select("id, name, slug");
-      for (const g of existingGenres ?? []) genreMap.set(g.slug, g.id);
+      for (const g of existingGenresRes.data ?? []) genreMap.set(g.slug, g.id);
+
+      const categoryMap = new Map<string, string>();
+      for (const c of existingCatsRes.data ?? []) categoryMap.set(c.slug, c.id);
+
+      const existingMoviesByYoId = new Map(
+        (existingMoviesRes.data ?? [])
+          .filter((m) => !!m.yocinema_id)
+          .map((m) => [m.yocinema_id!, m]),
+      );
+      const existingSeriesByYoId = new Map(
+        (existingSeriesRes.data ?? [])
+          .filter((s) => !!s.yocinema_id)
+          .map((s) => [s.yocinema_id!, s]),
+      );
 
       const ensureGenre = async (name: string): Promise<string | null> => {
         const slug = slugify(name);
@@ -381,10 +413,6 @@ export async function syncYocinemaCatalog(opts: {
         });
       }
 
-      const categoryMap = new Map<string, string>();
-      const { data: existingCats } = await supabaseAdmin.from("categories").select("id, slug");
-      for (const c of existingCats ?? []) categoryMap.set(c.slug, c.id);
-
       const africanCountries = new Set([
         "uganda",
         "nigeria",
@@ -398,18 +426,44 @@ export async function syncYocinemaCatalog(opts: {
         "morocco",
       ]);
 
-      // 2. Walk catalogue pages
+      const isUnchangedAndFresh = (
+        existing: { title: string; rating: number; vj_name: string | null; yocinema_synced_at: string | null } | undefined,
+        summary: YocinemaMovie,
+      ): boolean => {
+        if (syncMode === "full" || !existing || !existing.yocinema_synced_at) return false;
+        const syncedMs = Date.parse(existing.yocinema_synced_at);
+        if (!Number.isFinite(syncedMs) || Date.now() - syncedMs > staleAfterMs) return false;
+        const sameTitle = existing.title === (summary.title || existing.title);
+        const summaryRating = Number(summary.imdbRating ?? existing.rating);
+        const sameRating = !Number.isFinite(summaryRating) || Math.abs(Number(existing.rating) - summaryRating) < 0.05;
+        const sameVj = (existing.vj_name ?? "") === (summary.vjName ?? existing.vj_name ?? "");
+        return sameTitle && sameRating && sameVj;
+      };
+
+      // 2. Walk catalogue pages (incremental mode stops early once consecutive full pages are already up-to-date)
       let page = 1;
       let totalPages = 1;
       const maxPages = opts.maxPages ?? 50;
+      let consecutiveSkippedPages = 0;
 
       while (page <= totalPages && page <= maxPages) {
         const list = await listMovies({ page, limit: 100, sort: "latest" });
         const items = list.movies ?? [];
         totalPages = list.pagination?.totalPages ?? 1;
+        let updatedOnPage = 0;
 
         for (const summary of items) {
           try {
+            const existingPrecheck =
+              summary.type === "series"
+                ? existingSeriesByYoId.get(summary._id)
+                : existingMoviesByYoId.get(summary._id);
+
+            if (isUnchangedAndFresh(existingPrecheck, summary)) {
+              continue;
+            }
+            updatedOnPage++;
+
             // Respect rate limits gently
             await sleep(25);
             const detail = await getMovie(summary._id).catch(() => summary);
@@ -431,11 +485,7 @@ export async function syncYocinemaCatalog(opts: {
             const stillsProxy = toProxyImageUrl(detail.stills);
 
             if (!isSeries) {
-              const { data: existingMovie } = await supabaseAdmin
-                .from("movies")
-                .select("id, slug, view_count, is_featured")
-                .eq("yocinema_id", summary._id)
-                .maybeSingle();
+              const existingMovie = existingMoviesByYoId.get(summary._id) ?? null;
 
               const isFeatured =
                 (Number(detail.trendingRank ?? 0) || 0) > 0 ||
@@ -545,11 +595,7 @@ export async function syncYocinemaCatalog(opts: {
               moviesSynced++;
             } else {
               // Series
-              const { data: existingSeries } = await supabaseAdmin
-                .from("series")
-                .select("id, slug, is_featured")
-                .eq("yocinema_id", summary._id)
-                .maybeSingle();
+              const existingSeries = existingSeriesByYoId.get(summary._id) ?? null;
 
               const seriesFields = {
                 title: detail.title || summary.title,
@@ -709,8 +755,19 @@ export async function syncYocinemaCatalog(opts: {
           }
         }
 
+        if (syncMode === "incremental" && updatedOnPage === 0 && items.length > 0) {
+          consecutiveSkippedPages++;
+          if (consecutiveSkippedPages >= 2) break;
+        } else {
+          consecutiveSkippedPages = 0;
+        }
+
         page++;
         if (page <= totalPages && page <= maxPages) await sleep(200);
+      }
+
+      if (moviesSynced + seriesSynced + episodesSynced > 0) {
+        invalidateCatalogCache();
       }
 
       const status: SyncResult["status"] =

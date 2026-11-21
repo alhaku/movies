@@ -2,6 +2,7 @@
 // SECURITY: Always re-verifies active premium access on the server and never exposes provider API keys.
 import crypto from "node:crypto";
 import { verifyActiveSubscription } from "./access.server";
+import { getServerEnv } from "./env.server";
 import { isAbortError } from "./error-capture";
 import {
   buildDownloadUrl,
@@ -48,14 +49,19 @@ export type ResolvedDownloadSource =
       message?: string;
     };
 
+let ephemeralDownloadSecret: string | null = null;
+
 function getDownloadTicketSecret(): string {
-  return (
-    process.env["DOWNLOAD_TICKET_SECRET"] ||
-    process.env["YOCINEMA_TICKET_SECRET"] ||
-    process.env["YOCINEMA_API_KEY"] ||
-    process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
-    "moviestream-download-ticket"
-  );
+  const configured =
+    getServerEnv("DOWNLOAD_TICKET_SECRET") ||
+    getServerEnv("YOCINEMA_TICKET_SECRET") ||
+    getServerEnv("YOCINEMA_API_KEY") ||
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
+  if (configured) return configured;
+  if (!ephemeralDownloadSecret) {
+    ephemeralDownloadSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralDownloadSecret;
 }
 
 export function signDownloadTicket(payload: DownloadTicketPayload): string {
@@ -402,7 +408,7 @@ export async function resolveDownloadSource(
   }
 
   // 3. Bunny Stream MP4 fallback
-  const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
   if (src?.bunny_video_id && cdn) {
     const bunnyCandidates = [
       `https://${cdn}/${src.bunny_video_id}/play_720p.mp4`,

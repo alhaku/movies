@@ -158,42 +158,49 @@ export const triggerYocinemaSync = createServerFn({ method: "POST" })
     });
   });
 
-/** Fetch cast/crew bio & filmography from YOCINEMA by castId, with proxied image URLs. */
+/** Fetch cast/crew bio & filmography from YOCINEMA by castId, cached via SWR with proxied image URLs. */
 export const getYocinemaCastProfile = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ castId: z.string().min(1).max(120) }).parse(d))
   .handler(async ({ data }) => {
     const { getCastDetails, toProxyImageUrl, yocinemaConfigured } = await import("./yocinema.server");
+    const { catalogCache } = await import("./cache.server");
     if (!yocinemaConfigured()) {
       return { ok: false as const, error: "YOCINEMA_API_KEY is not configured." };
     }
     try {
-      const profile = await getCastDetails(data.castId);
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const { data: localMovies } = await supabaseAdmin
-        .from("movies")
-        .select("slug, yocinema_id")
-        .not("yocinema_id", "is", null);
-      const slugByYoId = new Map<string, string>(
-        (localMovies ?? [])
-          .filter((m): m is { slug: string; yocinema_id: string } => !!m.yocinema_id)
-          .map((m) => [m.yocinema_id, m.slug]),
-      );
+      return await catalogCache.getOrLoad(
+        `yocinema:cast:${data.castId}`,
+        async () => {
+          const [profile, localMoviesRes] = await Promise.all([
+            getCastDetails(data.castId),
+            import("@/integrations/supabase/client.server").then(({ supabaseAdmin }) =>
+              supabaseAdmin.from("movies").select("slug, yocinema_id").not("yocinema_id", "is", null),
+            ),
+          ]);
+          const slugByYoId = new Map<string, string>(
+            (localMoviesRes.data ?? [])
+              .filter((m): m is { slug: string; yocinema_id: string } => !!m.yocinema_id)
+              .map((m) => [m.yocinema_id, m.slug]),
+          );
 
-      return {
-        ok: true as const,
-        profile: {
-          ...profile,
-          photo: profile.photo ? toProxyImageUrl(profile.photo) : undefined,
-          filmography: (profile.filmography ?? []).map((f) => ({
-            ...f,
-            poster: f.poster ? toProxyImageUrl(f.poster) : undefined,
-            versions: (f.versions ?? []).map((v) => ({
-              ...v,
-              localSlug: slugByYoId.get(v.movieId),
-            })),
-          })),
+          return {
+            ok: true as const,
+            profile: {
+              ...profile,
+              photo: profile.photo ? toProxyImageUrl(profile.photo) : undefined,
+              filmography: (profile.filmography ?? []).map((f) => ({
+                ...f,
+                poster: f.poster ? toProxyImageUrl(f.poster) : undefined,
+                versions: (f.versions ?? []).map((v) => ({
+                  ...v,
+                  localSlug: slugByYoId.get(v.movieId),
+                })),
+              })),
+            },
+          };
         },
-      };
+        { ttlMs: 1000 * 60 * 15, staleTtlMs: 1000 * 60 * 60 },
+      );
     } catch (e) {
       return {
         ok: false as const,
@@ -202,48 +209,69 @@ export const getYocinemaCastProfile = createServerFn({ method: "POST" })
     }
   });
 
-/** Fetch live related titles from YOCINEMA for a synced movie, mapped to local movie slugs when synced. */
+/** Fetch live related titles from YOCINEMA for a synced movie, cached via SWR. */
 export const getYocinemaRelatedTitles = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ yocinemaId: z.string().min(1).max(120) }).parse(d))
   .handler(async ({ data }) => {
     const { getRelated, yocinemaConfigured } = await import("./yocinema.server");
+    const { catalogCache } = await import("./cache.server");
     if (!yocinemaConfigured()) return { ids: [] as string[] };
     try {
-      const related = await getRelated(data.yocinemaId, 12);
-      return { ids: related.map((r) => r._id).filter(Boolean) };
+      return await catalogCache.getOrLoad(
+        `yocinema:related:${data.yocinemaId}`,
+        async () => {
+          const related = await getRelated(data.yocinemaId, 12);
+          return { ids: related.map((r) => r._id).filter(Boolean) };
+        },
+        { ttlMs: 1000 * 60 * 15, staleTtlMs: 1000 * 60 * 60 },
+      );
     } catch {
       return { ids: [] as string[] };
     }
   });
 
-/** Fetch live YOCINEMA facets (genres, VJs, types). */
+/** Fetch live YOCINEMA facets (genres, VJs, types), cached via SWR. */
 export const getYocinemaFacets = createServerFn({ method: "GET" }).handler(async () => {
   const { getFacets, yocinemaConfigured } = await import("./yocinema.server");
+  const { catalogCache } = await import("./cache.server");
   if (!yocinemaConfigured()) return { configured: false, genres: [], vjs: [], types: [] };
   try {
-    const f = await getFacets();
-    return { configured: true, ...f };
+    return await catalogCache.getOrLoad(
+      "yocinema:facets",
+      async () => {
+        const f = await getFacets();
+        return { configured: true, ...f };
+      },
+      { ttlMs: 1000 * 60 * 15, staleTtlMs: 1000 * 60 * 60 },
+    );
   } catch {
     return { configured: true, genres: [], vjs: [], types: [] };
   }
 });
 
-/** Fetch live YOCINEMA public feed (requires no API key). */
+/** Fetch live YOCINEMA public feed (requires no API key), cached via SWR. */
 export const getYocinemaPublicFeed = createServerFn({ method: "GET" }).handler(async () => {
   const { getPublicFeed, getPublicStats, toProxyImageUrl } = await import("./yocinema.server");
+  const { catalogCache } = await import("./cache.server");
   try {
-    const [feed, stats] = await Promise.all([
-      getPublicFeed({ limit: 14, sort: "latest" }),
-      getPublicStats().catch(() => null),
-    ]);
-    return {
-      ok: true as const,
-      stats: stats?.stats ?? null,
-      movies: (feed.movies ?? []).map((m) => ({
-        ...m,
-        cover: toProxyImageUrl(m.cover),
-      })),
-    };
+    return await catalogCache.getOrLoad(
+      "yocinema:public-feed",
+      async () => {
+        const [feed, stats] = await Promise.all([
+          getPublicFeed({ limit: 14, sort: "latest" }),
+          getPublicStats().catch(() => null),
+        ]);
+        return {
+          ok: true as const,
+          stats: stats?.stats ?? null,
+          movies: (feed.movies ?? []).map((m) => ({
+            ...m,
+            cover: toProxyImageUrl(m.cover),
+          })),
+        };
+      },
+      { ttlMs: 1000 * 60 * 5, staleTtlMs: 1000 * 60 * 20 },
+    );
   } catch (e) {
     return {
       ok: false as const,

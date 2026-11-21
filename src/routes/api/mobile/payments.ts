@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { getPublicSiteOrigin } from "@/lib/env.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import {
   mobileJson,
@@ -75,8 +76,7 @@ export const Route = createFileRoute("/api/mobile/payments")({
             return mobileJson({ error: "Could not start payment" }, 500);
           }
 
-          const origin =
-            process.env["PUBLIC_SITE_URL"]?.replace(/\/$/, "") || new URL(request.url).origin;
+          const origin = getPublicSiteOrigin(request);
 
           try {
             const res = await marzCollect({

@@ -1,13 +1,35 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
-import { hasCategory, hasGenre, moviesQuery, normaliseMovie, MOVIE_SELECT, type Movie } from "@/lib/catalog";
+import {
+  homepageCatalogQuery,
+  normaliseMovie,
+  MOVIE_CARD_SELECT,
+  type HomepageCatalog,
+} from "@/lib/catalog";
 import { useAuth } from "@/hooks/use-auth";
 
+const EMPTY_HOME: HomepageCatalog = {
+  featured: null,
+  trending: [],
+  latest: [],
+  most: [],
+  action: [],
+  comedy: [],
+  romance: [],
+  horror: [],
+  african: [],
+  recommended: [],
+  totalCount: 0,
+};
+
 export const Route = createFileRoute("/")({
+  loader: async ({ context }) => {
+    // Prefetch SWR-cached slim homepage payload during SSR/navigation for instant first paint
+    await context.queryClient.ensureQueryData(homepageCatalogQuery()).catch(() => null);
+  },
   head: () => ({
     meta: [
       { title: "MovieStream — Watch Movies & Series Online in HD" },
@@ -24,10 +46,12 @@ function useContinueWatching() {
   return useQuery({
     queryKey: ["continue", user?.id],
     enabled: !!user,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const { data } = await supabase
         .from("watch_history")
-        .select(`position_seconds, duration_seconds, movies(${MOVIE_SELECT})`)
+        .select(`position_seconds, duration_seconds, movies(${MOVIE_CARD_SELECT})`)
         .eq("user_id", user!.id)
         .not("movie_id", "is", null)
         .order("updated_at", { ascending: false })
@@ -40,45 +64,82 @@ function useContinueWatching() {
 }
 
 function Home() {
-  const { data: movies = [], isLoading } = useQuery(moviesQuery());
+  const { data: rows = EMPTY_HOME, isLoading } = useQuery(homepageCatalogQuery());
   const { data: continueWatching = [] } = useContinueWatching();
 
-  const rows = useMemo(() => {
-    const by = (fn: (m: Movie) => boolean) => movies.filter(fn);
-    const sorted = (f: (a: Movie, b: Movie) => number) => [...movies].sort(f);
-    const trendingList = by((m) => hasCategory(m, "trending"));
-    return {
-      featured: movies.find((m) => m.is_featured) ?? movies[0],
-      trending: trendingList.length > 0 ? trendingList : sorted((a, b) => b.rating - a.rating).slice(0, 15),
-      latest: sorted((a, b) => b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)).slice(0, 15),
-      most: sorted((a, b) => b.view_count - a.view_count).slice(0, 15),
-      action: by((m) => hasGenre(m, "action")),
-      comedy: by((m) => hasGenre(m, "comedy")),
-      romance: by((m) => hasGenre(m, "romance")),
-      horror: by((m) => hasGenre(m, "horror")),
-      african: by((m) => hasCategory(m, "african")),
-      recommended: sorted((a, b) => b.rating - a.rating).slice(0, 15),
-    };
-  }, [movies]);
-
   const seeAll = (search: Record<string, string>) => (
-    <Link to="/search" search={search} className="text-sm text-muted-foreground hover:text-primary">See all</Link>
+    <Link to="/search" search={search} className="text-sm text-muted-foreground hover:text-primary">
+      See all
+    </Link>
   );
 
   return (
     <div>
       <Hero movie={rows.featured} />
       <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
-        {continueWatching.length > 0 && <MovieRow title="Continue Watching" movies={continueWatching} />}
-        <MovieRow title="Trending Now" movies={rows.trending} loading={isLoading} />
-        <MovieRow title="Latest Releases" movies={rows.latest} loading={isLoading} action={seeAll({ sort: "newest" })} />
-        <MovieRow title="Most Watched" movies={rows.most} loading={isLoading} action={seeAll({ sort: "popular" })} />
-        <MovieRow title="Action" movies={rows.action} loading={isLoading} action={seeAll({ genre: "action" })} />
-        <MovieRow title="Comedy" movies={rows.comedy} loading={isLoading} action={seeAll({ genre: "comedy" })} />
-        <MovieRow title="Romance" movies={rows.romance} loading={isLoading} action={seeAll({ genre: "romance" })} />
-        <MovieRow title="Horror" movies={rows.horror} loading={isLoading} action={seeAll({ genre: "horror" })} />
-        <MovieRow title="African Movies" movies={rows.african} loading={isLoading} action={seeAll({ category: "african" })} />
-        <MovieRow title="Recommended For You" movies={rows.recommended} loading={isLoading} />
+        {continueWatching.length > 0 && (
+          <MovieRow title="Continue Watching" movies={continueWatching} priority />
+        )}
+        <MovieRow
+          title="Trending Now"
+          movies={rows.trending}
+          loading={isLoading}
+          priority={continueWatching.length === 0}
+        />
+        <MovieRow
+          title="Latest Releases"
+          movies={rows.latest}
+          loading={isLoading}
+          action={seeAll({ sort: "newest" })}
+        />
+        <MovieRow
+          title="Most Watched"
+          movies={rows.most}
+          loading={isLoading}
+          defer
+          action={seeAll({ sort: "popular" })}
+        />
+        <MovieRow
+          title="Action"
+          movies={rows.action}
+          loading={isLoading}
+          defer
+          action={seeAll({ genre: "action" })}
+        />
+        <MovieRow
+          title="Comedy"
+          movies={rows.comedy}
+          loading={isLoading}
+          defer
+          action={seeAll({ genre: "comedy" })}
+        />
+        <MovieRow
+          title="Romance"
+          movies={rows.romance}
+          loading={isLoading}
+          defer
+          action={seeAll({ genre: "romance" })}
+        />
+        <MovieRow
+          title="Horror"
+          movies={rows.horror}
+          loading={isLoading}
+          defer
+          action={seeAll({ genre: "horror" })}
+        />
+        <MovieRow
+          title="African Movies"
+          movies={rows.african}
+          loading={isLoading}
+          defer
+          action={seeAll({ category: "african" })}
+        />
+        <MovieRow
+          title="Recommended For You"
+          movies={rows.recommended}
+          loading={isLoading}
+          defer
+        />
       </div>
     </div>
   );

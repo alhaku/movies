@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { Globe, Mic, Play, Star, User } from "lucide-react";
-import { movieQuery, moviesQuery, type CastDetail } from "@/lib/catalog";
+import { movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,6 @@ export const Route = createFileRoute("/movie/$slug")({
 function MovieDetails() {
   const { slug } = Route.useParams();
   const { data: movie } = useQuery(movieQuery(slug));
-  const { data: all = [] } = useQuery(moviesQuery());
   const fetchRelated = useServerFn(getYocinemaRelatedTitles);
   const fetchCast = useServerFn(getYocinemaCastProfile);
   const [selectedCast, setSelectedCast] = useState<CastDetail | null>(null);
@@ -47,26 +46,26 @@ function MovieDetails() {
     queryKey: ["yocinema-related", movie?.yocinema_id],
     enabled: !!movie?.yocinema_id,
     staleTime: 1000 * 60 * 10,
+    refetchOnWindowFocus: false,
     queryFn: () => fetchRelated({ data: { yocinemaId: movie!.yocinema_id! } }),
+  });
+
+  const genreIds = movie?.genres.map((g) => g.id) ?? [];
+  const yoRelatedIds = relatedIds.data?.ids ?? [];
+  const { data: similar = [] } = useQuery({
+    ...similarMoviesQuery(movie?.id ?? "", genreIds, yoRelatedIds),
+    enabled: !!movie,
   });
 
   const castProfile = useQuery({
     queryKey: ["yocinema-cast", selectedCast?.castId],
     enabled: !!selectedCast?.castId,
     staleTime: 1000 * 60 * 15,
+    refetchOnWindowFocus: false,
     queryFn: () => fetchCast({ data: { castId: selectedCast!.castId! } }),
   });
 
   if (!movie) return <Spinner />;
-
-  const relatedSet = new Set(relatedIds.data?.ids ?? []);
-  const yoRelated = relatedSet.size
-    ? all.filter((m) => m.id !== movie.id && m.yocinema_id && relatedSet.has(m.yocinema_id))
-    : [];
-  const genreSimilar = all.filter(
-    (m) => m.id !== movie.id && !relatedSet.has(m.yocinema_id ?? "") && m.genres.some((g) => movie.genres.some((x) => x.id === g.id)),
-  );
-  const similar = [...yoRelated, ...genreSimilar].slice(0, 12);
 
   const directors = movie.crew?.directors ?? [];
   const writers = movie.crew?.writers ?? [];
@@ -79,7 +78,7 @@ function MovieDetails() {
   return (
     <div>
       <section className="relative min-h-[70vh] overflow-hidden md:min-h-[80vh]">
-        <img src={movie.backdrop_url} alt="" className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]" />
+        <img src={movie.backdrop_url} alt="" loading="eager" decoding="async" className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]" />
         <div className="absolute inset-0 bg-hero-x" />
         <div className="absolute inset-0 bg-hero-y" />
         <div className="relative mx-auto max-w-[1600px] px-4 pb-10 pt-20 sm:pt-22 md:px-8 md:pb-12 md:pt-24">
@@ -87,7 +86,7 @@ function MovieDetails() {
             <BackButton fallbackTo="/movies" />
           </div>
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
-            <img src={movie.poster_url} alt={`${movie.title} poster`} className="mx-auto aspect-[2/3] w-44 rounded-xl object-cover shadow-card sm:w-56 md:w-full" width={768} height={1152} />
+            <img src={movie.poster_url} alt={`${movie.title} poster`} loading="eager" decoding="async" fetchPriority="high" className="mx-auto aspect-[2/3] w-44 rounded-xl object-cover shadow-card sm:w-56 md:w-full" width={400} height={600} />
           <div className="min-w-0 animate-fade-up space-y-4 sm:space-y-5">
             <h1 className="break-words text-4xl leading-none sm:text-5xl md:text-6xl lg:text-7xl">{movie.title}</h1>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">

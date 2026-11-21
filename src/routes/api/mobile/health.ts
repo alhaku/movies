@@ -1,4 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { isDrizzleDatabaseConfigured } from "@/lib/db.server";
+import { getServerEnv } from "@/lib/env.server";
 import { createServerAuthClient, mobileJson, mobileOptions } from "@/lib/mobile-auth.server";
 import { marzpayConfigured } from "@/lib/marzpay.server";
 import { yocinemaConfigured } from "@/lib/yocinema.server";
@@ -11,6 +13,11 @@ export const Route = createFileRoute("/api/mobile/health")({
         const startedAt = Date.now();
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const authClient = await createServerAuthClient();
+        const bunnyConfigured = Boolean(
+          getServerEnv("BUNNY_STREAM_LIBRARY_ID") &&
+            getServerEnv("BUNNY_STREAM_API_KEY") &&
+            getServerEnv("BUNNY_STREAM_CDN_HOSTNAME"),
+        );
 
         try {
           const [moviesRes, seriesRes, plansRes, genresRes] = await Promise.all([
@@ -37,8 +44,10 @@ export const Route = createFileRoute("/api/mobile/health")({
               ok: !dbError,
               databaseConnected: !dbError,
               authConfigured: Boolean(authClient),
+              drizzleDbConfigured: isDrizzleDatabaseConfigured(),
               yocinemaConfigured: yocinemaConfigured(),
               marzpayConfigured: marzpayConfigured(),
+              bunnyConfigured,
               counts: {
                 movies: moviesRes.count ?? 0,
                 series: seriesRes.count ?? 0,
@@ -57,8 +66,10 @@ export const Route = createFileRoute("/api/mobile/health")({
               ok: false,
               databaseConnected: false,
               authConfigured: Boolean(authClient),
+              drizzleDbConfigured: isDrizzleDatabaseConfigured(),
               yocinemaConfigured: yocinemaConfigured(),
               marzpayConfigured: marzpayConfigured(),
+              bunnyConfigured,
               counts: { movies: 0, series: 0, plans: 0, genres: 0 },
               latencyMs: Date.now() - startedAt,
               serverTime: new Date().toISOString(),

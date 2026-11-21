@@ -40,7 +40,7 @@ interface LocalDbState {
 function getDbFile() {
   return process.env["MOVIESTREAM_LOCAL_DB_FILE"] || path.join("/tmp", "moviestream-local-db.json");
 }
-const TOKEN_SECRET = process.env["LOCAL_AUTH_SECRET"] || "moviestream-local-dev-secret-key";
+const TOKEN_SECRET = process.env["LOCAL_AUTH_SECRET"]?.trim() || crypto.randomBytes(32).toString("hex");
 
 function uuid() {
   return crypto.randomUUID();

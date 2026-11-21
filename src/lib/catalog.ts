@@ -8,6 +8,10 @@ import {
   fetchCatalogPlans,
   fetchCatalogSeriesBySlug,
   fetchCatalogSeriesList,
+  fetchCatalogSummary,
+  fetchHomepageCatalog,
+  fetchPaginatedMovies,
+  fetchSimilarMovies,
 } from "./catalog.functions";
 
 function isMissingRelationError(err: unknown): boolean {
@@ -21,8 +25,13 @@ function isMissingRelationError(err: unknown): boolean {
   return false;
 }
 
+/** Full projection used on movie detail pages (includes cast_details, crew, stills, trailer). */
 export const MOVIE_SELECT =
   "*, movie_genres(genres(id,name,slug)), movie_categories(categories(id,name,slug))";
+
+/** Slim card projection used for homepage rows, browse grids, and search results (~75% smaller payload). */
+export const MOVIE_CARD_SELECT =
+  "id,slug,title,description,release_year,duration_minutes,age_rating,rating,imdb_rating_count,country,vj_name,director,cast_members,poster_url,backdrop_url,qualities,is_featured,view_count,published,yocinema_id,created_at,movie_genres(genres(id,name,slug)),movie_categories(categories(id,name,slug))";
 
 export type CastDetail = {
   name: string;
@@ -75,59 +84,176 @@ export type Movie = {
   categories: { id: string; name: string; slug: string }[];
 };
 
+export type HomepageCatalog = {
+  featured: Movie | null;
+  trending: Movie[];
+  latest: Movie[];
+  most: Movie[];
+  action: Movie[];
+  comedy: Movie[];
+  romance: Movie[];
+  horror: Movie[];
+  african: Movie[];
+  recommended: Movie[];
+  totalCount: number;
+};
+
+export type PaginatedMoviesParams = {
+  q?: string | undefined;
+  genre?: string | undefined;
+  category?: string | undefined;
+  year?: string | undefined;
+  vj?: string | undefined;
+  sort?: string | undefined;
+  page?: number | undefined;
+  limit?: number | undefined;
+};
+
+export type PaginatedMoviesResult = {
+  items: Movie[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+  years: number[];
+  vjs: string[];
+};
+
+export type CatalogSummary = {
+  categories: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    count: number;
+    image: string;
+  }>;
+  genres: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    count: number;
+    image: string;
+  }>;
+};
+
 export function normaliseMovie(row: unknown): Movie {
-  const r = row as Raw & Movie;
+  const r = row as Raw & Partial<Movie>;
   return {
-    ...r,
+    id: r.id ?? "",
+    slug: r.slug ?? "",
+    title: r.title ?? "",
+    description: r.description ?? "",
+    release_year: Number(r.release_year ?? new Date().getFullYear()),
+    duration_minutes: Number(r.duration_minutes ?? 0),
+    age_rating: r.age_rating ?? "PG-13",
     rating: Number(r.rating ?? 0),
     imdb_rating_count: Number(r.imdb_rating_count ?? 0),
     country: r.country ?? "",
     vj_name: r.vj_name ?? "",
-    stills_url: r.stills_url ?? "",
+    cast_members: Array.isArray(r.cast_members) ? r.cast_members : [],
     cast_details: Array.isArray(r.cast_details) ? r.cast_details : [],
     crew: r.crew && typeof r.crew === "object" ? r.crew : {},
+    director: r.director ?? "",
+    poster_url: r.poster_url ?? "",
+    backdrop_url: r.backdrop_url ?? "",
+    stills_url: r.stills_url ?? "",
+    trailer_url: r.trailer_url ?? "",
+    qualities: Array.isArray(r.qualities) ? r.qualities : [],
+    is_featured: Boolean(r.is_featured),
+    view_count: Number(r.view_count ?? 0),
+    published: r.published ?? true,
     yocinema_id: r.yocinema_id ?? null,
     yocinema_synced_at: r.yocinema_synced_at ?? null,
+    created_at: r.created_at ?? "",
     genres: (r.movie_genres ?? []).map((g) => g.genres!).filter(Boolean),
     categories: (r.movie_categories ?? []).map((c) => c.categories!).filter(Boolean),
   };
 }
 
+const CATALOG_STALE_MS = 1000 * 60 * 2;
+const CATALOG_GC_MS = 1000 * 60 * 15;
+
+export const homepageCatalogQuery = () =>
+  queryOptions({
+    queryKey: ["homepage-catalog"],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
+    queryFn: async (): Promise<HomepageCatalog> => fetchHomepageCatalog(),
+  });
+
+export const paginatedMoviesQuery = (params: PaginatedMoviesParams) =>
+  queryOptions({
+    queryKey: ["movies-paginated", params],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
+    queryFn: async (): Promise<PaginatedMoviesResult> => fetchPaginatedMovies({ data: params }),
+  });
+
+export const similarMoviesQuery = (movieId: string, genreIds: string[], yocinemaIds: string[]) =>
+  queryOptions({
+    queryKey: ["similar-movies", movieId, genreIds.join(","), yocinemaIds.join(",")],
+    staleTime: 1000 * 60 * 5,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
+    queryFn: async (): Promise<Movie[]> =>
+      fetchSimilarMovies({ data: { movieId, genreIds, yocinemaIds } }),
+  });
+
+export const catalogSummaryQuery = () =>
+  queryOptions({
+    queryKey: ["catalog-summary"],
+    staleTime: 1000 * 60 * 5,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
+    queryFn: async (): Promise<CatalogSummary> => fetchCatalogSummary(),
+  });
+
 export const moviesQuery = () =>
   queryOptions({
     queryKey: ["movies"],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
+      const serverRows = await fetchCatalogMovies().catch(() => []);
+      if (serverRows.length > 0) return serverRows;
       const { data, error } = await supabase
         .from("movies")
-        .select(MOVIE_SELECT)
+        .select(MOVIE_CARD_SELECT)
+        .eq("published", true)
         .order("created_at", { ascending: false });
-      const rows = !error && data ? data.map(normaliseMovie) : [];
-      if (rows.length > 0 && rows.some((m) => !!m.yocinema_id)) return rows;
-      const serverRows = await fetchCatalogMovies().catch(() => []);
-      if (serverRows.some((m) => !!m.yocinema_id) || rows.length === 0) {
-        return serverRows.length > 0 ? serverRows : rows;
-      }
-      return rows;
+      return !error && data ? data.map(normaliseMovie) : [];
     },
   });
 
 export const movieQuery = (slug: string) =>
   queryOptions({
     queryKey: ["movie", slug],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
+      const serverMovie = await fetchCatalogMovieBySlug({ data: { slug } }).catch(() => null);
+      if (serverMovie) return serverMovie;
       const { data, error } = await supabase
         .from("movies")
         .select(MOVIE_SELECT)
         .eq("slug", slug)
         .maybeSingle();
       if (!error && data) return normaliseMovie(data);
-      return fetchCatalogMovieBySlug({ data: { slug } }).catch(() => null);
+      return null;
     },
   });
 
 export const genresQuery = () =>
   queryOptions({
     queryKey: ["genres"],
+    staleTime: 1000 * 60 * 10,
+    gcTime: 1000 * 60 * 30,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverGenres = await fetchCatalogGenres().catch(() => []);
       if (serverGenres.length > 0) return serverGenres;
@@ -143,6 +269,9 @@ export const genresQuery = () =>
 export const categoriesQuery = () =>
   queryOptions({
     queryKey: ["categories"],
+    staleTime: 1000 * 60 * 10,
+    gcTime: 1000 * 60 * 30,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverCats = await fetchCatalogCategories().catch(() => []);
       if (serverCats.length > 0) return serverCats;
@@ -158,22 +287,30 @@ export const categoriesQuery = () =>
 export const seriesListQuery = () =>
   queryOptions({
     queryKey: ["series"],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
+      const serverSeries = await fetchCatalogSeriesList().catch(() => []);
+      if (serverSeries.length > 0) return serverSeries;
       const { data, error } = await supabase
         .from("series")
-        .select("*, episodes(id)")
+        .select("id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)")
+        .eq("published", true)
         .order("created_at", { ascending: false });
-      const rows = !error && data ? data : [];
-      if (rows.some((s) => !!(s as { yocinema_id?: string | null }).yocinema_id)) return rows;
-      const serverSeries = await fetchCatalogSeriesList().catch(() => []);
-      return serverSeries.length > 0 ? serverSeries : rows;
+      return !error && data ? data : [];
     },
   });
 
 export const seriesQuery = (slug: string) =>
   queryOptions({
     queryKey: ["series", slug],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
+      const serverSeries = await fetchCatalogSeriesBySlug({ data: { slug } }).catch(() => null);
+      if (serverSeries) return serverSeries;
       const { data, error } = await supabase
         .from("series")
         .select("*, episodes(*)")
@@ -185,13 +322,16 @@ export const seriesQuery = (slug: string) =>
         );
         return { ...data, episodes };
       }
-      return fetchCatalogSeriesBySlug({ data: { slug } }).catch(() => null);
+      return null;
     },
   });
 
 export const plansQuery = () =>
   queryOptions({
     queryKey: ["plans"],
+    staleTime: 1000 * 60 * 10,
+    gcTime: 1000 * 60 * 30,
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverPlans = await fetchCatalogPlans().catch(() => []);
       if (serverPlans.length > 0) return serverPlans;

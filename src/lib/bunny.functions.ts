@@ -1,14 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { getServerEnv } from "./env.server";
 
 const STATUS = ["created", "uploaded", "processing", "transcoding", "finished", "error", "upload-failed"] as const;
 export type BunnyStatus = { status: string; progress: number; durationSeconds: number; thumbnailUrl: string | null; playable: boolean };
 
 function cfg() {
-  const libraryId = process.env["BUNNY_STREAM_LIBRARY_ID"];
-  const apiKey = process.env["BUNNY_STREAM_API_KEY"];
-  const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const libraryId = getServerEnv("BUNNY_STREAM_LIBRARY_ID");
+  const apiKey = getServerEnv("BUNNY_STREAM_API_KEY");
+  const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
   if (!libraryId || !apiKey || !cdn) throw new Error("Bunny Stream is not configured");
   return { libraryId, apiKey, cdn };
 }

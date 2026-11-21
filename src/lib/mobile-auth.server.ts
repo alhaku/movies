@@ -1,6 +1,7 @@
 // Shared authentication and response utilities for MovieStream Mobile REST API endpoints.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
+import { getPublicSiteOrigin, getServerEnv } from "@/lib/env.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 
 export type MobileAuthUser = {
@@ -43,11 +44,12 @@ function buildCorsHeaders(request?: Request): Record<string, string> {
   if (!reqOrigin) return headers;
 
   const allowedOrigins = new Set<string>();
-  const publicSite = process.env["PUBLIC_SITE_URL"]?.replace(/\/$/, "");
+  const publicSite = getServerEnv("PUBLIC_SITE_URL")?.replace(/\/$/, "");
   if (publicSite) allowedOrigins.add(publicSite);
   if (request) {
     try {
       allowedOrigins.add(new URL(request.url).origin);
+      allowedOrigins.add(getPublicSiteOrigin(request));
     } catch {
       // ignore malformed request URL
     }
@@ -85,8 +87,7 @@ export function mobileOptions(request?: Request): Response {
 export function resolveMobileAssetUrl(rawUrl: string | null | undefined, request: Request): string {
   if (!rawUrl) return "";
   if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
-  const origin =
-    process.env["PUBLIC_SITE_URL"]?.replace(/\/$/, "") || new URL(request.url).origin;
+  const origin = getPublicSiteOrigin(request);
   return `${origin}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
 }
 

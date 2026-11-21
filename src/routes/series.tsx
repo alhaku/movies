@@ -2,7 +2,7 @@ import { createFileRoute, Link, Outlet, useMatchRoute } from "@tanstack/react-ro
 import { useQuery } from "@tanstack/react-query";
 import { Star } from "lucide-react";
 import { seriesListQuery } from "@/lib/catalog";
-import { PageHeader, Spinner } from "@/components/ms/PageHeader";
+import { PageHeader } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/series")({
   head: () => ({
@@ -28,21 +28,36 @@ function SeriesList() {
     <>
       <PageHeader title="Series" subtitle="Episodes you'll want to watch back-to-back." />
       <div className="mx-auto max-w-[1600px] px-4 md:px-8">
-        {isLoading ? <Spinner /> : data.length === 0 ? (
+        {isLoading ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i} className="aspect-[2/3] w-full rounded-xl shimmer" />
+            ))}
+          </div>
+        ) : data.length === 0 ? (
           <p className="py-20 text-center text-muted-foreground">No series yet. Check back soon.</p>
         ) : (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {data.map((s) => (
+            {data.map((s, idx) => (
               <Link
                 key={s.id}
                 to="/series/$slug"
                 params={{ slug: s.slug }}
                 className="group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card transition-transform sm:hover:scale-[1.04]"
               >
-                <img src={s.poster_url} alt={s.title} loading="lazy" className="size-full object-cover" />
+                <img
+                  src={s.poster_url}
+                  alt={s.title}
+                  loading={idx < 6 ? "eager" : "lazy"}
+                  decoding="async"
+                  fetchPriority={idx < 6 ? "high" : "auto"}
+                  width={400}
+                  height={600}
+                  className="size-full object-cover"
+                />
                 <div className="absolute inset-0 bg-card-fade" />
                 {s.vj_name && (
-                  <span className="absolute right-1.5 top-1.5 max-w-[75%] truncate rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm sm:right-2 sm:top-2">
+                  <span className="absolute right-1.5 top-1.5 max-w-[75%] truncate rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white sm:right-2 sm:top-2">
                     {s.vj_name}
                   </span>
                 )}

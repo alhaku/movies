@@ -67,16 +67,17 @@ export const getStream = createServerFn({ method: "POST" })
     const verification = await verifyActiveSubscription(supabaseAdmin, context.userId);
     const premium = verification.hasUnlimitedAccess;
 
-    let previewRemaining: number | null = null;
-    if (!premium) {
-      previewRemaining = await getRemainingPreviewSeconds(supabaseAdmin, context.userId);
-      if (previewRemaining <= 0) return { ok: false, reason: "preview-used" };
+    const srcQuery = supabaseAdmin.from("media_sources").select("*");
+    const [previewRemaining, srcRes] = await Promise.all([
+      premium ? Promise.resolve<number | null>(null) : getRemainingPreviewSeconds(supabaseAdmin, context.userId),
+      ("movieId" in data ? srcQuery.eq("movie_id", data.movieId) : srcQuery.eq("episode_id", data.episodeId)).maybeSingle(),
+    ]);
+
+    if (!premium && (previewRemaining ?? 0) <= 0) {
+      return { ok: false, reason: "preview-used" };
     }
 
-    const q = supabaseAdmin.from("media_sources").select("*");
-    const { data: src } = await (
-      "movieId" in data ? q.eq("movie_id", data.movieId) : q.eq("episode_id", data.episodeId)
-    ).maybeSingle();
+    const src = srcRes.data;
     if (!src) return { ok: false, reason: "not-found" };
 
     let url = src.video_url ?? "";
@@ -138,7 +139,8 @@ export const getStream = createServerFn({ method: "POST" })
         }
       }
     } else {
-      const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+      const { getServerEnv } = await import("./env.server");
+      const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
       if (src.bunny_video_id && cdn) {
         url = `https://${cdn}/${src.bunny_video_id}/playlist.m3u8`;
         provider = "bunny";
@@ -155,9 +157,22 @@ export const getStream = createServerFn({ method: "POST" })
 
     if (!url) return { ok: false, reason: "not-found" };
 
+    // Increment view_count asynchronously so it never delays playback startup
     if ("movieId" in data && premium) {
-      const { data: m } = await supabaseAdmin.from("movies").select("view_count").eq("id", data.movieId).single();
-      if (m) await supabaseAdmin.from("movies").update({ view_count: m.view_count + 1 }).eq("id", data.movieId);
+      const movieId = data.movieId;
+      void Promise.resolve(
+        supabaseAdmin.from("movies").select("view_count").eq("id", movieId).single(),
+      )
+        .then(({ data: m }) => {
+          if (m) {
+            return supabaseAdmin
+              .from("movies")
+              .update({ view_count: m.view_count + 1 })
+              .eq("id", movieId);
+          }
+          return null;
+        })
+        .catch(() => {});
     }
 
     return {

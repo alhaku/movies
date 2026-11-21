@@ -1,10 +1,23 @@
 import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
+import { getServerEnv } from "@/lib/env.server";
 import { isAbortError } from "@/lib/error-capture";
 import { buildEpisodePlayUrl, buildPlayUrl, fetchYocinemaAsset } from "@/lib/yocinema.server";
 
-const SECRET = process.env["YOCINEMA_TICKET_SECRET"] || process.env["YOCINEMA_API_KEY"] || "moviestream-playback-ticket";
+let ephemeralPlaybackSecret: string | null = null;
+
+function getPlaybackTicketSecret(): string {
+  const configured =
+    getServerEnv("YOCINEMA_TICKET_SECRET") ||
+    getServerEnv("YOCINEMA_API_KEY") ||
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
+  if (configured) return configured;
+  if (!ephemeralPlaybackSecret) {
+    ephemeralPlaybackSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralPlaybackSecret;
+}
 
 export type PlaybackTicketPayload = {
   yocinemaId: string;
@@ -17,16 +30,18 @@ export type PlaybackTicketPayload = {
 
 export function signPlaybackTicket(payload: PlaybackTicketPayload): string {
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = crypto.createHmac("sha256", SECRET).update(data).digest("base64url");
+  const sig = crypto.createHmac("sha256", getPlaybackTicketSecret()).update(data).digest("base64url");
   return `${data}.${sig}`;
 }
 
 export function verifyPlaybackTicket(ticket: string): PlaybackTicketPayload | null {
   const [data, sig] = ticket.split(".");
   if (!data || !sig) return null;
-  const expected = crypto.createHmac("sha256", SECRET).update(data).digest("base64url");
+  const expected = crypto.createHmac("sha256", getPlaybackTicketSecret()).update(data).digest("base64url");
   try {
-    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
     const parsed = JSON.parse(Buffer.from(data, "base64url").toString("utf8")) as PlaybackTicketPayload;
     if (!parsed?.yocinemaId || !parsed?.exp || parsed.exp < Math.floor(Date.now() / 1000)) return null;
     return parsed;

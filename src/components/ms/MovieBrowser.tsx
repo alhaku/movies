@@ -1,7 +1,8 @@
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, SearchX } from "lucide-react";
-import { categoriesQuery, genresQuery, moviesQuery, type Movie } from "@/lib/catalog";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { Loader2, SearchX } from "lucide-react";
+import { categoriesQuery, genresQuery, type Movie } from "@/lib/catalog";
+import { fetchPaginatedMovies } from "@/lib/catalog.functions";
 import { MovieCard, MovieCardSkeleton } from "./MovieCard";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -65,21 +66,87 @@ export function MovieBrowser({
   onChange: (f: BrowseFilters) => void;
   showQuery?: boolean;
 }) {
-  const { data: movies = [], isLoading } = useQuery(moviesQuery());
+  const [queryInput, setQueryInput] = useState(filters.q ?? "");
+  const sentinelRef = useRef<HTMLDivElement>(null);
+
+  // Sync local search input when URL filters change externally (e.g., Clear filters / navigation)
+  useEffect(() => {
+    setQueryInput(filters.q ?? "");
+  }, [filters.q]);
+
+  // 300ms debounce before updating URL & triggering server search query
+  useEffect(() => {
+    const trimmed = queryInput.trim();
+    const current = (filters.q ?? "").trim();
+    if (trimmed === current) return;
+    const timer = window.setTimeout(() => {
+      onChange({ ...filters, page: undefined, q: trimmed || undefined });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [queryInput, filters, onChange]);
+
   const { data: genres = [] } = useQuery(genresQuery());
   const { data: categories = [] } = useQuery(categoriesQuery());
-  const years = useMemo(() => [...new Set(movies.map((m) => m.release_year))].sort((a, b) => b - a), [movies]);
-  const vjs = useMemo(
-    () => [...new Set(movies.map((m) => m.vj_name).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
-    [movies],
-  );
-  const results = useMemo(() => filterMovies(movies, filters), [movies, filters]);
-  const totalPages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
-  const currentPage = Math.min(totalPages, Math.max(1, Number(filters.page ?? "1") || 1));
-  const paged = useMemo(
-    () => results.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
-    [results, currentPage],
-  );
+
+  const {
+    data,
+    isLoading,
+    isFetchingNextPage,
+    hasNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
+    queryKey: [
+      "movies-infinite",
+      filters.q ?? "",
+      filters.genre ?? "",
+      filters.category ?? "",
+      filters.year ?? "",
+      filters.vj ?? "",
+      filters.sort ?? "relevance",
+    ],
+    initialPageParam: 1,
+    staleTime: 1000 * 60 * 2,
+    gcTime: 1000 * 60 * 15,
+    refetchOnWindowFocus: false,
+    queryFn: ({ pageParam }) =>
+      fetchPaginatedMovies({
+        data: {
+          q: filters.q,
+          genre: filters.genre,
+          category: filters.category,
+          year: filters.year,
+          vj: filters.vj,
+          sort: filters.sort,
+          page: pageParam,
+          limit: PAGE_SIZE,
+        },
+      }),
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
+  });
+
+  // Infinite scroll trigger when sentinel approaches bottom of viewport
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasNextPage || isFetchingNextPage || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void fetchNextPage();
+        }
+      },
+      { rootMargin: "450px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const items = useMemo(() => data?.pages.flatMap((p) => p.items) ?? [], [data]);
+  const firstPage = data?.pages[0];
+  const total = firstPage?.total ?? 0;
+  const years = firstPage?.years ?? [];
+  const vjs = firstPage?.vjs ?? [];
 
   const set = (k: keyof BrowseFilters, v: string) =>
     onChange({ ...filters, page: undefined, [k]: v === ALL || v === "" ? undefined : v });
@@ -91,8 +158,8 @@ export function MovieBrowser({
           <Input
             autoFocus
             placeholder="Search by title, actor, VJ, genre, year…"
-            value={filters.q ?? ""}
-            onChange={(e) => set("q", e.target.value)}
+            value={queryInput}
+            onChange={(e) => setQueryInput(e.target.value)}
             className="col-span-2 h-11 bg-surface text-base sm:col-span-3 sm:text-sm lg:col-span-1"
             aria-label="Search movies"
           />
@@ -172,50 +239,50 @@ export function MovieBrowser({
             <MovieCardSkeleton key={i} />
           ))}
         </div>
-      ) : results.length === 0 ? (
+      ) : items.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-16 text-center sm:py-24">
           <SearchX className="size-12 text-muted-foreground sm:size-14" />
           <h2 className="text-2xl sm:text-3xl">No movies found</h2>
           <p className="max-w-md text-sm text-muted-foreground sm:text-base">
             We couldn't find anything matching your search. Try a different title, actor, VJ or genre, or clear some filters.
           </p>
-          <button onClick={() => onChange({})} className="mt-2 min-h-[40px] px-3 text-sm font-semibold text-primary hover:underline">
+          <button
+            onClick={() => {
+              setQueryInput("");
+              onChange({});
+            }}
+            className="mt-2 min-h-[40px] px-3 text-sm font-semibold text-primary hover:underline"
+          >
             Clear all filters
           </button>
         </div>
       ) : (
         <>
           <p className="mb-4 text-sm text-muted-foreground">
-            {results.length} title{results.length === 1 ? "" : "s"}
-            {totalPages > 1 && ` · Page ${currentPage} of ${totalPages}`}
+            Showing {items.length} of {total} title{total === 1 ? "" : "s"}
           </p>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {paged.map((m) => (
-              <MovieCard key={m.id} movie={m} />
+            {items.map((m, idx) => (
+              <MovieCard key={m.id} movie={m} priority={idx < 6} />
             ))}
           </div>
-          {totalPages > 1 && (
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+          {hasNextPage && (
+            <div ref={sentinelRef} className="mt-8 flex justify-center">
               <Button
+                type="button"
                 variant="secondary"
                 size="sm"
                 className="min-h-[40px]"
-                disabled={currentPage <= 1}
-                onClick={() => onChange({ ...filters, page: currentPage <= 2 ? undefined : String(currentPage - 1) })}
+                disabled={isFetchingNextPage}
+                onClick={() => void fetchNextPage()}
               >
-                <ChevronLeft className="size-4" /> Previous
-              </Button>
-              <span className="text-sm text-muted-foreground">
-                Page {currentPage} of {totalPages}
-              </span>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="min-h-[40px]"
-                disabled={currentPage >= totalPages}
-                onClick={() => onChange({ ...filters, page: String(currentPage + 1) })}
-              >
-                Next <ChevronRight className="size-4" />
+                {isFetchingNextPage ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" /> Loading more…
+                  </>
+                ) : (
+                  "Load more movies"
+                )}
               </Button>
             </div>
           )}

@@ -7,6 +7,7 @@ import {
   isLovableManagedUrl,
   normalizeSupabaseUrl,
 } from "./supabase-config";
+import { ensureLocalEnvLoaded } from "./env.server";
 
 export type ResolvedServerSupabaseConfig = {
   url: string | null;
@@ -38,6 +39,9 @@ let loggedProxyWarning = false;
 export function resolveServerSupabaseConfig(
   env: Record<string, string | undefined> = process.env,
 ): ResolvedServerSupabaseConfig {
+  if (env === process.env) {
+    ensureLocalEnvLoaded();
+  }
   const rawServerUrl = env["SUPABASE_URL"]?.trim() || null;
   const rawViteUrl = env["VITE_SUPABASE_URL"]?.trim() || null;
   const publishableKey =

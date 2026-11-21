@@ -1,89 +1,350 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { MOVIE_SELECT, normaliseMovie, type Movie } from "./catalog";
+import {
+  MOVIE_CARD_SELECT,
+  MOVIE_SELECT,
+  hasCategory,
+  hasGenre,
+  normaliseMovie,
+  type CatalogSummary,
+  type HomepageCatalog,
+  type Movie,
+  type PaginatedMoviesResult,
+} from "./catalog";
+
+const ROW_CAP = 18;
+
+/**
+ * Loads the published slim movie index once on the server and caches it via SWR
+ * (60s fresh, 5m stale-while-revalidate, in-flight deduplicated).
+ * Avoids sending 490+ full rows (with cast_details/crew JSONB) to the browser.
+ */
+async function getCachedSlimMovies(): Promise<Movie[]> {
+  const { catalogCache } = await import("./cache.server");
+  return catalogCache.getOrLoad(
+    "catalog:movies:slim",
+    async () => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data, error } = await supabaseAdmin
+        .from("movies")
+        .select(MOVIE_CARD_SELECT)
+        .eq("published", true)
+        .order("created_at", { ascending: false });
+      if (error) return [];
+      return (data ?? []).map(normaliseMovie);
+    },
+    { ttlMs: 60_000, staleTtlMs: 300_000 },
+  );
+}
+
+/** Curated, capped homepage payload (~60-90 slim movies instead of 490+ full rows). */
+export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
+  async (): Promise<HomepageCatalog> => {
+    const { catalogCache } = await import("./cache.server");
+    return catalogCache.getOrLoad(
+      "catalog:homepage",
+      async () => {
+        const movies = await getCachedSlimMovies();
+        const by = (fn: (m: Movie) => boolean) => movies.filter(fn).slice(0, ROW_CAP);
+        const sorted = (f: (a: Movie, b: Movie) => number) => [...movies].sort(f).slice(0, ROW_CAP);
+
+        const trendingList = by((m) => hasCategory(m, "trending"));
+        return {
+          featured: movies.find((m) => m.is_featured) ?? movies[0] ?? null,
+          trending:
+            trendingList.length > 0 ? trendingList : sorted((a, b) => b.rating - a.rating),
+          latest: sorted(
+            (a, b) => b.release_year - a.release_year || b.created_at.localeCompare(a.created_at),
+          ),
+          most: sorted((a, b) => b.view_count - a.view_count),
+          action: by((m) => hasGenre(m, "action")),
+          comedy: by((m) => hasGenre(m, "comedy")),
+          romance: by((m) => hasGenre(m, "romance")),
+          horror: by((m) => hasGenre(m, "horror")),
+          african: by((m) => hasCategory(m, "african")),
+          recommended: sorted((a, b) => b.rating - a.rating),
+          totalCount: movies.length,
+        };
+      },
+      { ttlMs: 60_000, staleTtlMs: 300_000 },
+    );
+  },
+);
+
+const paginatedSchema = z.object({
+  q: z.string().max(120).optional(),
+  genre: z.string().max(80).optional(),
+  category: z.string().max(80).optional(),
+  year: z.string().max(8).optional(),
+  vj: z.string().max(80).optional(),
+  sort: z.string().max(32).optional(),
+  page: z.number().int().min(1).max(500).optional(),
+  limit: z.number().int().min(1).max(60).optional(),
+});
+
+/** Server-side filtered, sorted, paginated movies with facets (eliminates client-side full catalog downloads). */
+export const fetchPaginatedMovies = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => paginatedSchema.parse(d ?? {}))
+  .handler(async ({ data }): Promise<PaginatedMoviesResult> => {
+    const movies = await getCachedSlimMovies();
+
+    const yearsSet = new Set<number>();
+    const vjSet = new Set<string>();
+    for (const m of movies) {
+      if (m.release_year) yearsSet.add(m.release_year);
+      if (m.vj_name) vjSet.add(m.vj_name);
+    }
+
+    const q = (data.q ?? "").trim().toLowerCase();
+    let list = movies.filter((m) => {
+      if (data.genre && !m.genres.some((g) => g.slug === data.genre)) return false;
+      if (data.category && !m.categories.some((c) => c.slug === data.category)) return false;
+      if (data.year && String(m.release_year) !== data.year) return false;
+      if (data.vj && m.vj_name.toLowerCase() !== data.vj.toLowerCase()) return false;
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        String(m.release_year) === q ||
+        m.director.toLowerCase().includes(q) ||
+        m.vj_name.toLowerCase().includes(q) ||
+        m.country.toLowerCase().includes(q) ||
+        m.cast_members.some((c) => c.toLowerCase().includes(q)) ||
+        m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
+        m.categories.some((c) => c.name.toLowerCase().includes(q))
+      );
+    });
+
+    const s = data.sort ?? "relevance";
+    if (s !== "relevance") {
+      list = [...list].sort((a, b) =>
+        s === "newest"
+          ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
+          : s === "oldest"
+            ? a.release_year - b.release_year
+            : s === "rating"
+              ? b.rating - a.rating
+              : s === "popular"
+                ? b.view_count - a.view_count
+                : s === "title"
+                  ? a.title.localeCompare(b.title)
+                  : 0,
+      );
+    }
+
+    const limit = data.limit ?? 24;
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(totalPages, Math.max(1, data.page ?? 1));
+    const start = (page - 1) * limit;
+    const items = list.slice(start, start + limit);
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages,
+      hasMore: page < totalPages,
+      years: [...yearsSet].sort((a, b) => b - a),
+      vjs: [...vjSet].sort((a, b) => a.localeCompare(b)),
+    };
+  });
+
+/** Returns up to 12 similar movies for a movie detail page without downloading the entire catalogue. */
+export const fetchSimilarMovies = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        movieId: z.string().min(1),
+        genreIds: z.array(z.string()).max(20).default([]),
+        yocinemaIds: z.array(z.string()).max(20).default([]),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data }): Promise<Movie[]> => {
+    const movies = await getCachedSlimMovies();
+    const relatedSet = new Set(data.yocinemaIds);
+    const genreSet = new Set(data.genreIds);
+
+    const yoRelated = relatedSet.size
+      ? movies.filter(
+          (m) => m.id !== data.movieId && m.yocinema_id && relatedSet.has(m.yocinema_id),
+        )
+      : [];
+    const genreSimilar = movies.filter(
+      (m) =>
+        m.id !== data.movieId &&
+        !relatedSet.has(m.yocinema_id ?? "") &&
+        m.genres.some((g) => genreSet.has(g.id)),
+    );
+    return [...yoRelated, ...genreSimilar].slice(0, 12);
+  });
+
+/** Pre-aggregated category & genre counts + cover art for /categories page (no full catalog download). */
+export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
+  async (): Promise<CatalogSummary> => {
+    const { catalogCache } = await import("./cache.server");
+    return catalogCache.getOrLoad(
+      "catalog:summary",
+      async () => {
+        const [movies, genres, categories] = await Promise.all([
+          getCachedSlimMovies(),
+          fetchCatalogGenres(),
+          fetchCatalogCategories(),
+        ]);
+
+        return {
+          categories: categories.map((c) => {
+            const list = movies.filter((m) => m.categories.some((x) => x.slug === c.slug));
+            return {
+              id: c.id,
+              name: c.name,
+              slug: c.slug,
+              count: list.length,
+              image: list[0]?.backdrop_url ?? list[0]?.poster_url ?? "",
+            };
+          }),
+          genres: genres.map((g) => {
+            const list = movies.filter((m) => m.genres.some((x) => x.slug === g.slug));
+            return {
+              id: g.id,
+              name: g.name,
+              slug: g.slug,
+              count: list.length,
+              image: list[0]?.poster_url ?? "",
+            };
+          }),
+        };
+      },
+      { ttlMs: 120_000, staleTtlMs: 600_000 },
+    );
+  },
+);
 
 export const fetchCatalogMovies = createServerFn({ method: "GET" }).handler(
-  async (): Promise<Movie[]> => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data, error } = await supabaseAdmin
-      .from("movies")
-      .select(MOVIE_SELECT)
-      .eq("published", true)
-      .order("created_at", { ascending: false });
-    if (error) return [];
-    return (data ?? []).map(normaliseMovie);
-  },
+  async (): Promise<Movie[]> => getCachedSlimMovies(),
 );
 
 export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ slug: z.string().min(1) }).parse(d))
   .handler(async ({ data }): Promise<Movie | null> => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row, error } = await supabaseAdmin
-      .from("movies")
-      .select(MOVIE_SELECT)
-      .eq("slug", data.slug)
-      .maybeSingle();
-    if (error || !row) return null;
-    return normaliseMovie(row);
+    const { catalogCache } = await import("./cache.server");
+    return catalogCache.getOrLoad(
+      `catalog:movie:${data.slug}`,
+      async () => {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { data: row, error } = await supabaseAdmin
+          .from("movies")
+          .select(MOVIE_SELECT)
+          .eq("slug", data.slug)
+          .maybeSingle();
+        if (error || !row) return null;
+        return normaliseMovie(row);
+      },
+      { ttlMs: 90_000, staleTtlMs: 300_000 },
+    );
   });
 
 export const fetchCatalogGenres = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data } = await supabaseAdmin.from("genres").select("*").order("name");
-  return data ?? [];
+  const { catalogCache } = await import("./cache.server");
+  return catalogCache.getOrLoad(
+    "catalog:genres",
+    async () => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data } = await supabaseAdmin.from("genres").select("*").order("name");
+      return data ?? [];
+    },
+    { ttlMs: 300_000, staleTtlMs: 900_000 },
+  );
 });
 
 export const fetchCatalogCategories = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data } = await supabaseAdmin.from("categories").select("*").order("name");
-  return data ?? [];
+  const { catalogCache } = await import("./cache.server");
+  return catalogCache.getOrLoad(
+    "catalog:categories",
+    async () => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data } = await supabaseAdmin.from("categories").select("*").order("name");
+      return data ?? [];
+    },
+    { ttlMs: 300_000, staleTtlMs: 900_000 },
+  );
 });
 
 export const fetchCatalogSeriesList = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data } = await supabaseAdmin
-    .from("series")
-    .select("*, episodes(id)")
-    .eq("published", true)
-    .order("created_at", { ascending: false });
-  return data ?? [];
+  const { catalogCache } = await import("./cache.server");
+  return catalogCache.getOrLoad(
+    "catalog:series:list",
+    async () => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data } = await supabaseAdmin
+        .from("series")
+        .select(
+          "id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)",
+        )
+        .eq("published", true)
+        .order("created_at", { ascending: false });
+      return data ?? [];
+    },
+    { ttlMs: 90_000, staleTtlMs: 300_000 },
+  );
 });
 
 export const fetchCatalogSeriesBySlug = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ slug: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row } = await supabaseAdmin
-      .from("series")
-      .select("*, episodes(*)")
-      .eq("slug", data.slug)
-      .maybeSingle();
-    if (!row) return null;
-    const episodes = [...(row.episodes ?? [])].sort(
-      (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
+    const { catalogCache } = await import("./cache.server");
+    return catalogCache.getOrLoad(
+      `catalog:series:${data.slug}`,
+      async () => {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { data: row } = await supabaseAdmin
+          .from("series")
+          .select("*, episodes(*)")
+          .eq("slug", data.slug)
+          .maybeSingle();
+        if (!row) return null;
+        const episodes = [...(row.episodes ?? [])].sort(
+          (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
+        );
+        return { ...row, episodes };
+      },
+      { ttlMs: 90_000, staleTtlMs: 300_000 },
     );
-    return { ...row, episodes };
   });
 
 export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ id: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row } = await supabaseAdmin
-      .from("episodes")
-      .select("*, series(*, episodes(id, season_number, episode_number, title))")
-      .eq("id", data.id)
-      .maybeSingle();
-    return row ?? null;
+    const { catalogCache } = await import("./cache.server");
+    return catalogCache.getOrLoad(
+      `catalog:episode:${data.id}`,
+      async () => {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { data: row } = await supabaseAdmin
+          .from("episodes")
+          .select("*, series(*, episodes(id, season_number, episode_number, title))")
+          .eq("id", data.id)
+          .maybeSingle();
+        return row ?? null;
+      },
+      { ttlMs: 90_000, staleTtlMs: 300_000 },
+    );
   });
 
 export const fetchCatalogPlans = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data, error } = await supabaseAdmin
-    .from("subscription_plans")
-    .select("*")
-    .order("sort_order");
-  if (error) return [];
-  return data ?? [];
+  const { catalogCache } = await import("./cache.server");
+  return catalogCache.getOrLoad(
+    "catalog:plans",
+    async () => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data, error } = await supabaseAdmin
+        .from("subscription_plans")
+        .select("*")
+        .order("sort_order");
+      if (error) return [];
+      return data ?? [];
+    },
+    { ttlMs: 300_000, staleTtlMs: 900_000 },
+  );
 });

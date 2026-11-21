@@ -9,9 +9,15 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
+function resolveNitroPreset(): "vercel" | "cloudflare-module" | "node-server" {
+  if (process.env["VERCEL"]) return "vercel";
+  if (process.env["CF_PAGES"] || process.env["CLOUDFLARE"]) return "cloudflare-module";
+  return "node-server";
+}
+
 export default defineConfig({
   nitro: {
-    preset: process.env["VERCEL"] ? "vercel" : "node-server",
+    preset: resolveNitroPreset(),
   },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).

@@ -1,7 +1,9 @@
 // Timing-safe cron authentication using standard CRON_SECRET environment variables.
+import { getServerEnv } from "@/lib/env.server";
+
 export async function authenticateCronRequest(request: Request): Promise<Response | null> {
-  const currentSecret = process.env["CRON_SECRET"]?.trim();
-  const previousSecret = process.env["CRON_SECRET_PREVIOUS"]?.trim();
+  const currentSecret = getServerEnv("CRON_SECRET");
+  const previousSecret = getServerEnv("CRON_SECRET_PREVIOUS");
 
   if (!currentSecret) {
     return new Response("Server configuration error: CRON_SECRET is not set", { status: 500 });

@@ -6,6 +6,7 @@ import {
   mobileOptions,
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
+import { getPublicSiteOrigin } from "@/lib/env.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 
 type AuthPayload = {
@@ -220,8 +221,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
             return mobileJson({ error: "Password must be at least 8 characters" }, 400, request);
           }
 
-          const origin =
-            process.env["PUBLIC_SITE_URL"]?.replace(/\/$/, "") || new URL(request.url).origin;
+          const origin = getPublicSiteOrigin(request);
 
           const { data, error } = await sb.auth.signUp({
             email,
@@ -317,8 +317,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
               request,
             );
           }
-          const origin =
-            process.env["PUBLIC_SITE_URL"]?.replace(/\/$/, "") || new URL(request.url).origin;
+          const origin = getPublicSiteOrigin(request);
           const { error } = await sb.auth.resetPasswordForEmail(email, {
             redirectTo: `${origin}/reset-password`,
           });

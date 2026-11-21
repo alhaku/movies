@@ -24,6 +24,7 @@ function WatchMovie() {
     staleTime: 0,
     gcTime: 0,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: async () => {
       const [s, resume] = await Promise.all([fetchStream({ data: { movieId: movie!.id } }), getResumePosition(userId, { movieId: movie!.id })]);
       return { ...s, resume };

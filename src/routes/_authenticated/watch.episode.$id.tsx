@@ -32,6 +32,7 @@ function WatchEpisode() {
     staleTime: 0,
     gcTime: 0,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: async () => {
       const [s, resume] = await Promise.all([fetchStream({ data: { episodeId: id } }), getResumePosition(userId, { episodeId: id })]);
       return { ...s, resume };

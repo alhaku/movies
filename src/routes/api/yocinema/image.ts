@@ -1,6 +1,49 @@
+import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
+import { imageProxyCache } from "@/lib/cache.server";
 import { isAbortError } from "@/lib/error-capture";
 import { fetchYocinemaAsset, isAllowedYocinemaImagePath } from "@/lib/yocinema.server";
+
+type CachedImage = {
+  body: ArrayBuffer;
+  contentType: string;
+  etag: string;
+};
+
+const MAX_CACHEABLE_IMAGE_BYTES = 512 * 1024; // 512 KB cap per hot poster
+const IMAGE_TTL_MS = 1000 * 60 * 15; // 15m fresh in-memory
+const IMAGE_STALE_MS = 1000 * 60 * 60; // 1h stale-while-revalidate in-memory
+
+function preferredFormatBucket(accept: string | null): "avif" | "webp" | "default" {
+  if (!accept) return "default";
+  const lower = accept.toLowerCase();
+  if (lower.includes("image/avif")) return "avif";
+  if (lower.includes("image/webp")) return "webp";
+  return "default";
+}
+
+function buildImageHeaders(contentType: string, etag: string, byteLength?: number): Headers {
+  const headers = new Headers();
+  headers.set("Content-Type", contentType);
+  headers.set("ETag", etag);
+  headers.set("Vary", "Accept");
+  headers.set(
+    "Cache-Control",
+    "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400",
+  );
+  headers.set(
+    "CDN-Cache-Control",
+    "public, max-age=2592000, stale-while-revalidate=86400",
+  );
+  headers.set(
+    "Vercel-CDN-Cache-Control",
+    "public, max-age=2592000, stale-while-revalidate=86400",
+  );
+  if (byteLength !== undefined) {
+    headers.set("Content-Length", String(byteLength));
+  }
+  return headers;
+}
 
 export const Route = createFileRoute("/api/yocinema/image")({
   server: {
@@ -12,16 +55,100 @@ export const Route = createFileRoute("/api/yocinema/image")({
           return new Response("Invalid image path", { status: 400 });
         }
 
+        const acceptHeader = request.headers.get("accept");
+        const bucket = preferredFormatBucket(acceptHeader);
+        const cacheKey = `img:${bucket}:${path}`;
+        const ifNoneMatch = request.headers.get("if-none-match");
+
         try {
-          const upstream = await fetchYocinemaAsset(path, {}, request.signal);
+          const cached = await imageProxyCache.getOrLoad<CachedImage | null>(
+            cacheKey,
+            async () => {
+              const upstreamHeaders: Record<string, string> = {};
+              if (acceptHeader) {
+                upstreamHeaders["Accept"] = acceptHeader;
+              } else {
+                upstreamHeaders["Accept"] = "image/avif,image/webp,image/*,*/*;q=0.8";
+              }
+
+              const timeoutSignal =
+                typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+                  ? AbortSignal.timeout(12_000)
+                  : undefined;
+
+              const upstream = await fetchYocinemaAsset(path, upstreamHeaders, timeoutSignal);
+              if (!upstream.ok || !upstream.body) {
+                throw new Error(`Upstream status ${upstream.status || 502}`);
+              }
+
+              const contentType = upstream.headers.get("content-type") || "image/jpeg";
+              const declaredLen = Number(upstream.headers.get("content-length") ?? "0");
+
+              // Buffer small/medium posters for instant <2ms LRU repeat serving and ETag generation
+              if (!declaredLen || declaredLen <= MAX_CACHEABLE_IMAGE_BYTES) {
+                const buf = await upstream.arrayBuffer();
+                if (buf.byteLength <= MAX_CACHEABLE_IMAGE_BYTES) {
+                  const hash = crypto
+                    .createHash("sha1")
+                    .update(Buffer.from(buf))
+                    .digest("base64url")
+                    .slice(0, 16);
+                  const etag = upstream.headers.get("etag") || `"${hash}"`;
+                  return { body: buf, contentType, etag };
+                }
+                const hash = crypto
+                  .createHash("sha1")
+                  .update(path)
+                  .digest("base64url")
+                  .slice(0, 16);
+                return { body: buf, contentType, etag: upstream.headers.get("etag") || `"${hash}"` };
+              }
+
+              return null;
+            },
+            {
+              ttlMs: IMAGE_TTL_MS,
+              staleTtlMs: IMAGE_STALE_MS,
+              estimateBytes: (val) => {
+                const item = val as CachedImage | null;
+                return item ? item.body.byteLength + 256 : 128;
+              },
+            },
+          );
+
+          if (cached) {
+            if (ifNoneMatch && ifNoneMatch === cached.etag) {
+              return new Response(null, {
+                status: 304,
+                headers: buildImageHeaders(cached.contentType, cached.etag),
+              });
+            }
+            const headers = buildImageHeaders(
+              cached.contentType,
+              cached.etag,
+              cached.body.byteLength,
+            );
+            return new Response(cached.body, { status: 200, headers });
+          }
+
+          // Fallback streaming path for very large images (> 512 KB)
+          const upstreamHeaders: Record<string, string> = {
+            Accept: acceptHeader || "image/avif,image/webp,image/*,*/*;q=0.8",
+          };
+          const upstream = await fetchYocinemaAsset(path, upstreamHeaders, request.signal);
           if (!upstream.ok || !upstream.body) {
             return new Response("Image unavailable", { status: upstream.status || 502 });
           }
-          const headers = new Headers();
-          headers.set("Content-Type", upstream.headers.get("content-type") || "image/jpeg");
-          headers.set("Cache-Control", "public, max-age=86400, stale-while-revalidate=3600");
+          const contentType = upstream.headers.get("content-type") || "image/jpeg";
+          const etag =
+            upstream.headers.get("etag") ||
+            `"${crypto.createHash("sha1").update(path).digest("base64url").slice(0, 16)}"`;
           const len = upstream.headers.get("content-length");
-          if (len) headers.set("Content-Length", len);
+          const headers = buildImageHeaders(
+            contentType,
+            etag,
+            len ? Number(len) : undefined,
+          );
           return new Response(upstream.body, { status: 200, headers });
         } catch (err) {
           if (isAbortError(err, request)) {

@@ -1,6 +1,5 @@
 // Server-only YOCINEMA API client. Never import this file in browser bundles.
-import fs from "node:fs";
-import path from "node:path";
+import { getServerEnv } from "./env.server";
 
 const DEFAULT_BASE_URL = "https://api.yocinema.cc.cd/api/v1";
 
@@ -134,38 +133,8 @@ export function getYocinemaTelemetry() {
   };
 }
 
-let localEnvCache: Record<string, string> | null = null;
-
 function readServerEnv(name: string): string | undefined {
-  const fromProcess = process.env[name]?.trim();
-  if (fromProcess) return fromProcess;
-  if (process.env["VITEST"]) return undefined;
-
-  if (!localEnvCache) {
-    localEnvCache = {};
-    for (const file of [".env.local", ".env"]) {
-      try {
-        const full = path.resolve(process.cwd(), file);
-        if (!fs.existsSync(full)) continue;
-        const raw = fs.readFileSync(full, "utf8");
-        for (const line of raw.split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith("#")) continue;
-          const eq = trimmed.indexOf("=");
-          if (eq <= 0) continue;
-          const k = trimmed.slice(0, eq).trim();
-          let v = trimmed.slice(eq + 1).trim();
-          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-            v = v.slice(1, -1);
-          }
-          if (k && !(k in localEnvCache)) localEnvCache[k] = v;
-        }
-      } catch {
-        // ignore fs read errors
-      }
-    }
-  }
-  return localEnvCache[name]?.trim() || undefined;
+  return getServerEnv(name);
 }
 
 export function yocinemaConfigured(): boolean {
@@ -266,9 +235,10 @@ async function yoRequest<T>(
     body?: Record<string, unknown>;
     requiresAuth?: boolean;
     retries?: number;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const { method = "GET", body, requiresAuth = true, retries = 2 } = options;
+  const { method = "GET", body, requiresAuth = true, retries = 2, timeoutMs = 15_000 } = options;
   const url = `${yocinemaBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -287,6 +257,9 @@ async function yoRequest<T>(
     try {
       const reqInit: RequestInit = { method, headers };
       if (body) reqInit.body = JSON.stringify(body);
+      if (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal) {
+        reqInit.signal = AbortSignal.timeout(timeoutMs);
+      }
       res = await fetch(url, reqInit);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network error contacting YOCINEMA";

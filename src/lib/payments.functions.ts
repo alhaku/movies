@@ -24,7 +24,8 @@ export const initiatePayment = createServerFn({ method: "POST" })
       .single();
     if (error || !payment) throw new Error("Could not start payment");
 
-    const origin = process.env['PUBLIC_SITE_URL'] || new URL(getRequest().url).origin;
+    const { getPublicSiteOrigin } = await import("./env.server");
+    const origin = getPublicSiteOrigin(getRequest());
     try {
       const res = await marzCollect({
         amount: plan.price_ugx,

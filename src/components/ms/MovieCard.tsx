@@ -1,29 +1,48 @@
+import { memo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Play, Star } from "lucide-react";
 import type { Movie } from "@/lib/catalog";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export function MovieCard({ movie, className }: { movie: Movie; className?: string }) {
+export const MovieCard = memo(function MovieCard({
+  movie,
+  className,
+  priority = false,
+}: {
+  movie: Movie;
+  className?: string;
+  priority?: boolean;
+}) {
+  const [imgLoaded, setImgLoaded] = useState(false);
+
   return (
     <Link
       to="/movie/$slug"
       params={{ slug: movie.slug }}
       className={cn(
-        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card outline-none ring-primary transition-all duration-300 sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
+        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card outline-none ring-primary transition-transform duration-300 sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
         className,
       )}
     >
+      {!imgLoaded && <div aria-hidden className="absolute inset-0 shimmer" />}
       <img
         src={movie.poster_url}
         alt={movie.title}
-        loading="lazy"
-        width={768}
-        height={1152}
-        className="size-full object-cover transition-transform duration-500 sm:group-hover:scale-110"
+        loading={priority ? "eager" : "lazy"}
+        decoding="async"
+        fetchPriority={priority ? "high" : "auto"}
+        width={400}
+        height={600}
+        onLoad={() => setImgLoaded(true)}
+        onError={() => setImgLoaded(true)}
+        className={cn(
+          "size-full object-cover transition-[opacity,transform] duration-300 sm:group-hover:scale-105",
+          imgLoaded ? "opacity-100" : "opacity-0",
+        )}
       />
       <div className="absolute inset-0 bg-card-fade" />
-      <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/75 px-1.5 py-0.5 text-[11px] font-semibold backdrop-blur sm:left-2 sm:top-2 sm:text-xs">
+      <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
         <Star className="size-3 fill-gold text-gold" /> {movie.rating.toFixed(1)}
       </div>
       {movie.vj_name && (
@@ -51,7 +70,7 @@ export function MovieCard({ movie, className }: { movie: Movie; className?: stri
       </div>
     </Link>
   );
-}
+});
 
 export function MovieCardSkeleton() {
   return <div className="aspect-[2/3] w-full rounded-xl shimmer" />;
