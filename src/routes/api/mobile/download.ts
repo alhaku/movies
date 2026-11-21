@@ -56,6 +56,8 @@ export const Route = createFileRoute("/api/mobile/download")({
           userId: authUser.userId,
           ...(body.movieId ? { movieId: body.movieId } : { episodeId: body.episodeId! }),
           filename: resolved.filename,
+          ...(resolved.yocinemaAudioType ? { audioType: resolved.yocinemaAudioType } : {}),
+          ...(resolved.yocinemaEndpoint ? { endpoint: resolved.yocinemaEndpoint } : {}),
           exp: Math.floor(Date.now() / 1000) + 60 * 30,
         });
 

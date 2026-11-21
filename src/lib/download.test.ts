@@ -224,4 +224,89 @@ describe("Premium movie download authorization & helpers", () => {
     const rHls = await resolveDownloadSource(admin, activeUser, { movieId: hlsMovieId }, { probeUpstream: false });
     expect(rHls).toEqual({ ok: false, reason: "not-available" });
   });
+
+  it("resolves YOCINEMA movie and episode full download.mp4?type=translated endpoints", async () => {
+    const originalYoKey = process.env["YOCINEMA_API_KEY"];
+    process.env["YOCINEMA_API_KEY"] = "test-yocinema-key";
+    try {
+      const admin = createTestAdmin();
+      const movieId = "00000000-0000-4000-8000-000000003020";
+      const seriesId = "00000000-0000-4000-8000-000000003021";
+      const episodeId = "00000000-0000-4000-8000-000000003022";
+      const premiumUser = "00000000-0000-4000-8000-000000004020";
+
+      await admin.from("subscriptions").insert({
+        user_id: premiumUser,
+        plan_id: "00000000-0000-4000-8000-000000006001",
+        plan_name: "Monthly",
+        starts_at: new Date(Date.now() - 60_000).toISOString(),
+        expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      });
+
+      await admin.from("movies").insert({
+        id: movieId,
+        slug: "sample-translated-movie",
+        title: "Sample Translated Movie",
+        description: "Test",
+        release_year: 2026,
+        duration_minutes: 110,
+        age_rating: "PG-13",
+        rating: 8.2,
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        yocinema_id: "6a566379f50f0466c3c4d3fa",
+        published: true,
+      });
+
+      await admin.from("series").insert({
+        id: seriesId,
+        slug: "fate-chooses-you",
+        title: "Fate Chooses You",
+        description: "Test series",
+        release_year: 2026,
+        age_rating: "TV-14",
+        rating: 8.4,
+        genre: "Drama",
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        yocinema_id: "6a58d84ce66fcca7b9a97eb7",
+        published: true,
+      });
+
+      await admin.from("episodes").insert({
+        id: episodeId,
+        series_id: seriesId,
+        season_number: 1,
+        episode_number: 1,
+        title: "Pilot",
+        description: "Ep 1",
+        duration_minutes: 45,
+      });
+
+      const rMovie = await resolveDownloadSource(admin, premiumUser, { movieId }, { probeUpstream: false });
+      expect(rMovie.ok).toBe(true);
+      if (rMovie.ok) {
+        expect(rMovie.provider).toBe("yocinema");
+        expect(rMovie.requiresYocinemaKey).toBe(true);
+        expect(rMovie.filename).toBe("Sample Translated Movie.mp4");
+        expect(rMovie.upstreamUrl).toBe(
+          "https://api.yocinema.cc.cd/api/v1/movies/6a566379f50f0466c3c4d3fa/download.mp4?type=translated",
+        );
+      }
+
+      const rEpisode = await resolveDownloadSource(admin, premiumUser, { episodeId }, { probeUpstream: false });
+      expect(rEpisode.ok).toBe(true);
+      if (rEpisode.ok) {
+        expect(rEpisode.provider).toBe("yocinema");
+        expect(rEpisode.requiresYocinemaKey).toBe(true);
+        expect(rEpisode.filename).toBe("Fate Chooses You S01E01.mp4");
+        expect(rEpisode.upstreamUrl).toBe(
+          "https://api.yocinema.cc.cd/api/v1/movies/6a58d84ce66fcca7b9a97eb7/episodes/1/1/download.mp4?type=translated",
+        );
+      }
+    } finally {
+      if (originalYoKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+      else process.env["YOCINEMA_API_KEY"] = originalYoKey;
+    }
+  });
 });

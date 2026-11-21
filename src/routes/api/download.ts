@@ -22,7 +22,11 @@ async function handleDownload(request: Request): Promise<Response> {
     const target: DownloadTarget = payload.movieId
       ? { movieId: payload.movieId }
       : { episodeId: payload.episodeId! };
-    return serveDownloadRequest(request, supabaseAdmin, payload.userId, target, payload.filename);
+    return serveDownloadRequest(request, supabaseAdmin, payload.userId, target, {
+      overrideFilename: payload.filename,
+      ...(payload.audioType ? { preferredAudioType: payload.audioType } : {}),
+      ...(payload.endpoint ? { preferredEndpoint: payload.endpoint } : {}),
+    });
   }
 
   // Fallback: Bearer JWT + movieId/episodeId query params

@@ -211,7 +211,9 @@ export const getDownload = createServerFn({ method: "POST" })
       userId: context.userId,
       ...("movieId" in data ? { movieId: data.movieId } : { episodeId: data.episodeId }),
       filename: resolved.filename,
-      exp: Math.floor(Date.now() / 1000) + 60 * 15,
+      ...(resolved.yocinemaAudioType ? { audioType: resolved.yocinemaAudioType } : {}),
+      ...(resolved.yocinemaEndpoint ? { endpoint: resolved.yocinemaEndpoint } : {}),
+      exp: Math.floor(Date.now() / 1000) + 60 * 30,
     });
 
     return {

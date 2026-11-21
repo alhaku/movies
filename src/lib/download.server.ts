@@ -1,4 +1,4 @@
-// Server-only download authorization, ticket signing, and media source resolution.
+// Server-only download authorization, ticket signing, and full-file streaming handler.
 // SECURITY: Always re-verifies active premium access on the server and never exposes provider API keys.
 import crypto from "node:crypto";
 import { verifyActiveSubscription } from "./access.server";
@@ -9,18 +9,23 @@ import {
   buildEpisodePlayUrl,
   buildPlayUrl,
   fetchYocinemaAsset,
+  getYocinemaApiKeyForServer,
   yocinemaConfigured,
 } from "./yocinema.server";
 
 type Admin = (typeof import("@/integrations/supabase/client.server"))["supabaseAdmin"];
 
 export type DownloadTarget = { movieId: string } | { episodeId: string };
+export type YocinemaAudioType = "translated" | "original";
+export type YocinemaDownloadEndpoint = "download" | "play";
 
 export type DownloadTicketPayload = {
   userId: string;
   movieId?: string;
   episodeId?: string;
   filename: string;
+  audioType?: YocinemaAudioType;
+  endpoint?: YocinemaDownloadEndpoint;
   exp: number;
 };
 
@@ -30,8 +35,10 @@ export type ResolvedDownloadSource =
       provider: "yocinema" | "storage" | "bunny" | "direct";
       filename: string;
       sizeBytes: number | null;
+      /** For YOCINEMA this is the authoritative API endpoint (/download.mp4?type=...) */
       upstreamUrl: string;
-      canDirectRedirect: boolean;
+      yocinemaAudioType?: YocinemaAudioType;
+      yocinemaEndpoint?: YocinemaDownloadEndpoint;
       requiresYocinemaKey: boolean;
       contentType: string;
     }
@@ -135,92 +142,100 @@ function isVideoLikeContentType(contentType: string | null): boolean {
   return true;
 }
 
+function buildYocinemaCandidateUrl(
+  yocinemaId: string,
+  season: number | null,
+  episode: number | null,
+  audioType: YocinemaAudioType,
+  endpoint: YocinemaDownloadEndpoint,
+): string {
+  const isEpisode = season != null && episode != null;
+  if (endpoint === "download") {
+    return isEpisode
+      ? buildEpisodeDownloadUrl(yocinemaId, season!, episode!, audioType)
+      : buildDownloadUrl(yocinemaId, audioType);
+  }
+  return isEpisode
+    ? buildEpisodePlayUrl(yocinemaId, season!, episode!, audioType)
+    : buildPlayUrl(yocinemaId, audioType);
+}
+
+/**
+ * Probes a YOCINEMA download/play URL without downloading the body, verifying that
+ * the full video file is available and reading its full byte length.
+ */
 async function probeYocinemaCandidate(
   candidateUrl: string,
   signal?: AbortSignal,
 ): Promise<{
   ok: boolean;
-  finalUrl: string;
-  canDirectRedirect: boolean;
-  requiresYocinemaKey: boolean;
   sizeBytes: number | null;
   contentType: string;
 }> {
   const timeoutSignal = AbortSignal.timeout(8000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const apiKey = getYocinemaApiKeyForServer();
 
-  // Step 1: Call YOCINEMA API with X-API-Key (redirect: manual so key is never sent to CDN).
-  const first = await fetchYocinemaApiHop(candidateUrl, combinedSignal);
+  // Hop 1: Hit YOCINEMA API with X-API-Key (redirect: manual so key is stripped before CDN hop).
+  const headers: Record<string, string> = {};
+  if (apiKey) headers["X-API-Key"] = apiKey;
+
+  const first = await fetch(candidateUrl, {
+    headers,
+    redirect: "manual",
+    signal: combinedSignal,
+  });
+
   if (first.status >= 300 && first.status < 400) {
     const loc = first.headers.get("location");
     await first.body?.cancel().catch(() => {});
     if (!loc) {
-      return {
-        ok: false,
-        finalUrl: candidateUrl,
-        canDirectRedirect: false,
-        requiresYocinemaKey: true,
-        sizeBytes: null,
-        contentType: "video/mp4",
-      };
+      return { ok: false, sizeBytes: null, contentType: "video/mp4" };
     }
     const resolved = new URL(loc, candidateUrl).toString();
-    const second = await fetch(resolved, {
-      headers: { Range: "bytes=0-0" },
+
+    // Prefer HEAD on CDN to read full Content-Length without transferring video bytes;
+    // fall back to Range: bytes=0-0 if CDN rejects HEAD.
+    let second = await fetch(resolved, {
+      method: "HEAD",
       redirect: "follow",
       signal: combinedSignal,
     });
+    if (second.status === 405 || second.status === 501) {
+      await second.body?.cancel().catch(() => {});
+      second = await fetch(resolved, {
+        headers: { Range: "bytes=0-0" },
+        redirect: "follow",
+        signal: combinedSignal,
+      });
+    }
+
     const ct = second.headers.get("content-type") || "video/mp4";
-    const cd = second.headers.get("content-disposition") || "";
     const ok = (second.ok || second.status === 206) && isVideoLikeContentType(ct);
     const sizeBytes = ok ? parseTotalBytesFromHeaders(second.headers) : null;
     await second.body?.cancel().catch(() => {});
-    return {
-      ok,
-      finalUrl: resolved,
-      canDirectRedirect: ok && /\battachment\b/i.test(cd),
-      requiresYocinemaKey: false,
-      sizeBytes,
-      contentType: ct,
-    };
+    return { ok, sizeBytes, contentType: ct };
   }
 
   const ct = first.headers.get("content-type") || "video/mp4";
   const ok = (first.ok || first.status === 206) && isVideoLikeContentType(ct);
   const sizeBytes = ok ? parseTotalBytesFromHeaders(first.headers) : null;
   await first.body?.cancel().catch(() => {});
-  return {
-    ok,
-    finalUrl: candidateUrl,
-    canDirectRedirect: false,
-    requiresYocinemaKey: true,
-    sizeBytes,
-    contentType: ct,
-  };
-}
-
-async function fetchYocinemaApiHop(url: string, signal?: AbortSignal): Promise<Response> {
-  // Reuse fetchYocinemaAsset? No, we want manual redirect here so we can inspect the CDN redirect URL.
-  // Read key via yocinemaConfigured + fetchYocinemaAsset fallback; avoid duplicating key logic by
-  // reading YOCINEMA_API_KEY only when calling the YOCINEMA origin.
-  const { getYocinemaApiKeyForServer } = await import("./yocinema.server");
-  const apiKey = getYocinemaApiKeyForServer();
-  const headers: Record<string, string> = { Range: "bytes=0-0" };
-  if (apiKey) headers["X-API-Key"] = apiKey;
-  return fetch(url, {
-    headers,
-    redirect: "manual",
-    ...(signal ? { signal } : {}),
-  });
+  return { ok, sizeBytes, contentType: ct };
 }
 
 export async function resolveDownloadSource(
   admin: Admin,
   userId: string,
   target: DownloadTarget,
-  options: { probeUpstream?: boolean; signal?: AbortSignal } = {},
+  options: {
+    probeUpstream?: boolean;
+    preferredAudioType?: YocinemaAudioType;
+    preferredEndpoint?: YocinemaDownloadEndpoint;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<ResolvedDownloadSource> {
-  const { probeUpstream = true, signal } = options;
+  const { probeUpstream = true, preferredAudioType, preferredEndpoint, signal } = options;
 
   const access = await verifyActiveSubscription(admin, userId);
   if (!access.hasUnlimitedAccess) {
@@ -282,31 +297,56 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 1. YOCINEMA source
+  // 1. YOCINEMA full movie / episode download endpoint:
+  //    Movie:   GET {YOCINEMA_API_BASE_URL}/movies/{id}/download.mp4?type=translated (with X-API-Key)
+  //    Episode: GET {YOCINEMA_API_BASE_URL}/movies/{id}/episodes/{season}/{episode}/download.mp4?type=translated (with X-API-Key)
   if (yocinemaId && yocinemaConfigured()) {
-    const isEpisode = yocinemaSeason != null && yocinemaEpisode != null;
-    const candidates = isEpisode
-      ? [
-          buildEpisodeDownloadUrl(yocinemaId, yocinemaSeason!, yocinemaEpisode!, "translated"),
-          buildEpisodeDownloadUrl(yocinemaId, yocinemaSeason!, yocinemaEpisode!, "original"),
-          buildEpisodePlayUrl(yocinemaId, yocinemaSeason!, yocinemaEpisode!, "translated"),
-          buildEpisodePlayUrl(yocinemaId, yocinemaSeason!, yocinemaEpisode!, "original"),
-        ]
-      : [
-          buildDownloadUrl(yocinemaId, "translated"),
-          buildDownloadUrl(yocinemaId, "original"),
-          buildPlayUrl(yocinemaId, "translated"),
-          buildPlayUrl(yocinemaId, "original"),
-        ];
+    const candidates: Array<{
+      audioType: YocinemaAudioType;
+      endpoint: YocinemaDownloadEndpoint;
+      url: string;
+    }> = [];
+
+    if (preferredAudioType && preferredEndpoint) {
+      candidates.push({
+        audioType: preferredAudioType,
+        endpoint: preferredEndpoint,
+        url: buildYocinemaCandidateUrl(
+          yocinemaId,
+          yocinemaSeason,
+          yocinemaEpisode,
+          preferredAudioType,
+          preferredEndpoint,
+        ),
+      });
+    }
+
+    const defaults: Array<[YocinemaAudioType, YocinemaDownloadEndpoint]> = [
+      ["translated", "download"],
+      ["original", "download"],
+      ["translated", "play"],
+      ["original", "play"],
+    ];
+
+    for (const [audioType, endpoint] of defaults) {
+      if (candidates.some((c) => c.audioType === audioType && c.endpoint === endpoint)) continue;
+      candidates.push({
+        audioType,
+        endpoint,
+        url: buildYocinemaCandidateUrl(yocinemaId, yocinemaSeason, yocinemaEpisode, audioType, endpoint),
+      });
+    }
 
     if (!probeUpstream) {
+      const first = candidates[0]!;
       return {
         ok: true,
         provider: "yocinema",
         filename,
         sizeBytes: null,
-        upstreamUrl: candidates[0]!,
-        canDirectRedirect: false,
+        upstreamUrl: first.url,
+        yocinemaAudioType: first.audioType,
+        yocinemaEndpoint: first.endpoint,
         requiresYocinemaKey: true,
         contentType: "video/mp4",
       };
@@ -314,16 +354,17 @@ export async function resolveDownloadSource(
 
     for (const candidate of candidates) {
       try {
-        const probe = await probeYocinemaCandidate(candidate, signal);
+        const probe = await probeYocinemaCandidate(candidate.url, signal);
         if (probe.ok) {
           return {
             ok: true,
             provider: "yocinema",
             filename,
             sizeBytes: probe.sizeBytes,
-            upstreamUrl: probe.finalUrl,
-            canDirectRedirect: probe.canDirectRedirect,
-            requiresYocinemaKey: probe.requiresYocinemaKey,
+            upstreamUrl: candidate.url,
+            yocinemaAudioType: candidate.audioType,
+            yocinemaEndpoint: candidate.endpoint,
+            requiresYocinemaKey: true,
             contentType: probe.contentType,
           };
         }
@@ -333,7 +374,6 @@ export async function resolveDownloadSource(
       }
     }
 
-    // If YOCINEMA failed and there is no secondary local/storage/bunny source, report clearly
     if (!src?.video_path && !src?.bunny_video_id && (!src?.video_url || /\.m3u8($|\?)/i.test(src.video_url))) {
       return {
         ok: false,
@@ -355,7 +395,6 @@ export async function resolveDownloadSource(
         filename,
         sizeBytes: null,
         upstreamUrl: signed.signedUrl,
-        canDirectRedirect: true,
         requiresYocinemaKey: false,
         contentType: "video/mp4",
       };
@@ -377,7 +416,6 @@ export async function resolveDownloadSource(
         filename,
         sizeBytes: null,
         upstreamUrl: bunnyCandidates[0]!,
-        canDirectRedirect: false,
         requiresYocinemaKey: false,
         contentType: "video/mp4",
       };
@@ -385,7 +423,7 @@ export async function resolveDownloadSource(
     for (const url of bunnyCandidates) {
       try {
         const res = await fetch(url, {
-          headers: { Range: "bytes=0-0" },
+          method: "HEAD",
           signal: AbortSignal.timeout(5000),
         });
         const ct = res.headers.get("content-type") || "video/mp4";
@@ -399,7 +437,6 @@ export async function resolveDownloadSource(
             filename,
             sizeBytes,
             upstreamUrl: url,
-            canDirectRedirect: false,
             requiresYocinemaKey: false,
             contentType: ct,
           };
@@ -418,7 +455,6 @@ export async function resolveDownloadSource(
       filename,
       sizeBytes: null,
       upstreamUrl: src.video_url,
-      canDirectRedirect: false,
       requiresYocinemaKey: false,
       contentType: "video/mp4",
     };
@@ -427,15 +463,29 @@ export async function resolveDownloadSource(
   return { ok: false, reason: "not-available" };
 }
 
+/**
+ * Streams the full movie or episode directly from the verified upstream source
+ * to the client with Content-Disposition: attachment, full Content-Length, and Range resume support.
+ */
 export async function serveDownloadRequest(
   request: Request,
   admin: Admin,
   userId: string,
   target: DownloadTarget,
-  overrideFilename?: string,
+  options: {
+    overrideFilename?: string;
+    preferredAudioType?: YocinemaAudioType;
+    preferredEndpoint?: YocinemaDownloadEndpoint;
+  } = {},
 ): Promise<Response> {
+  // When ticket already validated the winning audioType/endpoint, skip redundant upstream probing
+  // and go straight to streaming the full file!
+  const skipProbe = Boolean(options.preferredAudioType && options.preferredEndpoint);
+
   const resolved = await resolveDownloadSource(admin, userId, target, {
-    probeUpstream: true,
+    probeUpstream: !skipProbe,
+    ...(options.preferredAudioType ? { preferredAudioType: options.preferredAudioType } : {}),
+    ...(options.preferredEndpoint ? { preferredEndpoint: options.preferredEndpoint } : {}),
     signal: request.signal,
   });
 
@@ -452,29 +502,20 @@ export async function serveDownloadRequest(
     );
   }
 
-  const filename = overrideFilename ? sanitizeDownloadFilename(overrideFilename) : resolved.filename;
-  const isCorsFetch = request.headers.get("sec-fetch-mode") === "cors";
-  const hasRange = Boolean(request.headers.get("range"));
+  const filename = options.overrideFilename
+    ? sanitizeDownloadFilename(options.overrideFilename)
+    : resolved.filename;
 
-  // Fast path: redirect native browser / OS download manager straight to signed CDN or Storage
-  // attachment URL so 1–2.5 GB movies download directly to disk with full pause/resume and 0 server RAM.
-  if (resolved.canDirectRedirect && !isCorsFetch && !hasRange) {
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: resolved.upstreamUrl,
-        "Cache-Control": "no-store",
-      },
-    });
-  }
-
-  // Proxy stream path (used for Bunny/Direct MP4s, Range requests, or sources without attachment headers)
   const extraHeaders: Record<string, string> = {};
   const range = request.headers.get("range");
   if (range) extraHeaders["Range"] = range;
 
   try {
-    const upstream = resolved.requiresYocinemaKey
+    // Full-file stream:
+    // For YOCINEMA, fetchYocinemaAsset attaches X-API-Key to
+    //   /movies/{id}/download.mp4?type=translated (or /episodes/{s}/{e}/download.mp4?type=translated),
+    // strips X-API-Key on the 307 CDN redirect, and streams the full MP4 body without RAM buffering.
+    let upstream = resolved.requiresYocinemaKey
       ? await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal)
       : await fetch(resolved.upstreamUrl, {
           method: request.method === "HEAD" ? "HEAD" : "GET",
@@ -483,16 +524,43 @@ export async function serveDownloadRequest(
           signal: request.signal,
         });
 
-    if (!upstream.ok && upstream.status !== 206) {
+    // If a skipped-probe direct fetch failed, fall back cleanly through probe candidates once.
+    if (skipProbe && (!upstream.ok && upstream.status !== 206)) {
       await upstream.body?.cancel().catch(() => {});
-      return new Response(JSON.stringify({ error: `Upstream download error (${upstream.status})` }), {
-        status: upstream.status,
-        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      const fallback = await resolveDownloadSource(admin, userId, target, {
+        probeUpstream: true,
+        signal: request.signal,
       });
+      if (!fallback.ok) {
+        return new Response(
+          JSON.stringify({ error: fallback.message || "Download source not found" }),
+          { status: fallback.reason === "premium-required" ? 403 : 404, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+        );
+      }
+      upstream = fallback.requiresYocinemaKey
+        ? await fetchYocinemaAsset(fallback.upstreamUrl, extraHeaders, request.signal)
+        : await fetch(fallback.upstreamUrl, {
+            method: request.method === "HEAD" ? "HEAD" : "GET",
+            headers: extraHeaders,
+            redirect: "follow",
+            signal: request.signal,
+          });
+    }
+
+    const upstreamCt = upstream.headers.get("content-type");
+    if ((!upstream.ok && upstream.status !== 206) || !isVideoLikeContentType(upstreamCt)) {
+      await upstream.body?.cancel().catch(() => {});
+      return new Response(
+        JSON.stringify({ error: `Upstream download unavailable (${upstream.status})` }),
+        {
+          status: upstream.status >= 400 ? upstream.status : 502,
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        },
+      );
     }
 
     const headers = new Headers();
-    headers.set("Content-Type", upstream.headers.get("content-type") || resolved.contentType || "video/mp4");
+    headers.set("Content-Type", upstreamCt || resolved.contentType || "video/mp4");
     headers.set("Content-Disposition", buildContentDisposition(filename));
     headers.set("Accept-Ranges", "bytes");
     headers.set("Cache-Control", "no-store");
@@ -501,7 +569,12 @@ export async function serveDownloadRequest(
       if (val) headers.set(key, val);
     }
 
-    return new Response(request.method === "HEAD" ? null : upstream.body, {
+    if (request.method === "HEAD") {
+      await upstream.body?.cancel().catch(() => {});
+      return new Response(null, { status: upstream.status, headers });
+    }
+
+    return new Response(upstream.body, {
       status: upstream.status,
       headers,
     });
