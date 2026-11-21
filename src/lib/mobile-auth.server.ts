@@ -1,6 +1,7 @@
 // Shared authentication and response utilities for MovieStream Mobile REST API endpoints.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
+import { normaliseUgPhone } from "@/lib/subscription-rules";
 
 export type MobileAuthUser = {
   userId: string;
@@ -8,27 +9,72 @@ export type MobileAuthUser = {
   token: string;
 };
 
-export function mobileJson(body: unknown, status = 200): Response {
+/**
+ * Generates normalized Ugandan phone number candidates (+256..., 256..., 0...)
+ * so mobile users can sign in with any common phone formatting.
+ */
+export function buildPhoneLookupCandidates(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  const set = new Set<string>([trimmed]);
+  const compact = trimmed.replace(/[\s()-]/g, "");
+  if (compact) set.add(compact);
+
+  const normalized = normaliseUgPhone(trimmed);
+  if (normalized) {
+    set.add(normalized); // +2567XXXXXXXX
+    const noPlus = normalized.replace(/^\+/, "");
+    set.add(noPlus); // 2567XXXXXXXX
+    if (noPlus.startsWith("256") && noPlus.length === 12) {
+      set.add(`0${noPlus.slice(3)}`); // 07XXXXXXXX
+    }
+  }
+
+  return Array.from(set);
+}
+
+function buildCorsHeaders(request?: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+  };
+  const reqOrigin = request?.headers.get("origin");
+  if (!reqOrigin) return headers;
+
+  const allowedOrigins = new Set<string>();
+  const publicSite = process.env["PUBLIC_SITE_URL"]?.replace(/\/$/, "");
+  if (publicSite) allowedOrigins.add(publicSite);
+  if (request) {
+    try {
+      allowedOrigins.add(new URL(request.url).origin);
+    } catch {
+      // ignore malformed request URL
+    }
+  }
+
+  if (allowedOrigins.has(reqOrigin)) {
+    headers["access-control-allow-origin"] = reqOrigin;
+    headers["vary"] = "Origin";
+  }
+  return headers;
+}
+
+export function mobileJson(body: unknown, status = 200, request?: Request): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers": "authorization, content-type",
-      "access-control-allow-methods": "GET, POST, OPTIONS",
+      ...buildCorsHeaders(request),
     },
   });
 }
 
-export function mobileOptions(): Response {
+export function mobileOptions(request?: Request): Response {
   return new Response(null, {
     status: 204,
-    headers: {
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers": "authorization, content-type",
-      "access-control-allow-methods": "GET, POST, OPTIONS",
-    },
+    headers: buildCorsHeaders(request),
   });
 }
 

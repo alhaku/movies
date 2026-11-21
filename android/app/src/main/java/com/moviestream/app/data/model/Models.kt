@@ -2,6 +2,26 @@ package com.moviestream.app.data.model
 
 import com.google.gson.annotations.SerializedName
 
+// --- Health & Connectivity ---
+
+data class HealthCountsDto(
+    val movies: Int = 0,
+    val series: Int = 0,
+    val plans: Int = 0,
+    val genres: Int = 0
+)
+
+data class HealthResponse(
+    val ok: Boolean = false,
+    val databaseConnected: Boolean = false,
+    val authConfigured: Boolean = false,
+    val yocinemaConfigured: Boolean = false,
+    val marzpayConfigured: Boolean = false,
+    val counts: HealthCountsDto = HealthCountsDto(),
+    val latencyMs: Long = 0L,
+    val serverTime: String = ""
+)
+
 // --- Auth ---
 
 data class AuthRequest(
@@ -9,6 +29,8 @@ data class AuthRequest(
     val identifier: String? = null,
     val email: String? = null,
     val password: String? = null,
+    val currentPassword: String? = null,
+    val newPassword: String? = null,
     val fullName: String? = null,
     val phone: String? = null,
     val refreshToken: String? = null
@@ -56,6 +78,8 @@ data class MovieDto(
     @SerializedName("duration_minutes") val durationMinutes: Int = 0,
     @SerializedName("age_rating") val ageRating: String = "PG-13",
     val rating: Double = 0.0,
+    @SerializedName("imdb_rating_count") val imdbRatingCount: Int? = null,
+    val country: String = "",
     @SerializedName("vj_name") val vjName: String = "",
     val director: String = "",
     @SerializedName("cast_members") val castMembers: List<String> = emptyList(),
@@ -115,7 +139,21 @@ data class CatalogResponse(
     val series: List<SeriesDto> = emptyList(),
     val genres: List<GenreDto> = emptyList(),
     val categories: List<CategoryDto> = emptyList(),
-    val plans: List<SubscriptionPlanDto> = emptyList()
+    val plans: List<SubscriptionPlanDto> = emptyList(),
+    val totalMovies: Int = 0,
+    val totalSeries: Int = 0,
+    val page: Int = 1,
+    val limit: Int = 150
+)
+
+data class MovieDetailResponse(
+    val movie: MovieDto? = null,
+    val error: String? = null
+)
+
+data class SeriesDetailResponse(
+    val series: SeriesDto? = null,
+    val error: String? = null
 )
 
 // --- Streaming & 2-Minute Viewing Restriction ---
@@ -161,7 +199,9 @@ data class DownloadAuthResponse(
     val url: String? = null,
     val resumable: Boolean = false,
     val filename: String? = null,
+    val sizeBytes: Long? = null,
     val reason: String? = null,
+    val message: String? = null,
     val error: String? = null
 )
 

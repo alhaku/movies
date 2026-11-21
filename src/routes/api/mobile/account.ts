@@ -21,7 +21,7 @@ type AccountActionBody = {
 export const Route = createFileRoute("/api/mobile/account")({
   server: {
     handlers: {
-      OPTIONS: async () => mobileOptions(),
+      OPTIONS: async ({ request }) => mobileOptions(request),
 
       /** GET /api/mobile/account -> Profile, verified subscription, watchlist, watch history, and payment history. */
       GET: async ({ request }) => {

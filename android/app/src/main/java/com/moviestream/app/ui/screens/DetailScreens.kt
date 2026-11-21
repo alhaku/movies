@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,9 +46,11 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,7 +93,25 @@ fun MovieDetailScreen(
     onOpenPlans: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    val movie = remember(state.catalog.movies, slug) { viewModel.findMovieBySlug(slug) }
+    val localMovie = remember(state.catalog.movies, state.searchMovies, slug) {
+        viewModel.findMovieBySlug(slug)
+    }
+    var remoteMovie by remember(slug) { mutableStateOf<MovieDto?>(null) }
+    var isFetchingRemote by remember(slug) { mutableStateOf(localMovie == null) }
+
+    LaunchedEffect(slug, localMovie) {
+        if (localMovie == null) {
+            isFetchingRemote = true
+            viewModel.fetchMovieDetail(slug) { fetched ->
+                remoteMovie = fetched
+                isFetchingRemote = false
+            }
+        } else {
+            isFetchingRemote = false
+        }
+    }
+
+    val movie = localMovie ?: remoteMovie
     val context = LocalContext.current
 
     if (movie == null) {
@@ -100,10 +121,14 @@ fun MovieDetailScreen(
                 .fillMaxSize()
                 .background(MsBgPrimary)
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Movie not found", color = MsTextSecondary)
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(onClick = onBack) { Text("Go Back", color = MsTextPrimary) }
+            if (isFetchingRemote) {
+                CircularProgressIndicator(color = MsRed)
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Movie not found", color = MsTextSecondary)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = onBack) { Text("Go Back", color = MsTextPrimary) }
+                }
             }
         }
         return
@@ -357,6 +382,9 @@ fun MovieDetailScreen(
                         if (movie.castMembers.isNotEmpty()) {
                             MetaInfoRow("Cast", movie.castMembers.take(8).joinToString(", "))
                         }
+                        if (movie.country.isNotBlank()) {
+                            MetaInfoRow("Country", movie.country)
+                        }
                         MetaInfoRow("Age Rating", movie.ageRating.ifBlank { "PG-13" })
                         if (movie.qualities.isNotEmpty()) {
                             MetaInfoRow("Available Quality", movie.qualities.joinToString(" · "))
@@ -460,7 +488,25 @@ fun SeriesDetailScreen(
     onOpenPlans: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    val series = remember(state.catalog.series, slug) { viewModel.findSeriesBySlug(slug) }
+    val localSeries = remember(state.catalog.series, state.searchSeries, slug) {
+        viewModel.findSeriesBySlug(slug)
+    }
+    var remoteSeries by remember(slug) { mutableStateOf<SeriesDto?>(null) }
+    var isFetchingRemote by remember(slug) { mutableStateOf(localSeries == null) }
+
+    LaunchedEffect(slug, localSeries) {
+        if (localSeries == null) {
+            isFetchingRemote = true
+            viewModel.fetchSeriesDetail(slug) { fetched ->
+                remoteSeries = fetched
+                isFetchingRemote = false
+            }
+        } else {
+            isFetchingRemote = false
+        }
+    }
+
+    val series = localSeries ?: remoteSeries
 
     if (series == null) {
         Box(
@@ -469,10 +515,14 @@ fun SeriesDetailScreen(
                 .fillMaxSize()
                 .background(MsBgPrimary)
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Series not found", color = MsTextSecondary)
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(onClick = onBack) { Text("Go Back", color = MsTextPrimary) }
+            if (isFetchingRemote) {
+                CircularProgressIndicator(color = MsRed)
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Series not found", color = MsTextSecondary)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = onBack) { Text("Go Back", color = MsTextPrimary) }
+                }
             }
         }
         return

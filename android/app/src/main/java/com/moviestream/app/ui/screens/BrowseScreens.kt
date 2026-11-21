@@ -25,11 +25,13 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -199,25 +201,39 @@ fun SearchScreen(
     val state by viewModel.uiState.collectAsState()
     var query by remember { mutableStateOf("") }
 
-    val matchingMovies = remember(state.catalog.movies, query) {
+    // Trigger live PostgreSQL backend search whenever the query changes
+    LaunchedEffect(query) {
+        viewModel.searchCatalog(query)
+    }
+
+    val matchingMovies = remember(state.catalog.movies, state.searchMovies, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) state.catalog.movies.take(24)
-        else state.catalog.movies.filter { m ->
-            m.title.lowercase().contains(q) ||
-                m.description.lowercase().contains(q) ||
-                m.vjName.lowercase().contains(q) ||
-                m.genres.any { it.name.lowercase().contains(q) } ||
-                m.castMembers.any { it.lowercase().contains(q) }
+        if (q.isEmpty()) {
+            state.catalog.movies.take(24)
+        } else {
+            val localMatches = state.catalog.movies.filter { m ->
+                m.title.lowercase().contains(q) ||
+                    m.description.lowercase().contains(q) ||
+                    m.vjName.lowercase().contains(q) ||
+                    m.director.lowercase().contains(q) ||
+                    m.genres.any { it.name.lowercase().contains(q) } ||
+                    m.castMembers.any { it.lowercase().contains(q) }
+            }
+            (state.searchMovies + localMatches).distinctBy { it.id }
         }
     }
 
-    val matchingSeries = remember(state.catalog.series, query) {
+    val matchingSeries = remember(state.catalog.series, state.searchSeries, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) emptyList()
-        else state.catalog.series.filter { s ->
-            s.title.lowercase().contains(q) ||
-                s.description.lowercase().contains(q) ||
-                s.genre.lowercase().contains(q)
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            val localMatches = state.catalog.series.filter { s ->
+                s.title.lowercase().contains(q) ||
+                    s.description.lowercase().contains(q) ||
+                    s.genre.lowercase().contains(q)
+            }
+            (state.searchSeries + localMatches).distinctBy { it.id }
         }
     }
 
@@ -261,7 +277,15 @@ fun SearchScreen(
             )
         }
 
-        if (matchingMovies.isEmpty() && matchingSeries.isEmpty()) {
+        if (state.isSearching) {
+            LinearProgressIndicator(
+                color = MsRed,
+                trackColor = MsBgSecondary,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (matchingMovies.isEmpty() && matchingSeries.isEmpty() && !state.isSearching) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No results for \"$query\"", color = MsTextSecondary)
             }

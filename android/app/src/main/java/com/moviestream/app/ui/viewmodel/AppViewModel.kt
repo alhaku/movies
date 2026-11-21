@@ -33,6 +33,9 @@ data class AppUiState(
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
     val catalog: CatalogResponse = CatalogResponse(),
+    val isSearching: Boolean = false,
+    val searchMovies: List<MovieDto> = emptyList(),
+    val searchSeries: List<SeriesDto> = emptyList(),
     val account: AccountResponse = AccountResponse(),
     val watchlistIds: Set<String> = emptySet(),
     val downloads: List<LocalDownloadItem> = emptyList(),
@@ -60,10 +63,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     private var paymentPollJob: Job? = null
+    private var searchJob: Job? = null
 
     fun bootstrap(onComplete: (authenticated: Boolean) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBooting = true) }
+
+            // 1. Hydrate immediately from local SQLite database cache if present
+            val cachedCatalog = repository.loadCachedCatalog()
+            if (cachedCatalog != null) {
+                _uiState.update { it.copy(catalog = cachedCatalog) }
+            }
+            if (repository.isLoggedIn()) {
+                val cachedAccount = repository.loadCachedAccount()
+                if (cachedAccount != null) {
+                    _uiState.update {
+                        it.copy(
+                            account = cachedAccount,
+                            watchlistIds = cachedAccount.watchlist.map { w -> w.movieId }.toSet()
+                        )
+                    }
+                }
+            }
+
+            // 2. Sync live data from MovieStream PostgreSQL backend
             val catalogJob = launch { refreshCatalog() }
             var loggedIn = false
             if (repository.isLoggedIn()) {
@@ -79,12 +102,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
-                    tokenStore.clearSession()
+                    // Only clear session if tokens were invalidated (e.g., 401); preserve offline session
+                    if (!repository.isLoggedIn()) {
+                        loggedIn = false
+                    } else if (repository.loadCachedAccount() != null) {
+                        loggedIn = true
+                    } else {
+                        tokenStore.clearSession()
+                    }
                 }
             }
             refreshDownloads()
             catalogJob.join()
-            delay(900)
+            delay(500)
             _uiState.update { it.copy(isBooting = false, isAuthenticated = loggedIn) }
             onComplete(loggedIn)
         }
@@ -98,13 +128,73 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(isLoadingCatalog = false, catalog = data) }
                 }
                 .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        state.copy(
                             isLoadingCatalog = false,
-                            catalogError = err.message ?: "Failed to load MovieStream catalogue"
+                            catalogError = if (state.catalog.movies.isEmpty()) {
+                                err.message ?: "Failed to load MovieStream catalogue"
+                            } else {
+                                null
+                            }
                         )
                     }
                 }
+        }
+    }
+
+    fun searchCatalog(query: String) {
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update {
+                it.copy(isSearching = false, searchMovies = emptyList(), searchSeries = emptyList())
+            }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearching = true) }
+            delay(300)
+            repository.loadCatalog(query = trimmed)
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            searchMovies = res.movies,
+                            searchSeries = res.series
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isSearching = false) }
+                }
+        }
+    }
+
+    fun fetchMovieDetail(slug: String, onLoaded: (MovieDto?) -> Unit) {
+        viewModelScope.launch {
+            val movie = repository.loadMovieDetail(slug).getOrNull()
+            if (movie != null) {
+                _uiState.update { state ->
+                    val exists = state.catalog.movies.any { it.id == movie.id }
+                    if (exists) state
+                    else state.copy(catalog = state.catalog.copy(movies = state.catalog.movies + movie))
+                }
+            }
+            onLoaded(movie)
+        }
+    }
+
+    fun fetchSeriesDetail(slug: String, onLoaded: (SeriesDto?) -> Unit) {
+        viewModelScope.launch {
+            val show = repository.loadSeriesDetail(slug).getOrNull()
+            if (show != null) {
+                _uiState.update { state ->
+                    val exists = state.catalog.series.any { it.id == show.id }
+                    if (exists) state
+                    else state.copy(catalog = state.catalog.copy(series = state.catalog.series + show))
+                }
+            }
+            onLoaded(show)
         }
     }
 
@@ -171,6 +261,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        onResult: (Result<String>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = repository.changePassword(currentPassword, newPassword)
+            res.onSuccess { msg -> showMessage(msg) }
+            onResult(res)
+        }
+    }
+
     fun logout(onDone: () -> Unit) {
         viewModelScope.launch {
             repository.logout()
@@ -231,15 +333,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             subtitle = "${movie.releaseYear} · ${movie.durationMinutes} min",
                             posterUrl = movie.posterUrl,
                             downloadUrl = res.url,
-                            filename = res.filename ?: "${movie.slug}.mp4"
+                            filename = res.filename ?: "${movie.slug}.mp4",
+                            expectedSizeBytes = res.sizeBytes ?: 0L
                         )
                         refreshDownloads()
-                        showMessage("Downloading \"${movie.title}\"…")
+                        showMessage("Downloading full movie \"${movie.title}\"…")
                     } else if (res.reason == "premium-required") {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
                     } else {
-                        showMessage("Download is not available for this title")
+                        showMessage(res.message ?: res.error ?: "Download is not available for this title")
                     }
                 }
                 .onFailure { err ->
@@ -264,7 +367,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             subtitle = episode.title,
                             posterUrl = episode.thumbnailUrl.ifBlank { series.posterUrl },
                             downloadUrl = res.url,
-                            filename = res.filename ?: "${series.slug}-s${episode.seasonNumber}e${episode.episodeNumber}.mp4"
+                            filename = res.filename ?: "${series.slug}-s${episode.seasonNumber}e${episode.episodeNumber}.mp4",
+                            expectedSizeBytes = res.sizeBytes ?: 0L
                         )
                         refreshDownloads()
                         showMessage("Downloading S${episode.seasonNumber}E${episode.episodeNumber}…")
@@ -272,7 +376,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
                     } else {
-                        showMessage("Download is not available for this episode")
+                        showMessage(res.message ?: res.error ?: "Download is not available for this episode")
                     }
                 }
                 .onFailure { err ->
@@ -420,7 +524,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findMovieBySlug(slug: String): MovieDto? =
         _uiState.value.catalog.movies.firstOrNull { it.slug == slug || it.id == slug }
+            ?: _uiState.value.searchMovies.firstOrNull { it.slug == slug || it.id == slug }
 
     fun findSeriesBySlug(slug: String): SeriesDto? =
         _uiState.value.catalog.series.firstOrNull { it.slug == slug || it.id == slug }
+            ?: _uiState.value.searchSeries.firstOrNull { it.slug == slug || it.id == slug }
 }

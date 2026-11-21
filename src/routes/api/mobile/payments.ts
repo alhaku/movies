@@ -16,7 +16,7 @@ type PaymentActionBody = {
 export const Route = createFileRoute("/api/mobile/payments")({
   server: {
     handlers: {
-      OPTIONS: async () => mobileOptions(),
+      OPTIONS: async ({ request }) => mobileOptions(request),
       POST: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {

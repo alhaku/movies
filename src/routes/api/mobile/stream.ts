@@ -8,23 +8,23 @@ import {
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
 
-function appendStreamToken(rawUrl: string, token: string): string {
+function appendStreamToken(rawUrl: string, token: string, audioType: "translated" | "original"): string {
   const u = new URL(rawUrl);
   u.searchParams.set("streamToken", token);
-  if (!u.searchParams.has("type")) u.searchParams.set("type", "translated");
+  if (!u.searchParams.has("type")) u.searchParams.set("type", audioType);
   return u.toString();
 }
 
 export const Route = createFileRoute("/api/mobile/stream")({
   server: {
     handlers: {
-      OPTIONS: async () => mobileOptions(),
+      OPTIONS: async ({ request }) => mobileOptions(request),
 
       /** GET /api/mobile/stream -> Server-verified viewing access status & remaining preview seconds. */
       GET: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
-          return mobileJson({ error: "Authentication required" }, 401);
+          return mobileJson({ error: "Authentication required" }, 401, request);
         }
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -33,32 +33,36 @@ export const Route = createFileRoute("/api/mobile/stream")({
           ? null
           : await getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
 
-        return mobileJson({
-          hasUnlimitedAccess: verification.hasUnlimitedAccess,
-          reason: verification.reason,
-          planName: verification.planName,
-          expiresAt: verification.expiresAt,
-          previewRemaining,
-          previewLimitSeconds: FREE_PREVIEW_SECONDS,
-        });
+        return mobileJson(
+          {
+            hasUnlimitedAccess: verification.hasUnlimitedAccess,
+            reason: verification.reason,
+            planName: verification.planName,
+            expiresAt: verification.expiresAt,
+            previewRemaining,
+            previewLimitSeconds: FREE_PREVIEW_SECONDS,
+          },
+          200,
+          request,
+        );
       },
 
       /** POST /api/mobile/stream -> Authorize movie or episode stream with server-enforced 2-minute rule. */
       POST: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
-          return mobileJson({ error: "Authentication required" }, 401);
+          return mobileJson({ error: "Authentication required" }, 401, request);
         }
 
         let body: { movieId?: string; episodeId?: string } = {};
         try {
           body = (await request.json()) as { movieId?: string; episodeId?: string };
         } catch {
-          return mobileJson({ error: "Invalid JSON body" }, 400);
+          return mobileJson({ error: "Invalid JSON body" }, 400, request);
         }
 
         if (!body.movieId && !body.episodeId) {
-          return mobileJson({ error: "movieId or episodeId is required" }, 400);
+          return mobileJson({ error: "movieId or episodeId is required" }, 400, request);
         }
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -69,11 +73,15 @@ export const Route = createFileRoute("/api/mobile/stream")({
         if (!premium) {
           previewRemaining = await getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
           if (previewRemaining <= 0) {
-            return mobileJson({
-              ok: false,
-              reason: "preview-used",
-              previewRemaining: 0,
-            });
+            return mobileJson(
+              {
+                ok: false,
+                reason: "preview-used",
+                previewRemaining: 0,
+              },
+              200,
+              request,
+            );
           }
         }
 
@@ -82,14 +90,42 @@ export const Route = createFileRoute("/api/mobile/stream")({
           body.movieId ? q.eq("movie_id", body.movieId) : q.eq("episode_id", body.episodeId!)
         ).maybeSingle();
 
-        if (!src) {
-          return mobileJson({ ok: false, reason: "not-found" }, 404);
+        // Fallback to yocinema_id on movies or episodes/series when media_sources row is not yet populated
+        let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
+        let yocinemaSeason: number | null = src?.yocinema_season ?? null;
+        let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
+
+        if (!yocinemaMovieId && body.movieId) {
+          const { data: movieRow } = await supabaseAdmin
+            .from("movies")
+            .select("yocinema_id")
+            .eq("id", body.movieId)
+            .maybeSingle();
+          if (movieRow?.yocinema_id) {
+            yocinemaMovieId = movieRow.yocinema_id;
+          }
+        } else if (!yocinemaMovieId && body.episodeId) {
+          const { data: epRow } = await supabaseAdmin
+            .from("episodes")
+            .select("season_number, episode_number, series(yocinema_id)")
+            .eq("id", body.episodeId)
+            .maybeSingle();
+          const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
+          if (seriesMeta?.yocinema_id) {
+            yocinemaMovieId = seriesMeta.yocinema_id;
+            yocinemaSeason = epRow?.season_number ?? 1;
+            yocinemaEpisode = epRow?.episode_number ?? 1;
+          }
         }
 
-        let url = src.video_url ?? "";
+        if (!src && !yocinemaMovieId) {
+          return mobileJson({ ok: false, reason: "not-found" }, 404, request);
+        }
+
+        let url = src?.video_url ?? "";
         let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
 
-        if (src.yocinema_movie_id) {
+        if (yocinemaMovieId) {
           const yo = await import("@/lib/yocinema.server");
           if (!yo.yocinemaConfigured()) {
             return mobileJson(
@@ -99,6 +135,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
                 message: "Streaming provider API key is not configured on the server.",
               },
               503,
+              request,
             );
           }
           provider = "yocinema";
@@ -110,9 +147,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
               Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
             );
             const ticket = signPlaybackTicket({
-              yocinemaId: src.yocinema_movie_id,
-              season: src.yocinema_season,
-              episode: src.yocinema_episode,
+              yocinemaId: yocinemaMovieId,
+              season: yocinemaSeason,
+              episode: yocinemaEpisode,
               userId: authUser.userId,
               isFreePreview: true,
               exp: Math.floor(Date.now() / 1000) + ticketTtl,
@@ -123,37 +160,41 @@ export const Route = createFileRoute("/api/mobile/stream")({
             );
           } else {
             try {
-              const [{ streamToken }, streamMeta] = await Promise.all([
-                yo.createStreamToken(src.yocinema_movie_id),
-                (src.yocinema_season != null && src.yocinema_episode != null
-                  ? yo.getEpisodeStream(
-                      src.yocinema_movie_id,
-                      src.yocinema_season,
-                      src.yocinema_episode,
-                      "translated",
-                    )
-                  : yo.getMovieStream(src.yocinema_movie_id, "translated")
-                ).catch(() => null),
-              ]);
+              const isEp = yocinemaSeason != null && yocinemaEpisode != null;
+              const { streamToken } = await yo.createStreamToken(yocinemaMovieId);
+
+              let audioType: "translated" | "original" = "translated";
+              let streamMeta = await (
+                isEp
+                  ? yo.getEpisodeStream(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, "translated")
+                  : yo.getMovieStream(yocinemaMovieId, "translated")
+              ).catch(() => null);
+
+              if (!streamMeta?.streamUrl) {
+                const origMeta = await (
+                  isEp
+                    ? yo.getEpisodeStream(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, "original")
+                    : yo.getMovieStream(yocinemaMovieId, "original")
+                ).catch(() => null);
+                if (origMeta?.streamUrl) {
+                  streamMeta = origMeta;
+                  audioType = "original";
+                }
+              }
 
               const basePlay =
                 streamMeta?.streamUrl ||
-                (src.yocinema_season != null && src.yocinema_episode != null
-                  ? yo.buildEpisodePlayUrl(
-                      src.yocinema_movie_id,
-                      src.yocinema_season,
-                      src.yocinema_episode,
-                      "translated",
-                    )
-                  : yo.buildPlayUrl(src.yocinema_movie_id, "translated"));
+                (isEp
+                  ? yo.buildEpisodePlayUrl(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, audioType)
+                  : yo.buildPlayUrl(yocinemaMovieId, audioType));
 
-              url = appendStreamToken(basePlay, streamToken);
+              url = appendStreamToken(basePlay, streamToken, audioType);
             } catch {
               const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
               const ticket = signPlaybackTicket({
-                yocinemaId: src.yocinema_movie_id,
-                season: src.yocinema_season,
-                episode: src.yocinema_episode,
+                yocinemaId: yocinemaMovieId,
+                season: yocinemaSeason,
+                episode: yocinemaEpisode,
                 userId: authUser.userId,
                 isFreePreview: false,
                 exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
@@ -164,7 +205,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
               );
             }
           }
-        } else {
+        } else if (src) {
           const cdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"]
             ?.replace(/^https?:\/\//, "")
             .replace(/\/$/, "");
@@ -187,7 +228,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         if (!url) {
-          return mobileJson({ ok: false, reason: "not-found" }, 404);
+          return mobileJson({ ok: false, reason: "not-found" }, 404, request);
         }
 
         if (body.movieId && premium) {
@@ -204,14 +245,18 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
         }
 
-        return mobileJson({
-          ok: true,
-          url: resolveMobileAssetUrl(url, request),
-          subtitleUrl: src.subtitle_url ? resolveMobileAssetUrl(src.subtitle_url, request) : null,
-          subtitleLabel: src.subtitle_label ?? null,
-          previewRemaining,
-          provider,
-        });
+        return mobileJson(
+          {
+            ok: true,
+            url: resolveMobileAssetUrl(url, request),
+            subtitleUrl: src?.subtitle_url ? resolveMobileAssetUrl(src.subtitle_url, request) : null,
+            subtitleLabel: src?.subtitle_label ?? null,
+            previewRemaining,
+            provider,
+          },
+          200,
+          request,
+        );
       },
     },
   },

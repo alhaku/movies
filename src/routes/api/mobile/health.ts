@@ -1,0 +1,73 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { createServerAuthClient, mobileJson, mobileOptions } from "@/lib/mobile-auth.server";
+import { marzpayConfigured } from "@/lib/marzpay.server";
+import { yocinemaConfigured } from "@/lib/yocinema.server";
+
+export const Route = createFileRoute("/api/mobile/health")({
+  server: {
+    handlers: {
+      OPTIONS: async ({ request }) => mobileOptions(request),
+      GET: async ({ request }) => {
+        const startedAt = Date.now();
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const authClient = await createServerAuthClient();
+
+        try {
+          const [moviesRes, seriesRes, plansRes, genresRes] = await Promise.all([
+            supabaseAdmin
+              .from("movies")
+              .select("id", { count: "exact", head: true })
+              .eq("published", true),
+            supabaseAdmin
+              .from("series")
+              .select("id", { count: "exact", head: true })
+              .eq("published", true),
+            supabaseAdmin
+              .from("subscription_plans")
+              .select("id", { count: "exact", head: true })
+              .eq("active", true),
+            supabaseAdmin.from("genres").select("id", { count: "exact", head: true }),
+          ]);
+
+          const dbError =
+            moviesRes.error || seriesRes.error || plansRes.error || genresRes.error;
+
+          return mobileJson(
+            {
+              ok: !dbError,
+              databaseConnected: !dbError,
+              authConfigured: Boolean(authClient),
+              yocinemaConfigured: yocinemaConfigured(),
+              marzpayConfigured: marzpayConfigured(),
+              counts: {
+                movies: moviesRes.count ?? 0,
+                series: seriesRes.count ?? 0,
+                plans: plansRes.count ?? 0,
+                genres: genresRes.count ?? 0,
+              },
+              latencyMs: Date.now() - startedAt,
+              serverTime: new Date().toISOString(),
+            },
+            dbError ? 503 : 200,
+            request,
+          );
+        } catch {
+          return mobileJson(
+            {
+              ok: false,
+              databaseConnected: false,
+              authConfigured: Boolean(authClient),
+              yocinemaConfigured: yocinemaConfigured(),
+              marzpayConfigured: marzpayConfigured(),
+              counts: { movies: 0, series: 0, plans: 0, genres: 0 },
+              latencyMs: Date.now() - startedAt,
+              serverTime: new Date().toISOString(),
+            },
+            503,
+            request,
+          );
+        }
+      },
+    },
+  },
+});

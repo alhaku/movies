@@ -7,10 +7,13 @@ import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
 import com.moviestream.app.data.model.CatalogResponse
 import com.moviestream.app.data.model.DownloadAuthResponse
+import com.moviestream.app.data.model.HealthResponse
+import com.moviestream.app.data.model.MovieDetailResponse
 import com.moviestream.app.data.model.PaymentActionRequest
 import com.moviestream.app.data.model.PaymentActionResponse
 import com.moviestream.app.data.model.PreviewBeatRequest
 import com.moviestream.app.data.model.PreviewBeatResponse
+import com.moviestream.app.data.model.SeriesDetailResponse
 import com.moviestream.app.data.model.StreamRequest
 import com.moviestream.app.data.model.StreamResponse
 import com.moviestream.app.data.model.ViewingAccessStatusDto
@@ -22,14 +25,33 @@ import retrofit2.http.Query
 
 interface MovieStreamApi {
 
+    @GET("api/mobile/health")
+    suspend fun getHealth(): Response<HealthResponse>
+
     @POST("api/mobile/auth")
     suspend fun auth(@Body body: AuthRequest): Response<AuthResponse>
 
     @GET("api/mobile/catalog")
     suspend fun getCatalog(
         @Query("type") type: String = "home",
-        @Query("q") query: String? = null
+        @Query("q") query: String? = null,
+        @Query("genre") genre: String? = null,
+        @Query("category") category: String? = null,
+        @Query("page") page: Int? = null,
+        @Query("limit") limit: Int? = null
     ): Response<CatalogResponse>
+
+    @GET("api/mobile/catalog")
+    suspend fun getMovieDetail(
+        @Query("type") type: String = "movie",
+        @Query("slug") slug: String
+    ): Response<MovieDetailResponse>
+
+    @GET("api/mobile/catalog")
+    suspend fun getSeriesDetail(
+        @Query("type") type: String = "series-detail",
+        @Query("slug") slug: String
+    ): Response<SeriesDetailResponse>
 
     @GET("api/mobile/account")
     suspend fun getAccount(): Response<AccountResponse>

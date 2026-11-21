@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.moviestream.app.data.model.MovieDto
@@ -75,7 +76,7 @@ import com.moviestream.app.ui.viewmodel.AppViewModel
 
 /**
  * Stage 6: User Profile, Watch History, My List, Subscription Details, Payment History,
- * Settings, Help & Support, and Logout.
+ * Settings (including verified Change Password), Help & Support, and Logout.
  */
 @Composable
 fun ProfileScreen(
@@ -90,7 +91,7 @@ fun ProfileScreen(
     val profile = state.account.profile
     val sub = state.account.subscription
 
-    var activeModal by remember { mutableStateOf<String?>(null) } // history | mylist | payments | settings | help | edit
+    var activeModal by remember { mutableStateOf<String?>(null) } // history | mylist | payments | settings | help | edit | password
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccount()
@@ -236,7 +237,7 @@ fun ProfileScreen(
         }
     }
 
-    // Sub-dialogs for Watch History, My List, Payment History, Settings, Edit Profile, and Help
+    // Sub-dialogs for Watch History, My List, Payment History, Settings, Edit Profile, Change Password, and Help
     when (activeModal) {
         "history" -> {
             AlertDialog(
@@ -398,6 +399,9 @@ fun ProfileScreen(
                         TextButton(onClick = { activeModal = "edit" }) {
                             Text("Edit Name & Phone Number", color = MsRed)
                         }
+                        TextButton(onClick = { activeModal = "password" }) {
+                            Text("Change Password", color = MsRed)
+                        }
                     }
                 },
                 confirmButton = {
@@ -456,6 +460,103 @@ fun ProfileScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { activeModal = null }) { Text("Cancel", color = MsTextSecondary) }
+                }
+            )
+        }
+
+        "password" -> {
+            var currentPw by remember { mutableStateOf("") }
+            var newPw by remember { mutableStateOf("") }
+            var confirmPw by remember { mutableStateOf("") }
+            var pwError by remember { mutableStateOf<String?>(null) }
+            var pwSubmitting by remember { mutableStateOf(false) }
+
+            AlertDialog(
+                onDismissRequest = { if (!pwSubmitting) activeModal = null },
+                containerColor = MsBgSecondary,
+                title = { Text("Change Password", color = MsTextPrimary) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = currentPw,
+                            onValueChange = { currentPw = it; pwError = null },
+                            label = { Text("Current Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MsRed,
+                                unfocusedBorderColor = MsBorder,
+                                focusedTextColor = MsTextPrimary,
+                                unfocusedTextColor = MsTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newPw,
+                            onValueChange = { newPw = it; pwError = null },
+                            label = { Text("New Password (8+ chars)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MsRed,
+                                unfocusedBorderColor = MsBorder,
+                                focusedTextColor = MsTextPrimary,
+                                unfocusedTextColor = MsTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = confirmPw,
+                            onValueChange = { confirmPw = it; pwError = null },
+                            label = { Text("Confirm New Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MsRed,
+                                unfocusedBorderColor = MsBorder,
+                                focusedTextColor = MsTextPrimary,
+                                unfocusedTextColor = MsTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (pwError != null) {
+                            Text(
+                                text = pwError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MsRed
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !pwSubmitting,
+                        onClick = {
+                            when {
+                                currentPw.isBlank() -> pwError = "Enter your current password"
+                                newPw.length < 8 -> pwError = "New password must be at least 8 characters"
+                                newPw != confirmPw -> pwError = "New passwords do not match"
+                                else -> {
+                                    pwSubmitting = true
+                                    viewModel.changePassword(currentPw, newPw) { result ->
+                                        pwSubmitting = false
+                                        result
+                                            .onSuccess { activeModal = null }
+                                            .onFailure { err -> pwError = err.message ?: "Failed to update password" }
+                                    }
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                    ) {
+                        Text(if (pwSubmitting) "Updating…" else "Update", color = MsTextPrimary)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !pwSubmitting,
+                        onClick = { activeModal = null }
+                    ) { Text("Cancel", color = MsTextSecondary) }
                 }
             )
         }

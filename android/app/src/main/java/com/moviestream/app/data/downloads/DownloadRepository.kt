@@ -28,18 +28,23 @@ class DownloadRepository(
         subtitle: String,
         posterUrl: String,
         downloadUrl: String,
-        filename: String
+        filename: String,
+        expectedSizeBytes: Long = 0L
     ): LocalDownloadItem {
         val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val request = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
             setTitle(title)
             setDescription("MovieStream offline download")
+            setMimeType("video/mp4")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalFilesDir(context, Environment.DIRECTORY_MOVIES, safeName)
             setAllowedOverMetered(!tokenStore.wifiOnlyDownloads)
             setAllowedOverRoaming(false)
-            tokenStore.accessToken?.let { token ->
-                addRequestHeader("Authorization", "Bearer $token")
+            // Signed /api/download?ticket=... links are self-authenticating; attach Bearer only otherwise
+            if (!downloadUrl.contains("ticket=")) {
+                tokenStore.accessToken?.let { token ->
+                    addRequestHeader("Authorization", "Bearer $token")
+                }
             }
         }
 
@@ -54,7 +59,8 @@ class DownloadRepository(
             filename = safeName,
             downloadManagerId = dmId,
             status = if (dmId > 0) "downloading" else "failed",
-            progressPercent = 0
+            progressPercent = 0,
+            totalBytes = expectedSizeBytes.coerceAtLeast(0L)
         )
 
         val current = tokenStore.getDownloads().filterNot { it.contentId == contentId }
@@ -79,7 +85,8 @@ class DownloadRepository(
 
                     val statusCode = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
                     val downloaded = if (downloadedIdx >= 0) cursor.getLong(downloadedIdx) else 0L
-                    val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else 0L
+                    val reportedTotal = if (totalIdx >= 0) cursor.getLong(totalIdx) else 0L
+                    val total = if (reportedTotal > 0L) reportedTotal else item.totalBytes
                     val localUri = if (uriIdx >= 0) cursor.getString(uriIdx) else item.localUri
 
                     val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else item.progressPercent

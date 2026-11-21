@@ -6,6 +6,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val localPropertiesFile = rootProject.file("local.properties")
+val localProperties = Properties().apply {
+    if (localPropertiesFile.exists()) {
+        localPropertiesFile.inputStream().use { load(it) }
+    }
+}
+
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -13,10 +20,13 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-// Configure your deployed MovieStream backend URL via -PMOVIESTREAM_API_BASE_URL=... or local.properties
-val apiBaseUrl: String = (project.findProperty("MOVIESTREAM_API_BASE_URL") as String?)
-    ?.trimEnd('/')
+// Configure your deployed MovieStream backend URL via -PMOVIESTREAM_API_BASE_URL=... or android/local.properties
+val rawApiBaseUrl: String = (project.findProperty("MOVIESTREAM_API_BASE_URL") as String?)
+    ?.takeIf { it.isNotBlank() }
+    ?: localProperties.getProperty("MOVIESTREAM_API_BASE_URL")?.takeIf { it.isNotBlank() }
     ?: "https://ais-pre-36bfs6227trhse66lo2pd6-859467783471.europe-west2.run.app"
+
+val apiBaseUrl: String = rawApiBaseUrl.trim().trimEnd('/').replace("\"", "")
 
 android {
     namespace = "com.moviestream.app"
