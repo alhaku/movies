@@ -90,13 +90,65 @@ export function mobileOptions(request?: Request): Response {
 }
 
 /**
+ * Resolves the reachable origin of the actual incoming mobile API request
+ * (`x-forwarded-host` -> `host` -> `request.url`) so Android clients connected to
+ * Vercel, AI Studio Preview, a custom domain, or local dev always receive asset,
+ * stream, and download URLs on the exact host they successfully reached.
+ */
+export function getMobileRequestOrigin(request: Request): string {
+  try {
+    const forwardedHost = request.headers
+      .get("x-forwarded-host")
+      ?.split(",")[0]
+      ?.trim()
+      ?.replace(/^https?:\/\//i, "");
+    const hostHeader = request.headers.get("host")?.split(",")[0]?.trim();
+    const rawHost = forwardedHost || hostHeader;
+
+    if (rawHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+      const hostOnly = (rawHost.split(":")[0] ?? rawHost).toLowerCase();
+      const isLocal =
+        hostOnly === "localhost" ||
+        hostOnly === "127.0.0.1" ||
+        hostOnly === "10.0.2.2" ||
+        hostOnly === "0.0.0.0" ||
+        hostOnly.endsWith(".local");
+      const rawProto = request.headers
+        .get("x-forwarded-proto")
+        ?.split(",")[0]
+        ?.trim()
+        .toLowerCase();
+      const proto = isLocal
+        ? rawProto === "https"
+          ? "https"
+          : "http"
+        : rawProto === "http" && hostOnly.startsWith("192.168.")
+          ? "http"
+          : "https";
+      const normalizedHost = proto === "https" && rawHost.endsWith(":80") ? hostOnly : rawHost;
+      return new URL(`${proto}://${normalizedHost}`).origin;
+    }
+
+    const parsed = new URL(request.url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    // fall back to configured public site origin below
+  }
+
+  return getPublicSiteOrigin(request);
+}
+
+/**
  * Resolves a relative API/asset path (e.g. `/api/yocinema/image?...`) to an absolute URL
- * so native mobile HTTP clients (Coil, Media3 ExoPlayer, DownloadManager) can fetch it directly.
+ * so native mobile HTTP clients (Coil, Media3 ExoPlayer, DownloadManager) can fetch it directly
+ * from the same host they are connected to.
  */
 export function resolveMobileAssetUrl(rawUrl: string | null | undefined, request: Request): string {
   if (!rawUrl) return "";
   if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
-  const origin = getPublicSiteOrigin(request);
+  const origin = getMobileRequestOrigin(request);
   return `${origin}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
 }
 

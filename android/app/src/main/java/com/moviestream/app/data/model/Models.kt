@@ -60,13 +60,22 @@ data class AuthResponse(
 data class GenreDto(
     val id: String = "",
     val name: String = "",
-    val slug: String = ""
+    val slug: String = "",
+    val count: Int = 0
 )
 
 data class CategoryDto(
     val id: String = "",
     val name: String = "",
     val slug: String = ""
+)
+
+data class GenreSectionDto(
+    val id: String = "",
+    val name: String = "",
+    val slug: String = "",
+    val count: Int = 0,
+    val movies: List<MovieDto> = emptyList()
 )
 
 data class MovieDto(
@@ -139,6 +148,7 @@ data class CatalogResponse(
     val series: List<SeriesDto> = emptyList(),
     val genres: List<GenreDto> = emptyList(),
     val categories: List<CategoryDto> = emptyList(),
+    val genreSections: List<GenreSectionDto> = emptyList(),
     val plans: List<SubscriptionPlanDto> = emptyList(),
     val totalMovies: Int = 0,
     val totalSeries: Int = 0,
@@ -168,6 +178,7 @@ data class StreamRequest(
 data class StreamResponse(
     val ok: Boolean = false,
     val url: String? = null,
+    val fallbackUrl: String? = null,
     val subtitleUrl: String? = null,
     val subtitleLabel: String? = null,
     val previewRemaining: Int? = null,
@@ -219,7 +230,8 @@ data class LocalDownloadItem(
     val localUri: String? = null,
     val status: String = "downloading", // downloading | completed | failed | paused
     val progressPercent: Int = 0,
-    val totalBytes: Long = 0L
+    val totalBytes: Long = 0L,
+    val failureReason: String? = null
 )
 
 // --- Payments & Account ---

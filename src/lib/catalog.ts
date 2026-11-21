@@ -85,6 +85,14 @@ export type Movie = {
   categories: { id: string; name: string; slug: string }[];
 };
 
+export type GenreRow = {
+  id: string;
+  name: string;
+  slug: string;
+  count: number;
+  movies: Movie[];
+};
+
 export type HomepageCatalog = {
   featured: Movie | null;
   trending: Movie[];
@@ -96,6 +104,8 @@ export type HomepageCatalog = {
   horror: Movie[];
   african: Movie[];
   recommended: Movie[];
+  /** Movies dynamically grouped & sorted by YoCinema API categories/genres (most titles first). */
+  categoryRows: GenreRow[];
   totalCount: number;
 };
 

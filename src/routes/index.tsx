@@ -22,6 +22,7 @@ const EMPTY_HOME: HomepageCatalog = {
   horror: [],
   african: [],
   recommended: [],
+  categoryRows: [],
   totalCount: 0,
 };
 
@@ -72,15 +73,42 @@ function Home() {
   const { data: continueWatching = [] } = useContinueWatching();
 
   const seeAll = (search: Record<string, string>) => (
-    <Link to="/search" search={search} className="text-sm text-muted-foreground hover:text-primary">
+    <Link to="/movies" search={search} className="text-sm text-muted-foreground hover:text-primary">
       See all
     </Link>
   );
+
+  const categoryRows = rows.categoryRows ?? [];
 
   return (
     <div>
       <Hero movie={rows.featured} />
       <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
+        {categoryRows.length > 0 && (
+          <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Browse by category">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+              <Link
+                to="/movies"
+                search={{ sort: "category" }}
+                className="shrink-0 rounded-md border border-primary/50 bg-primary/15 px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-primary hover:text-primary-foreground sm:text-sm"
+              >
+                All Categories ({rows.totalCount})
+              </Link>
+              {categoryRows.map((cat) => (
+                <Link
+                  key={cat.id}
+                  to="/movies"
+                  search={{ genre: cat.slug }}
+                  className="shrink-0 rounded-md border border-border/70 bg-surface/90 px-3.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground sm:text-sm"
+                >
+                  {cat.name}
+                  <span className="ml-1.5 text-[11px] opacity-70">{cat.count}</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
+
         {continueWatching.length > 0 && (
           <MovieRow title="Continue Watching" movies={continueWatching} priority />
         )}
@@ -103,34 +131,51 @@ function Home() {
           defer
           action={seeAll({ sort: "popular" })}
         />
-        <MovieRow
-          title="Action"
-          movies={rows.action}
-          loading={isLoading}
-          defer
-          action={seeAll({ genre: "action" })}
-        />
-        <MovieRow
-          title="Comedy"
-          movies={rows.comedy}
-          loading={isLoading}
-          defer
-          action={seeAll({ genre: "comedy" })}
-        />
-        <MovieRow
-          title="Romance"
-          movies={rows.romance}
-          loading={isLoading}
-          defer
-          action={seeAll({ genre: "romance" })}
-        />
-        <MovieRow
-          title="Horror"
-          movies={rows.horror}
-          loading={isLoading}
-          defer
-          action={seeAll({ genre: "horror" })}
-        />
+
+        {categoryRows.length > 0 ? (
+          categoryRows.map((cat) => (
+            <MovieRow
+              key={cat.id}
+              title={cat.name}
+              movies={cat.movies}
+              loading={isLoading}
+              defer
+              action={seeAll({ genre: cat.slug })}
+            />
+          ))
+        ) : (
+          <>
+            <MovieRow
+              title="Action"
+              movies={rows.action}
+              loading={isLoading}
+              defer
+              action={seeAll({ genre: "action" })}
+            />
+            <MovieRow
+              title="Comedy"
+              movies={rows.comedy}
+              loading={isLoading}
+              defer
+              action={seeAll({ genre: "comedy" })}
+            />
+            <MovieRow
+              title="Romance"
+              movies={rows.romance}
+              loading={isLoading}
+              defer
+              action={seeAll({ genre: "romance" })}
+            />
+            <MovieRow
+              title="Horror"
+              movies={rows.horror}
+              loading={isLoading}
+              defer
+              action={seeAll({ genre: "horror" })}
+            />
+          </>
+        )}
+
         <MovieRow
           title="African Movies"
           movies={rows.african}

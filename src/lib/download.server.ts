@@ -521,10 +521,11 @@ export async function serveDownloadRequest(
     // For YOCINEMA, fetchYocinemaAsset attaches X-API-Key to
     //   /movies/{id}/download.mp4?type=translated (or /episodes/{s}/{e}/download.mp4?type=translated),
     // strips X-API-Key on the 307 CDN redirect, and streams the full MP4 body without RAM buffering.
+    const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
     let upstream = resolved.requiresYocinemaKey
-      ? await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal)
+      ? await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod)
       : await fetch(resolved.upstreamUrl, {
-          method: request.method === "HEAD" ? "HEAD" : "GET",
+          method: reqMethod,
           headers: extraHeaders,
           redirect: "follow",
           signal: request.signal,
@@ -544,9 +545,9 @@ export async function serveDownloadRequest(
         );
       }
       upstream = fallback.requiresYocinemaKey
-        ? await fetchYocinemaAsset(fallback.upstreamUrl, extraHeaders, request.signal)
+        ? await fetchYocinemaAsset(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod)
         : await fetch(fallback.upstreamUrl, {
-            method: request.method === "HEAD" ? "HEAD" : "GET",
+            method: reqMethod,
             headers: extraHeaders,
             redirect: "follow",
             signal: request.signal,
@@ -566,7 +567,11 @@ export async function serveDownloadRequest(
     }
 
     const headers = new Headers();
-    headers.set("Content-Type", upstreamCt || resolved.contentType || "video/mp4");
+    const resolvedCt =
+      !upstreamCt || upstreamCt.toLowerCase().includes("application/octet-stream")
+        ? "video/mp4"
+        : upstreamCt;
+    headers.set("Content-Type", resolvedCt);
     headers.set("Content-Disposition", buildContentDisposition(filename));
     headers.set("Accept-Ranges", "bytes");
     headers.set("Cache-Control", "no-store");

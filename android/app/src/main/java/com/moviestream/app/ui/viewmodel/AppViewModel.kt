@@ -38,6 +38,7 @@ data class AppUiState(
     val hasMoreMovies: Boolean = false,
     val isLoadingMoreMovies: Boolean = false,
     val selectedMovieGenre: String? = null,
+    val selectedMovieSort: String = "latest",
     val browseSeries: List<SeriesDto> = emptyList(),
     val browseSeriesPage: Int = 1,
     val hasMoreSeries: Boolean = false,
@@ -50,7 +51,7 @@ data class AppUiState(
     val downloads: List<LocalDownloadItem> = emptyList(),
     val paymentFlow: PaymentFlowState = PaymentFlowState(),
     val snackbarMessage: String? = null,
-    val wifiOnlyDownloads: Boolean = true,
+    val wifiOnlyDownloads: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
     val videoQuality: String = "Auto (HD)"
 )
@@ -174,7 +175,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectMovieGenre(genreSlug: String?) {
         if (_uiState.value.selectedMovieGenre == genreSlug) return
-        if (genreSlug == null) {
+        val currentSort = _uiState.value.selectedMovieSort
+        if (genreSlug == null && currentSort == "latest") {
             val homeCatalog = _uiState.value.catalog
             _uiState.update {
                 it.copy(
@@ -188,9 +190,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val immediateLocal = _uiState.value.catalog.movies.filter { m ->
-            m.genres.any { it.slug == genreSlug }
+        val immediateLocal = if (genreSlug != null) {
+            val fromSection = _uiState.value.catalog.genreSections
+                .firstOrNull { it.slug.equals(genreSlug, ignoreCase = true) }
+                ?.movies
+                .orEmpty()
+            fromSection.ifEmpty {
+                _uiState.value.catalog.movies.filter { m ->
+                    m.genres.any { it.slug.equals(genreSlug, ignoreCase = true) }
+                }
+            }
+        } else {
+            _uiState.value.catalog.movies
         }
+
         _uiState.update {
             it.copy(
                 selectedMovieGenre = genreSlug,
@@ -201,10 +214,58 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            repository.loadMoviesPage(page = 1, limit = 24, genre = genreSlug)
+            repository.loadMoviesPage(page = 1, limit = 24, genre = genreSlug, sort = currentSort)
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedMovieGenre != genreSlug) return@update state
+                        if (state.selectedMovieGenre != genreSlug || state.selectedMovieSort != currentSort) {
+                            return@update state
+                        }
+                        state.copy(
+                            browseMovies = res.movies,
+                            browseMoviesPage = 1,
+                            hasMoreMovies = res.hasMoreMovies || res.totalMovies > res.movies.size,
+                            isLoadingMoreMovies = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingMoreMovies = false, hasMoreMovies = false) }
+                }
+        }
+    }
+
+    fun selectMovieSort(sort: String) {
+        if (_uiState.value.selectedMovieSort == sort) return
+        val currentGenre = _uiState.value.selectedMovieGenre
+        if (currentGenre == null && sort == "latest") {
+            val homeCatalog = _uiState.value.catalog
+            _uiState.update {
+                it.copy(
+                    selectedMovieSort = sort,
+                    browseMovies = homeCatalog.movies,
+                    browseMoviesPage = 1,
+                    hasMoreMovies = homeCatalog.hasMoreMovies || homeCatalog.totalMovies > homeCatalog.movies.size,
+                    isLoadingMoreMovies = false
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                selectedMovieSort = sort,
+                browseMoviesPage = 1,
+                hasMoreMovies = true,
+                isLoadingMoreMovies = true
+            )
+        }
+        viewModelScope.launch {
+            repository.loadMoviesPage(page = 1, limit = 24, genre = currentGenre, sort = sort)
+                .onSuccess { res ->
+                    _uiState.update { state ->
+                        if (state.selectedMovieGenre != currentGenre || state.selectedMovieSort != sort) {
+                            return@update state
+                        }
                         state.copy(
                             browseMovies = res.movies,
                             browseMoviesPage = 1,
@@ -224,13 +285,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (snapshot.isLoadingMoreMovies || !snapshot.hasMoreMovies) return
         val nextPage = snapshot.browseMoviesPage + 1
         val genre = snapshot.selectedMovieGenre
+        val sort = snapshot.selectedMovieSort
 
         _uiState.update { it.copy(isLoadingMoreMovies = true) }
         viewModelScope.launch {
-            repository.loadMoviesPage(page = nextPage, limit = 24, genre = genre)
+            repository.loadMoviesPage(page = nextPage, limit = 24, genre = genre, sort = sort)
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedMovieGenre != genre) return@update state
+                        if (state.selectedMovieGenre != genre || state.selectedMovieSort != sort) {
+                            return@update state
+                        }
                         val merged = (state.browseMovies + res.movies).distinctBy { it.id }
                         state.copy(
                             browseMovies = merged,
@@ -653,6 +717,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findMovieBySlug(slug: String): MovieDto? =
         _uiState.value.catalog.movies.firstOrNull { it.slug == slug || it.id == slug }
+            ?: _uiState.value.catalog.genreSections
+                .asSequence()
+                .flatMap { it.movies.asSequence() }
+                .firstOrNull { it.slug == slug || it.id == slug }
             ?: _uiState.value.browseMovies.firstOrNull { it.slug == slug || it.id == slug }
             ?: _uiState.value.searchMovies.firstOrNull { it.slug == slug || it.id == slug }
 

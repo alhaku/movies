@@ -8,12 +8,75 @@ import {
   hasGenre,
   normaliseMovie,
   type CatalogSummary,
+  type GenreRow,
   type HomepageCatalog,
   type Movie,
   type PaginatedMoviesResult,
 } from "./catalog";
 
 const ROW_CAP = 18;
+
+/** Returns the primary YoCinema API category/genre name used when sorting movies by category. */
+export function getPrimaryYocinemaCategory(movie: Movie): string {
+  const first = movie.genres
+    .map((g) => g.name.trim())
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b))[0];
+  return first || "Uncategorized";
+}
+
+/** Sorts movies alphabetically by their primary YoCinema API category/genre, then newest & highest rated. */
+export function sortMoviesByYocinemaCategory(movies: Movie[]): Movie[] {
+  return [...movies].sort((a, b) => {
+    const catCmp = getPrimaryYocinemaCategory(a).localeCompare(getPrimaryYocinemaCategory(b));
+    if (catCmp !== 0) return catCmp;
+    const yearDiff = b.release_year - a.release_year;
+    if (yearDiff !== 0) return yearDiff;
+    const ratingDiff = b.rating - a.rating;
+    if (ratingDiff !== 0) return ratingDiff;
+    return a.title.localeCompare(b.title);
+  });
+}
+
+/** Groups movies by all synced YoCinema API categories/genres, ordered by movie count descending. */
+export function groupMoviesByYocinemaCategories(
+  movies: Movie[],
+  genres: Array<{ id: string; name: string; slug: string }>,
+  rowCap = ROW_CAP,
+): GenreRow[] {
+  const bySlug = new Map<string, { id: string; name: string; slug: string; movies: Movie[] }>();
+  for (const g of genres) {
+    bySlug.set(g.slug, { id: g.id, name: g.name, slug: g.slug, movies: [] });
+  }
+  for (const m of movies) {
+    for (const g of m.genres) {
+      let bucket = bySlug.get(g.slug);
+      if (!bucket) {
+        bucket = { id: g.id, name: g.name, slug: g.slug, movies: [] };
+        bySlug.set(g.slug, bucket);
+      }
+      bucket.movies.push(m);
+    }
+  }
+
+  return Array.from(bySlug.values())
+    .filter((b) => b.movies.length > 0)
+    .sort((a, b) => b.movies.length - a.movies.length || a.name.localeCompare(b.name))
+    .map((b) => ({
+      id: b.id,
+      name: b.name,
+      slug: b.slug,
+      count: b.movies.length,
+      movies: [...b.movies]
+        .sort(
+          (a, c) =>
+            c.release_year - a.release_year ||
+            c.rating - a.rating ||
+            c.created_at.localeCompare(a.created_at),
+        )
+        .slice(0, rowCap),
+    }));
+}
 
 /**
  * Loads the published slim movie index once on the server and caches it via SWR
@@ -38,18 +101,23 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
   );
 }
 
-/** Curated, capped homepage payload (~60-90 slim movies instead of 490+ full rows). */
+/** Curated, capped homepage payload grouped by YoCinema API categories (~60-150 slim movies instead of 490+ full rows). */
 export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomepageCatalog> => {
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
       "catalog:homepage",
       async () => {
-        const movies = await getCachedSlimMovies();
+        const [movies, genres] = await Promise.all([
+          getCachedSlimMovies(),
+          fetchCatalogGenres(),
+        ]);
         const by = (fn: (m: Movie) => boolean) => movies.filter(fn).slice(0, ROW_CAP);
         const sorted = (f: (a: Movie, b: Movie) => number) => [...movies].sort(f).slice(0, ROW_CAP);
 
         const trendingList = by((m) => hasCategory(m, "trending"));
+        const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP);
+
         return {
           featured: movies.find((m) => m.is_featured) ?? movies[0] ?? null,
           trending:
@@ -64,6 +132,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
           horror: by((m) => hasGenre(m, "horror")),
           african: by((m) => hasCategory(m, "african")),
           recommended: sorted((a, b) => b.rating - a.rating),
+          categoryRows,
           totalCount: movies.length,
         };
       },
@@ -129,7 +198,9 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
           );
         });
 
-        if (sort !== "relevance") {
+        if (sort === "category") {
+          list = sortMoviesByYocinemaCategory(list);
+        } else if (sort !== "relevance") {
           list = [...list].sort((a, b) =>
             sort === "newest"
               ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
@@ -204,7 +275,7 @@ export const fetchSimilarMovies = createServerFn({ method: "POST" })
     );
   });
 
-/** Pre-aggregated category & genre counts + cover art for /categories page (no full catalog download). */
+/** Pre-aggregated category & genre counts + cover art for /categories page (sorted by movie count descending). */
 export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
   async (): Promise<CatalogSummary> => {
     const { catalogCache } = await import("./cache.server");
@@ -218,26 +289,30 @@ export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
         ]);
 
         return {
-          categories: categories.map((c) => {
-            const list = movies.filter((m) => m.categories.some((x) => x.slug === c.slug));
-            return {
-              id: c.id,
-              name: c.name,
-              slug: c.slug,
-              count: list.length,
-              image: list[0]?.backdrop_url ?? list[0]?.poster_url ?? "",
-            };
-          }),
-          genres: genres.map((g) => {
-            const list = movies.filter((m) => m.genres.some((x) => x.slug === g.slug));
-            return {
-              id: g.id,
-              name: g.name,
-              slug: g.slug,
-              count: list.length,
-              image: list[0]?.poster_url ?? "",
-            };
-          }),
+          categories: categories
+            .map((c) => {
+              const list = movies.filter((m) => m.categories.some((x) => x.slug === c.slug));
+              return {
+                id: c.id,
+                name: c.name,
+                slug: c.slug,
+                count: list.length,
+                image: list[0]?.backdrop_url ?? list[0]?.poster_url ?? "",
+              };
+            })
+            .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+          genres: genres
+            .map((g) => {
+              const list = movies.filter((m) => m.genres.some((x) => x.slug === g.slug));
+              return {
+                id: g.id,
+                name: g.name,
+                slug: g.slug,
+                count: list.length,
+                image: list[0]?.poster_url ?? "",
+              };
+            })
+            .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
         };
       },
       { ttlMs: 120_000, staleTtlMs: 600_000 },

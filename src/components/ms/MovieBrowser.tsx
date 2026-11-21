@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Loader2, SearchX } from "lucide-react";
-import { categoriesQuery, genresQuery, type Movie } from "@/lib/catalog";
+import { catalogSummaryQuery, categoriesQuery, genresQuery, type Movie } from "@/lib/catalog";
 import { fetchPaginatedMovies } from "@/lib/catalog.functions";
 import { MovieCard, MovieCardSkeleton } from "./MovieCard";
 import { Input } from "@/components/ui/input";
@@ -20,6 +20,15 @@ export type BrowseFilters = {
 
 const ALL = "all";
 const PAGE_SIZE = 24;
+
+function primaryGenreName(m: Movie): string {
+  return (
+    m.genres
+      .map((g) => g.name.trim())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b))[0] ?? "Uncategorized"
+  );
+}
 
 export function filterMovies(movies: Movie[], f: BrowseFilters) {
   const q = (f.q ?? "").trim().toLowerCase();
@@ -42,17 +51,21 @@ export function filterMovies(movies: Movie[], f: BrowseFilters) {
   });
   const s = f.sort ?? "relevance";
   list = [...list].sort((a, b) =>
-    s === "newest"
-      ? b.release_year - a.release_year
-      : s === "oldest"
-        ? a.release_year - b.release_year
-        : s === "rating"
-          ? b.rating - a.rating
-          : s === "popular"
-            ? b.view_count - a.view_count
-            : s === "title"
-              ? a.title.localeCompare(b.title)
-              : 0,
+    s === "category"
+      ? primaryGenreName(a).localeCompare(primaryGenreName(b)) ||
+        b.release_year - a.release_year ||
+        b.rating - a.rating
+      : s === "newest"
+        ? b.release_year - a.release_year
+        : s === "oldest"
+          ? a.release_year - b.release_year
+          : s === "rating"
+            ? b.rating - a.rating
+            : s === "popular"
+              ? b.view_count - a.view_count
+              : s === "title"
+                ? a.title.localeCompare(b.title)
+                : 0,
   );
   return list;
 }
@@ -87,6 +100,12 @@ export function MovieBrowser({
 
   const { data: genres = [] } = useQuery(genresQuery());
   const { data: categories = [] } = useQuery(categoriesQuery());
+  const { data: summary } = useQuery(catalogSummaryQuery());
+  const activeGenres = useMemo(() => {
+    const fromSummary = (summary?.genres ?? []).filter((g) => g.count > 0);
+    if (fromSummary.length > 0) return fromSummary;
+    return genres.map((g) => ({ id: g.id, name: g.name, slug: g.slug, count: 0 }));
+  }, [summary, genres]);
 
   const {
     data,
@@ -153,6 +172,44 @@ export function MovieBrowser({
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 md:px-8">
+      {activeGenres.length > 0 && (
+        <div
+          className="mb-4 flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none"
+          role="tablist"
+          aria-label="YoCinema categories"
+        >
+          <button
+            type="button"
+            onClick={() => set("genre", ALL)}
+            className={`shrink-0 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+              !filters.genre
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-border/70 bg-surface text-muted-foreground hover:border-primary/60 hover:text-foreground"
+            }`}
+          >
+            All Categories
+          </button>
+          {activeGenres.map((g) => {
+            const active = filters.genre === g.slug;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => set("genre", active ? ALL : g.slug)}
+                className={`shrink-0 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors sm:text-sm ${
+                  active
+                    ? "border-primary bg-primary text-primary-foreground font-semibold"
+                    : "border-border/70 bg-surface text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                }`}
+              >
+                {g.name}
+                {g.count > 0 && <span className="ml-1.5 text-[11px] opacity-75">{g.count}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:mb-8 sm:grid-cols-3 sm:gap-3 lg:grid-cols-[2fr_repeat(5,1fr)]">
         {showQuery ? (
           <Input
@@ -172,9 +229,9 @@ export function MovieBrowser({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>All genres</SelectItem>
-            {genres.map((g) => (
+            {activeGenres.map((g) => (
               <SelectItem key={g.id} value={g.slug}>
-                {g.name}
+                {g.name}{g.count > 0 ? ` (${g.count})` : ""}
               </SelectItem>
             ))}
           </SelectContent>
@@ -224,6 +281,7 @@ export function MovieBrowser({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="relevance">Relevance</SelectItem>
+            <SelectItem value="category">Category (YoCinema)</SelectItem>
             <SelectItem value="newest">Newest</SelectItem>
             <SelectItem value="oldest">Oldest</SelectItem>
             <SelectItem value="rating">Top rated</SelectItem>

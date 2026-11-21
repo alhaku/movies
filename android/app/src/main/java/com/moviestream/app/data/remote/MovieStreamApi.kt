@@ -37,6 +37,7 @@ interface MovieStreamApi {
         @Query("q") query: String? = null,
         @Query("genre") genre: String? = null,
         @Query("category") category: String? = null,
+        @Query("sort") sort: String? = null,
         @Query("page") page: Int? = null,
         @Query("limit") limit: Int? = null
     ): Response<CatalogResponse>

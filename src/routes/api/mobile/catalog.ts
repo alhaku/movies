@@ -6,8 +6,12 @@ import {
   matchesIfNoneMatch,
 } from "@/lib/cache.server";
 import { MOVIE_CARD_SELECT, MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
-import { getPublicSiteOrigin } from "@/lib/env.server";
-import { mobileJson, mobileOptions, resolveMobileAssetUrl } from "@/lib/mobile-auth.server";
+import {
+  getMobileRequestOrigin,
+  mobileJson,
+  mobileOptions,
+  resolveMobileAssetUrl,
+} from "@/lib/mobile-auth.server";
 
 const SERIES_LIST_SELECT =
   "id,slug,title,description,release_year,age_rating,rating,genre,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,created_at,episodes(id,series_id,season_number,episode_number,title,duration_minutes,thumbnail_url)";
@@ -65,13 +69,14 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         const q = u.searchParams.get("q")?.trim().toLowerCase() ?? "";
         const genreSlug = u.searchParams.get("genre")?.trim().toLowerCase() ?? "";
         const categorySlug = u.searchParams.get("category")?.trim().toLowerCase() ?? "";
+        const sort = u.searchParams.get("sort")?.trim().toLowerCase() ?? "";
         const page = parsePositiveInt(u.searchParams.get("page"), 1, 500);
         const limit = parsePositiveInt(
           u.searchParams.get("limit"),
           type === "home" ? 40 : 24,
           120,
         );
-        const assetOrigin = getPublicSiteOrigin(request);
+        const assetOrigin = getMobileRequestOrigin(request);
 
         const mapMovie = (row: unknown) => {
           const m = normaliseMovie(row);
@@ -189,12 +194,13 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           return buildCachedCatalogResponse({ plans }, request, 120, 300, 900);
         }
 
-        // Cache pre-filtered, paginated response per normalized query key + asset origin
+        // Cache pre-filtered, paginated response per normalized query key + connected asset origin
         const responseCacheKey = `mobile:resp:${assetOrigin}:${JSON.stringify([
           type,
           q,
           genreSlug,
           categorySlug,
+          sort,
           page,
           limit,
         ])}`;
@@ -240,8 +246,9 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               { ttlMs: 60_000, staleTtlMs: 300_000 },
             );
 
+            const allMappedMovies = type === "series" ? [] : snapshot.moviesRaw.map(mapMovie);
             const isFiltering = Boolean(q || genreSlug || categorySlug);
-            let movies = type === "series" ? [] : snapshot.moviesRaw.map(mapMovie);
+            let movies = allMappedMovies;
             let series =
               type === "movies"
                 ? []
@@ -294,8 +301,92 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               });
             }
 
+            if (sort) {
+              const primaryGenre = (m: (typeof movies)[number]) =>
+                m.genres
+                  .map((g) => g.name.trim())
+                  .filter(Boolean)
+                  .sort((a, b) => a.localeCompare(b))[0] ?? "Uncategorized";
+
+              movies = [...movies].sort((a, b) =>
+                sort === "category"
+                  ? primaryGenre(a).localeCompare(primaryGenre(b)) ||
+                    b.release_year - a.release_year ||
+                    b.rating - a.rating
+                  : sort === "newest" || sort === "latest"
+                    ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
+                    : sort === "rating"
+                      ? b.rating - a.rating
+                      : sort === "popular"
+                        ? b.view_count - a.view_count
+                        : sort === "title"
+                          ? a.title.localeCompare(b.title)
+                          : 0,
+              );
+            }
+
             const totalMovies = isFiltering ? movies.length : snapshot.totalMoviesAll;
             const totalSeries = isFiltering ? series.length : snapshot.totalSeriesAll;
+
+            const includeTaxonomy = type === "home" && page === 1;
+
+            // Build YoCinema API category counts + per-category movie rows for Home
+            let sortedGenres: Array<{ id: string; name: string; slug: string; count: number }> = [];
+            let genreSections: Array<{
+              id: string;
+              name: string;
+              slug: string;
+              count: number;
+              movies: typeof allMappedMovies;
+            }> = [];
+
+            if (includeTaxonomy) {
+              const buckets = new Map<
+                string,
+                { id: string; name: string; slug: string; movies: typeof allMappedMovies }
+              >();
+              for (const g of snapshot.genres) {
+                buckets.set(g.slug, { id: g.id, name: g.name, slug: g.slug, movies: [] });
+              }
+              for (const m of allMappedMovies) {
+                for (const g of m.genres) {
+                  let bucket = buckets.get(g.slug);
+                  if (!bucket) {
+                    bucket = { id: g.id, name: g.name, slug: g.slug, movies: [] };
+                    buckets.set(g.slug, bucket);
+                  }
+                  bucket.movies.push(m);
+                }
+              }
+
+              const orderedBuckets = Array.from(buckets.values()).sort(
+                (a, b) => b.movies.length - a.movies.length || a.name.localeCompare(b.name),
+              );
+
+              sortedGenres = orderedBuckets.map((b) => ({
+                id: b.id,
+                name: b.name,
+                slug: b.slug,
+                count: b.movies.length,
+              }));
+
+              genreSections = orderedBuckets
+                .filter((b) => b.movies.length > 0)
+                .map((b) => ({
+                  id: b.id,
+                  name: b.name,
+                  slug: b.slug,
+                  count: b.movies.length,
+                  movies: [...b.movies]
+                    .sort(
+                      (a, c) =>
+                        c.release_year - a.release_year ||
+                        c.rating - a.rating ||
+                        c.created_at.localeCompare(a.created_at),
+                    )
+                    .slice(0, 15),
+                }));
+            }
 
             const offset = (page - 1) * limit;
             if (type === "home") {
@@ -310,12 +401,12 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               }
             }
 
-            const includeTaxonomy = type === "home" && page === 1;
             return {
               movies,
               series,
-              genres: includeTaxonomy ? snapshot.genres : [],
+              genres: includeTaxonomy ? sortedGenres : [],
               categories: includeTaxonomy ? snapshot.categories : [],
+              genreSections: includeTaxonomy ? genreSections : [],
               plans: includeTaxonomy ? snapshot.plans : [],
               totalMovies,
               totalSeries,

@@ -9,8 +9,13 @@ import {
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
 
-function appendStreamToken(rawUrl: string, token: string, audioType: "translated" | "original"): string {
-  const u = new URL(rawUrl);
+function appendStreamToken(
+  rawUrl: string,
+  token: string,
+  audioType: "translated" | "original",
+  baseUrl?: string,
+): string {
+  const u = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
   u.searchParams.set("streamToken", token);
   if (!u.searchParams.has("type")) u.searchParams.set("type", audioType);
   return u.toString();
@@ -86,21 +91,36 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
         }
 
+        // Resolve movie UUID defensively even if a client passes a slug
+        let resolvedMovieId = body.movieId ?? null;
+        let movieRowFallback: { id: string; yocinema_id: string | null } | null = null;
+        if (resolvedMovieId && !/^[0-9a-f-]{36}$/i.test(resolvedMovieId)) {
+          const { data: bySlug } = await supabaseAdmin
+            .from("movies")
+            .select("id, yocinema_id")
+            .eq("slug", resolvedMovieId)
+            .maybeSingle();
+          if (bySlug) {
+            resolvedMovieId = bySlug.id;
+            movieRowFallback = bySlug;
+          }
+        }
+
         const q = supabaseAdmin.from("media_sources").select("*");
         const { data: src } = await (
-          body.movieId ? q.eq("movie_id", body.movieId) : q.eq("episode_id", body.episodeId!)
+          resolvedMovieId ? q.eq("movie_id", resolvedMovieId) : q.eq("episode_id", body.episodeId!)
         ).maybeSingle();
 
         // Fallback to yocinema_id on movies or episodes/series when media_sources row is not yet populated
-        let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
+        let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? movieRowFallback?.yocinema_id ?? null;
         let yocinemaSeason: number | null = src?.yocinema_season ?? null;
         let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-        if (!yocinemaMovieId && body.movieId) {
+        if (!yocinemaMovieId && resolvedMovieId) {
           const { data: movieRow } = await supabaseAdmin
             .from("movies")
             .select("yocinema_id")
-            .eq("id", body.movieId)
+            .eq("id", resolvedMovieId)
             .maybeSingle();
           if (movieRow?.yocinema_id) {
             yocinemaMovieId = movieRow.yocinema_id;
@@ -120,10 +140,15 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         if (!src && !yocinemaMovieId) {
-          return mobileJson({ ok: false, reason: "not-found" }, 404, request);
+          return mobileJson(
+            { ok: false, reason: "not-found", message: "No playable stream found for this title." },
+            404,
+            request,
+          );
         }
 
         let url = src?.video_url ?? "";
+        let fallbackUrl: string | null = null;
         let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
 
         if (yocinemaMovieId) {
@@ -140,9 +165,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
             );
           }
           provider = "yocinema";
+          const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
 
           if (!premium) {
-            const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
             const ticketTtl = Math.max(
               25,
               Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
@@ -151,6 +176,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
               yocinemaId: yocinemaMovieId,
               season: yocinemaSeason,
               episode: yocinemaEpisode,
+              audioType: "translated",
               userId: authUser.userId,
               isFreePreview: true,
               exp: Math.floor(Date.now() / 1000) + ticketTtl,
@@ -160,11 +186,27 @@ export const Route = createFileRoute("/api/mobile/stream")({
               request,
             );
           } else {
+            let audioType: "translated" | "original" = "translated";
+            const buildProxyUrl = (chosenAudio: "translated" | "original") => {
+              const ticket = signPlaybackTicket({
+                yocinemaId: yocinemaMovieId!,
+                season: yocinemaSeason,
+                episode: yocinemaEpisode,
+                audioType: chosenAudio,
+                userId: authUser.userId,
+                isFreePreview: false,
+                exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
+              });
+              return resolveMobileAssetUrl(
+                `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`,
+                request,
+              );
+            };
+
             try {
               const isEp = yocinemaSeason != null && yocinemaEpisode != null;
               const { streamToken } = await yo.createStreamToken(yocinemaMovieId);
 
-              let audioType: "translated" | "original" = "translated";
               let streamMeta = await (
                 isEp
                   ? yo.getEpisodeStream(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, "translated")
@@ -189,21 +231,23 @@ export const Route = createFileRoute("/api/mobile/stream")({
                   ? yo.buildEpisodePlayUrl(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, audioType)
                   : yo.buildPlayUrl(yocinemaMovieId, audioType));
 
-              url = appendStreamToken(basePlay, streamToken, audioType);
+              const yoOrigin = new URL(yo.yocinemaBaseUrl()).origin;
+              const directUrl = appendStreamToken(basePlay, streamToken, audioType, yoOrigin);
+              const proxyUrl = buildProxyUrl(audioType);
+
+              // Android network_security_config forbids cleartext http:// streams.
+              // Always prefer our HTTPS signed proxy as primary if the upstream URL is cleartext,
+              // and always include proxyUrl as fallbackUrl when directUrl is HTTPS.
+              if (directUrl.startsWith("https://")) {
+                url = directUrl;
+                fallbackUrl = proxyUrl;
+              } else {
+                url = proxyUrl;
+                fallbackUrl = null;
+              }
             } catch {
-              const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
-              const ticket = signPlaybackTicket({
-                yocinemaId: yocinemaMovieId,
-                season: yocinemaSeason,
-                episode: yocinemaEpisode,
-                userId: authUser.userId,
-                isFreePreview: false,
-                exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
-              });
-              url = resolveMobileAssetUrl(
-                `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`,
-                request,
-              );
+              url = buildProxyUrl(audioType);
+              fallbackUrl = null;
             }
           }
         } else if (src) {
@@ -229,20 +273,24 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         if (!url) {
-          return mobileJson({ ok: false, reason: "not-found" }, 404, request);
+          return mobileJson(
+            { ok: false, reason: "not-found", message: "No playable stream found for this title." },
+            404,
+            request,
+          );
         }
 
-        if (body.movieId && premium) {
+        if (resolvedMovieId && premium) {
           const { data: m } = await supabaseAdmin
             .from("movies")
             .select("view_count")
-            .eq("id", body.movieId)
+            .eq("id", resolvedMovieId)
             .maybeSingle();
           if (m) {
             await supabaseAdmin
               .from("movies")
               .update({ view_count: m.view_count + 1 })
-              .eq("id", body.movieId);
+              .eq("id", resolvedMovieId);
           }
         }
 
@@ -250,6 +298,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           {
             ok: true,
             url: resolveMobileAssetUrl(url, request),
+            fallbackUrl: fallbackUrl ? resolveMobileAssetUrl(fallbackUrl, request) : null,
             subtitleUrl: src?.subtitle_url ? resolveMobileAssetUrl(src.subtitle_url, request) : null,
             subtitleLabel: src?.subtitle_label ?? null,
             previewRemaining,

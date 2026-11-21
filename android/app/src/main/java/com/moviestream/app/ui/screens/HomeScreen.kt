@@ -82,6 +82,7 @@ fun HomeScreen(
     onProfileClick: () -> Unit,
     onSeeAllMovies: () -> Unit,
     onSeeAllSeries: () -> Unit,
+    onSeeCategory: (String) -> Unit = { onSeeAllMovies() },
     onMovieClick: (MovieDto) -> Unit,
     onSeriesClick: (SeriesDto) -> Unit,
     onWatchMovie: (MovieDto) -> Unit,
@@ -104,10 +105,27 @@ fun HomeScreen(
     val popular = remember(movies) { movies.sortedByDescending { it.viewCount }.take(15) }
     val latest = remember(movies) { movies.sortedByDescending { it.releaseYear }.take(15) }
     val topRated = remember(movies) { movies.sortedByDescending { it.rating }.take(15) }
-    val actionMovies = remember(movies) { filterByGenre(movies, "action") }
-    val comedyMovies = remember(movies) { filterByGenre(movies, "comedy") }
-    val horrorMovies = remember(movies) { filterByGenre(movies, "horror") }
-    val romanceMovies = remember(movies) { filterByGenre(movies, "romance") }
+
+    // Dynamic YoCinema API category rows (from server genreSections, with local fallback for older cache)
+    val categorySections = remember(state.catalog.genreSections, state.catalog.genres, movies) {
+        if (state.catalog.genreSections.isNotEmpty()) {
+            state.catalog.genreSections
+        } else {
+            state.catalog.genres.mapNotNull { g ->
+                val list = movies.filter { m ->
+                    m.genres.any { it.slug.equals(g.slug, ignoreCase = true) }
+                }.take(15)
+                if (list.isEmpty()) null
+                else com.moviestream.app.data.model.GenreSectionDto(
+                    id = g.id,
+                    name = g.name,
+                    slug = g.slug,
+                    count = if (g.count > 0) g.count else list.size,
+                    movies = list
+                )
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -189,6 +207,31 @@ fun HomeScreen(
                 }
             }
 
+            if (categorySections.isNotEmpty()) {
+                item(key = "yocinema_categories_bar") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(categorySections, key = { "chip-${it.id}" }) { sec ->
+                            val label = if (sec.count > 0) "${sec.name} (${sec.count})" else sec.name
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MsCardBg)
+                                    .border(1.dp, MsBorder, RoundedCornerShape(8.dp))
+                                    .clickable { onSeeCategory(sec.slug) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             if (history.isNotEmpty()) {
                 item(key = "continue") {
                     ContinueWatchingRow(
@@ -207,26 +250,18 @@ fun HomeScreen(
             item(key = "latest") {
                 MovieRowSection("Latest Releases", latest, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
             }
-            if (actionMovies.isNotEmpty()) {
-                item(key = "action") {
-                    MovieRowSection("Action Movies", actionMovies, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
+
+            items(categorySections, key = { "cat-${it.id}" }) { section ->
+                if (section.movies.isNotEmpty()) {
+                    MovieRowSection(
+                        title = section.name,
+                        movies = section.movies,
+                        onSeeAll = { onSeeCategory(section.slug) },
+                        onMovieClick = onMovieClick
+                    )
                 }
             }
-            if (comedyMovies.isNotEmpty()) {
-                item(key = "comedy") {
-                    MovieRowSection("Comedy", comedyMovies, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-                }
-            }
-            if (horrorMovies.isNotEmpty()) {
-                item(key = "horror") {
-                    MovieRowSection("Horror", horrorMovies, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-                }
-            }
-            if (romanceMovies.isNotEmpty()) {
-                item(key = "romance") {
-                    MovieRowSection("Romance", romanceMovies, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-                }
-            }
+
             item(key = "top_rated") {
                 MovieRowSection("Top Rated", topRated, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
             }
@@ -242,11 +277,6 @@ fun HomeScreen(
         }
     }
 }
-
-private fun filterByGenre(movies: List<MovieDto>, keyword: String): List<MovieDto> =
-    movies.filter { m ->
-        m.genres.any { it.name.contains(keyword, ignoreCase = true) || it.slug.contains(keyword, ignoreCase = true) }
-    }.take(15)
 
 @Composable
 private fun HeroBannerCarousel(

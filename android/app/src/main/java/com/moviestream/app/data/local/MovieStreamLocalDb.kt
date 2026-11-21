@@ -10,6 +10,7 @@ import com.moviestream.app.data.model.AccountResponse
 import com.moviestream.app.data.model.CatalogResponse
 import com.moviestream.app.data.model.CategoryDto
 import com.moviestream.app.data.model.GenreDto
+import com.moviestream.app.data.model.GenreSectionDto
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
 import com.moviestream.app.data.model.SubscriptionPlanDto
@@ -116,6 +117,9 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
             if (catalog.categories.isNotEmpty()) {
                 putMetadata(db, KEY_CATEGORIES, gson.toJson(catalog.categories), now)
             }
+            if (catalog.genreSections.isNotEmpty()) {
+                putMetadata(db, KEY_GENRE_SECTIONS, gson.toJson(catalog.genreSections), now)
+            }
             if (catalog.plans.isNotEmpty()) {
                 putMetadata(db, KEY_PLANS, gson.toJson(catalog.plans), now)
             }
@@ -192,8 +196,8 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
             db.delete("series_cache", null, null)
             db.delete(
                 "metadata_cache",
-                "cache_key IN (?, ?, ?, ?)",
-                arrayOf(KEY_GENRES, KEY_CATEGORIES, KEY_PLANS, KEY_CATALOG_SYNCED_AT)
+                "cache_key IN (?, ?, ?, ?, ?)",
+                arrayOf(KEY_GENRES, KEY_CATEGORIES, KEY_GENRE_SECTIONS, KEY_PLANS, KEY_CATALOG_SYNCED_AT)
             )
             db.setTransactionSuccessful()
         } finally {
@@ -289,6 +293,15 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
             }.getOrNull()
         } ?: emptyList()
 
+        val genreSections: List<GenreSectionDto> = readMetadata(db, KEY_GENRE_SECTIONS)?.let { raw ->
+            runCatching {
+                gson.fromJson<List<GenreSectionDto>>(
+                    raw,
+                    object : TypeToken<List<GenreSectionDto>>() {}.type
+                )
+            }.getOrNull()
+        } ?: emptyList()
+
         val plans: List<SubscriptionPlanDto> = readMetadata(db, KEY_PLANS)?.let { raw ->
             runCatching {
                 gson.fromJson<List<SubscriptionPlanDto>>(
@@ -303,6 +316,7 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
             series = series,
             genres = genres,
             categories = categories,
+            genreSections = genreSections,
             plans = plans,
             totalMovies = movies.size,
             totalSeries = series.size
@@ -415,6 +429,7 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
         private const val DATABASE_VERSION = 1
         private const val KEY_GENRES = "genres"
         private const val KEY_CATEGORIES = "categories"
+        private const val KEY_GENRE_SECTIONS = "genre_sections"
         private const val KEY_PLANS = "plans"
         private const val KEY_ACCOUNT = "account_snapshot"
         private const val KEY_CATALOG_SYNCED_AT = "catalog_synced_at"

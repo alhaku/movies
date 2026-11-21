@@ -220,10 +220,12 @@ class MovieStreamRepository(
         page: Int,
         limit: Int = 24,
         genre: String? = null,
+        sort: String? = null,
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
         val normalizedGenre = genre?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-        val cacheKey = "movies:${normalizedGenre.orEmpty()}:$page:$limit"
+        val normalizedSort = sort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val cacheKey = "movies:${normalizedGenre.orEmpty()}:${normalizedSort.orEmpty()}:$page:$limit"
         if (!forceRefresh) {
             catalogQueryCache.get(cacheKey)?.let { cached ->
                 return@runCatching cached
@@ -233,6 +235,7 @@ class MovieStreamRepository(
         val res = api.getCatalog(
             type = "movies",
             genre = normalizedGenre,
+            sort = normalizedSort,
             page = page,
             limit = limit
         )
@@ -240,7 +243,7 @@ class MovieStreamRepository(
         if (!res.isSuccessful || body == null) error(extractError(res))
         catalogQueryCache.put(cacheKey, body)
 
-        if (normalizedGenre == null && body.movies.isNotEmpty()) {
+        if (normalizedGenre == null && normalizedSort == null && body.movies.isNotEmpty()) {
             val offset = (page - 1) * limit
             withContext(Dispatchers.IO) {
                 runCatching { localDb.appendMovies(body.movies, offset) }
@@ -349,7 +352,17 @@ class MovieStreamRepository(
             val res = api.authorizeStream(StreamRequest(movieId = movieId, episodeId = episodeId))
             val body = res.body()
             if (body != null) return@runCatching body
-            error(extractError(res))
+            val rawError = runCatching { res.errorBody()?.string() }.getOrNull()
+            if (!rawError.isNullOrBlank()) {
+                val parsed = runCatching { gson.fromJson(rawError, StreamResponse::class.java) }.getOrNull()
+                if (parsed != null && (!parsed.reason.isNullOrBlank() || !parsed.message.isNullOrBlank())) {
+                    return@runCatching parsed
+                }
+                val map = runCatching { gson.fromJson(rawError, Map::class.java) }.getOrNull()
+                val err = map?.get("error") as? String ?: map?.get("message") as? String
+                if (!err.isNullOrBlank()) error(err)
+            }
+            error("Stream request failed (HTTP ${res.code()})")
         }
 
     suspend fun sendPreviewBeat(action: String): Result<PreviewBeatResponse> = runCatching {
@@ -364,7 +377,17 @@ class MovieStreamRepository(
             val res = api.authorizeDownload(StreamRequest(movieId = movieId, episodeId = episodeId))
             val body = res.body()
             if (body != null) return@runCatching body
-            error(extractError(res))
+            val rawError = runCatching { res.errorBody()?.string() }.getOrNull()
+            if (!rawError.isNullOrBlank()) {
+                val parsed = runCatching { gson.fromJson(rawError, DownloadAuthResponse::class.java) }.getOrNull()
+                if (parsed != null && (!parsed.reason.isNullOrBlank() || !parsed.error.isNullOrBlank() || !parsed.message.isNullOrBlank())) {
+                    return@runCatching parsed
+                }
+                val map = runCatching { gson.fromJson(rawError, Map::class.java) }.getOrNull()
+                val err = map?.get("error") as? String ?: map?.get("message") as? String
+                if (!err.isNullOrBlank()) error(err)
+            }
+            error("Download request failed (HTTP ${res.code()})")
         }
 
     suspend fun toggleWatchlist(movieId: String): Result<AccountActionResponse> = runCatching {

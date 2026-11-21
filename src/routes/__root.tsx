@@ -43,13 +43,35 @@ function NotFoundComponent() {
   );
 }
 
+const CHUNK_RELOAD_KEY = "ms:chunk-reload-at";
+
+function isDynamicImportError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError/i.test(
+    msg,
+  );
+}
+
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const aborted = isAbortError(error);
+  const dynamicImportFailed = isDynamicImportError(error);
   useEffect(() => {
     if (aborted) return;
+    if (dynamicImportFailed && typeof window !== "undefined") {
+      try {
+        const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
+        if (Date.now() - last > 15_000) {
+          sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // fall through to error UI
+      }
+    }
     console.error(error);
-  }, [error, aborted]);
+  }, [error, aborted, dynamicImportFailed]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">

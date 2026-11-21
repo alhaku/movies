@@ -68,9 +68,10 @@ fun DownloadsScreen(
     val state by viewModel.uiState.collectAsState()
     val downloads = state.downloads
 
-    LaunchedEffect(downloads.any { it.status == "downloading" }) {
+    val hasActiveDownloads = downloads.any { it.status == "downloading" || it.status == "paused" }
+    LaunchedEffect(hasActiveDownloads) {
         viewModel.refreshDownloads()
-        while (state.downloads.any { it.status == "downloading" }) {
+        while (state.downloads.any { it.status == "downloading" || it.status == "paused" }) {
             delay(2000)
             viewModel.refreshDownloads()
         }
@@ -184,9 +185,26 @@ fun DownloadsScreen(
                                 }
                                 "failed" -> {
                                     Text(
-                                        text = "Download failed",
+                                        text = item.failureReason ?: "Download failed",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MsRed
+                                    )
+                                }
+                                "paused" -> {
+                                    LinearProgressIndicator(
+                                        progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
+                                        color = MsRed,
+                                        trackColor = MsBorder,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = item.failureReason ?: "Paused (${item.progressPercent}%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MsTextSecondary
                                     )
                                 }
                                 else -> {

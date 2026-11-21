@@ -66,7 +66,20 @@ fun MoviesBrowseScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
-    val movies = state.browseMovies.ifEmpty { state.catalog.movies }
+    val movies = if (state.selectedMovieGenre == null && state.selectedMovieSort == "latest") {
+        state.browseMovies.ifEmpty { state.catalog.movies }
+    } else {
+        state.browseMovies
+    }
+    val sortOptions = remember {
+        listOf(
+            "category" to "By Category",
+            "latest" to "Latest",
+            "rating" to "Top Rated",
+            "popular" to "Most Watched",
+            "title" to "A–Z"
+        )
+    }
 
     val shouldLoadMore by remember(movies.size, state.hasMoreMovies, state.isLoadingMoreMovies) {
         derivedStateOf {
@@ -113,19 +126,43 @@ fun MoviesBrowseScreen(
                     )
                 }
                 items(state.catalog.genres, key = { it.id }) { genre ->
+                    val label = if (genre.count > 0) "${genre.name} (${genre.count})" else genre.name
                     GenreChip(
-                        label = genre.name,
+                        label = label,
                         selected = state.selectedMovieGenre == genre.slug,
                         onClick = { viewModel.selectMovieGenre(genre.slug) }
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
         }
+
+        // Sort order strip (including sorting by YoCinema API category)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(sortOptions, key = { it.first }) { (sortKey, label) ->
+                val selected = state.selectedMovieSort == sortKey
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) MsTextPrimary else MsTextSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) MsBgSecondary else MsBgPrimary)
+                        .border(1.dp, if (selected) MsRed else MsBorder, RoundedCornerShape(8.dp))
+                        .clickable { viewModel.selectMovieSort(sortKey) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
 
         if (movies.isEmpty() && !state.isLoadingMoreMovies) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No movies found in this genre.", color = MsTextSecondary)
+                Text("No movies found in this category.", color = MsTextSecondary)
             }
         } else {
             // Adaptive grid automatically shows 3 cols on phones and 5-6 cols on tablets

@@ -132,8 +132,15 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         viewModel = viewModel,
                         onSearchClick = { navController.navigate(Routes.SEARCH) },
                         onProfileClick = { navController.navigate(Routes.PROFILE) },
-                        onSeeAllMovies = { navController.navigate(Routes.MOVIES) },
+                        onSeeAllMovies = {
+                            viewModel.selectMovieGenre(null)
+                            navController.navigate(Routes.MOVIES)
+                        },
                         onSeeAllSeries = { navController.navigate(Routes.SERIES) },
+                        onSeeCategory = { genreSlug ->
+                            viewModel.selectMovieGenre(genreSlug)
+                            navController.navigate(Routes.MOVIES)
+                        },
                         onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
                         onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
                         onWatchMovie = { m ->

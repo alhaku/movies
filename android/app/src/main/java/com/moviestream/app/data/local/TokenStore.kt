@@ -41,7 +41,7 @@ class TokenStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_REFRESH_TOKEN, value).apply()
 
     var wifiOnlyDownloads: Boolean
-        get() = prefs.getBoolean(KEY_WIFI_ONLY, true)
+        get() = prefs.getBoolean(KEY_WIFI_ONLY, false)
         set(value) = prefs.edit().putBoolean(KEY_WIFI_ONLY, value).apply()
 
     var autoPlayNextEpisode: Boolean

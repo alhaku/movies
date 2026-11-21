@@ -69,13 +69,19 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.moviestream.app.BuildConfig
 import com.moviestream.app.ui.components.SubscriptionRequiredDialog
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBorder
@@ -87,12 +93,29 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private fun resolvePlayerUrl(rawUrl: String?): String? {
+    val trimmed = rawUrl?.trim()
+    if (trimmed.isNullOrBlank()) return null
+    if (
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true) ||
+        trimmed.startsWith("content://", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+    val base = BuildConfig.API_BASE_URL.trimEnd('/')
+    val path = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+    return "$base$path"
+}
+
 /**
  * Stage 4 & Section 8: Full-screen Media3 ExoPlayer Video Player.
  *
  * Features:
  * - Connects to existing MovieStream streaming API (/api/mobile/stream & /api/preview/beat)
- * - Supports offline downloaded files when available and verified
+ * - Supports cross-protocol CDN redirects, HLS + progressive MP4 streams, and automatic HTTPS proxy fallback
+ * - Supports verified offline downloaded files with automatic online fallback
  * - Play/Pause, -10s / +10s seek, Scrub bar, Volume/Mute, Subtitles (CC), Lock, Landscape Fullscreen
  * - Resume watching & periodic watch_history sync
  * - Next Episode navigation
@@ -118,8 +141,14 @@ fun VideoPlayerScreen(
     val scope = rememberCoroutineScope()
 
     var isLoading by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
     var streamUrl by remember { mutableStateOf<String?>(null) }
+    var primaryRemoteUrl by remember { mutableStateOf<String?>(null) }
+    var fallbackRemoteUrl by remember { mutableStateOf<String?>(null) }
+    var triedPrimaryRemote by remember { mutableStateOf(false) }
+    var triedFallbackRemote by remember { mutableStateOf(false) }
+    var retryNonce by remember { mutableIntStateOf(0) }
     var subtitleUrl by remember { mutableStateOf<String?>(null) }
     var previewRemaining by remember { mutableStateOf<Int?>(null) } // null = unlimited subscriber
     var showSubscriptionModal by remember { mutableStateOf(false) }
@@ -135,15 +164,38 @@ fun VideoPlayerScreen(
     var previewStartedOnServer by remember { mutableStateOf(false) }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("MovieStreamAndroid/1.0 (Linux; Android)")
+            .setConnectTimeoutMs(25_000)
+            .setReadTimeoutMs(30_000)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+            .apply {
+                setAudioAttributes(audioAttributes, true)
+                setHandleAudioBecomingNoisy(true)
+                playWhenReady = true
+            }
     }
 
     // Authorize playback against MovieStream backend (never trusts local storage for subscription status)
-    LaunchedEffect(contentId, isEpisode) {
+    LaunchedEffect(contentId, isEpisode, retryNonce) {
         isLoading = true
+        isBuffering = false
         streamError = null
+        streamUrl = null
+        primaryRemoteUrl = null
+        fallbackRemoteUrl = null
+        triedPrimaryRemote = false
+        triedFallbackRemote = false
         showSubscriptionModal = false
         previewStartedOnServer = false
 
@@ -169,9 +221,25 @@ fun VideoPlayerScreen(
                 viewModel.downloadRepository.findCompletedLocalUri(contentId)
             } else null
 
-            streamUrl = localOffline ?: auth.url
-            subtitleUrl = auth.subtitleUrl
+            val resolvedPrimary = resolvePlayerUrl(auth.url)
+            val resolvedFallback = resolvePlayerUrl(auth.fallbackUrl)
+            val resolvedSub = resolvePlayerUrl(auth.subtitleUrl)
+
+            primaryRemoteUrl = resolvedPrimary
+            fallbackRemoteUrl = resolvedFallback
+            subtitleUrl = resolvedSub
             previewRemaining = auth.previewRemaining
+
+            val initial = localOffline ?: resolvedPrimary ?: resolvedFallback
+            if (initial.isNullOrBlank()) {
+                streamError = "No playable video source was returned for this title."
+                isLoading = false
+                return@onSuccess
+            }
+
+            triedPrimaryRemote = (initial == resolvedPrimary)
+            triedFallbackRemote = (initial == resolvedFallback)
+            streamUrl = initial
             isLoading = false
         }.onFailure { err ->
             streamError = err.message ?: "Could not connect to streaming server."
@@ -182,7 +250,13 @@ fun VideoPlayerScreen(
     // Load MediaItem into Media3 ExoPlayer once streamUrl is authorized
     LaunchedEffect(streamUrl, subtitleUrl) {
         val url = streamUrl ?: return@LaunchedEffect
+        isBuffering = true
+        streamError = null
+
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
+        if (url.contains(".m3u8", ignoreCase = true)) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
         if (!subtitleUrl.isNullOrBlank()) {
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
                 .setMimeType(MimeTypes.TEXT_VTT)
@@ -191,16 +265,60 @@ fun VideoPlayerScreen(
                 .build()
             builder.setSubtitleConfigurations(listOf(subConfig))
         }
+        exoPlayer.stop()
         exoPlayer.setMediaItem(builder.build())
-        if (startPositionSec > 0) {
-            exoPlayer.seekTo(startPositionSec * 1000L)
+        val resumeMs = if (currentPosMs > 0L) currentPosMs else startPositionSec * 1000L
+        if (resumeMs > 0L) {
+            exoPlayer.seekTo(resumeMs)
         }
+        exoPlayer.playWhenReady = !showSubscriptionModal
         exoPlayer.prepare()
     }
 
-    // Listen to ExoPlayer playback state -> start/pause server preview tracking on actual playback
+    // Auto-hide controls after 4 seconds of active playback
+    LaunchedEffect(controlsVisible, isPlaying, isLocked) {
+        if (controlsVisible && isPlaying && !isLocked) {
+            delay(4000)
+            controlsVisible = false
+        }
+    }
+
+    // Listen to ExoPlayer playback state -> handle errors with automatic fallback & preview tracking
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    isLoading = false
+                    streamError = null
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                // 1. If local offline file failed, fall back to primary authorized remote URL
+                val primary = primaryRemoteUrl
+                if (!triedPrimaryRemote && !primary.isNullOrBlank() && primary != streamUrl) {
+                    triedPrimaryRemote = true
+                    streamUrl = primary
+                    return
+                }
+                // 2. If direct upstream URL failed, fall back seamlessly to MovieStream's HTTPS proxy stream
+                val fallback = fallbackRemoteUrl
+                if (!triedFallbackRemote && !fallback.isNullOrBlank() && fallback != streamUrl) {
+                    triedFallbackRemote = true
+                    streamUrl = fallback
+                    return
+                }
+                val detail = error.cause?.localizedMessage ?: error.localizedMessage
+                streamError = if (!detail.isNullOrBlank()) {
+                    "Playback failed: $detail"
+                } else {
+                    "Unable to play this video right now. Please check your connection and retry."
+                }
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (previewRemaining != null) {
@@ -333,6 +451,7 @@ fun VideoPlayerScreen(
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = false
+                        keepScreenOn = true
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -343,7 +462,7 @@ fun VideoPlayerScreen(
             )
         }
 
-        if (isLoading) {
+        if ((isLoading || isBuffering) && streamError == null) {
             CircularProgressIndicator(
                 color = MsRed,
                 modifier = Modifier.align(Alignment.Center)
@@ -358,12 +477,20 @@ fun VideoPlayerScreen(
                     .padding(24.dp)
             ) {
                 Text(streamError!!, color = MsTextPrimary, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = onBack,
-                    colors = ButtonDefaults.buttonColors(containerColor = MsRed)
-                ) {
-                    Text("Back", color = MsTextPrimary)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = { retryNonce++ },
+                        colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                    ) {
+                        Text("Retry", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = onBack,
+                        colors = ButtonDefaults.buttonColors(containerColor = MsBorder)
+                    ) {
+                        Text("Back", color = MsTextPrimary)
+                    }
                 }
             }
         }

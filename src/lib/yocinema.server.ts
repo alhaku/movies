@@ -456,11 +456,12 @@ export function buildEpisodeDownloadUrl(
   return streamToken ? `${base}&streamToken=${encodeURIComponent(streamToken)}` : base;
 }
 
-/** Fetches a protected YOCINEMA asset (image/media), attaching X-API-Key on the first hop and following 302 redirects cleanly. */
+/** Fetches a protected YOCINEMA asset (image/media), attaching X-API-Key on the first hop and following 302/307 redirects cleanly. */
 export async function fetchYocinemaAsset(
   apiPath: string,
   extraHeaders: Record<string, string> = {},
   signal?: AbortSignal,
+  method: "GET" | "HEAD" = "GET",
 ): Promise<Response> {
   const origin = new URL(yocinemaBaseUrl()).origin;
   const targetUrl = apiPath.startsWith("http") ? apiPath : `${origin}${apiPath}`;
@@ -471,8 +472,10 @@ export async function fetchYocinemaAsset(
     headers["X-API-Key"] = getApiKey();
   }
 
-  // Handle initial request manually so we strip X-API-Key before following CDN 302 redirects
+  // Always use GET on Hop 1 with redirect: "manual" because YOCINEMA API routes resolve
+  // to CDN 302/307 redirects on GET, and we must strip X-API-Key before following CDN redirects.
   const firstInit: RequestInit = {
+    method: "GET",
     headers,
     redirect: "manual",
   };
@@ -482,10 +485,26 @@ export async function fetchYocinemaAsset(
   if (first.status >= 300 && first.status < 400) {
     const loc = first.headers.get("location");
     if (loc) {
+      await first.body?.cancel().catch(() => {});
       const resolved = new URL(loc, targetUrl).toString();
-      const followInit: RequestInit = { headers: extraHeaders, redirect: "follow" };
+      const followInit: RequestInit = {
+        method,
+        headers: extraHeaders,
+        redirect: "follow",
+      };
       if (signal) followInit.signal = signal;
-      return fetch(resolved, followInit);
+      const second = await fetch(resolved, followInit);
+      if (method === "HEAD" && (second.status === 405 || second.status === 501)) {
+        await second.body?.cancel().catch(() => {});
+        const rangeInit: RequestInit = {
+          method: "GET",
+          headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
+          redirect: "follow",
+        };
+        if (signal) rangeInit.signal = signal;
+        return fetch(resolved, rangeInit);
+      }
+      return second;
     }
   }
   return first;
