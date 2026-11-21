@@ -1,0 +1,103 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, dehydrate, hydrate } from "@tanstack/react-query";
+import { VideoPlayer } from "@/components/ms/VideoPlayer";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to, ...rest }: { children: React.ReactNode; to: string }) => (
+    <a href={to} {...rest}>{children}</a>
+  ),
+  useRouter: () => ({
+    history: { canGoBack: () => false, back: vi.fn() },
+    navigate: vi.fn(),
+  }),
+}));
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    auth: {
+      getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
+      onAuthStateChange: vi.fn().mockReturnValue({
+        data: { subscription: { unsubscribe: vi.fn() } },
+      }),
+    },
+  },
+}));
+
+describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
+  beforeEach(() => {
+    if (typeof globalThis.ResizeObserver === "undefined") {
+      globalThis.ResizeObserver = class ResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
+    document.documentElement.removeAttribute("data-player-fullscreen");
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+  });
+
+  it("falls back to true full-viewport pseudo-fullscreen and restores page state on exit", async () => {
+    const { container } = render(
+      <VideoPlayer src="https://example.com/movie.mp4" title="Test Movie" />,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    // Simulate environment where container requestFullscreen & webkitEnterFullscreen are unavailable
+    Object.defineProperty(root, "requestFullscreen", { value: undefined, configurable: true });
+
+    const fsButton = screen.getByRole("button", { name: "Enter fullscreen" });
+    fireEvent.click(fsButton);
+
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-player-fullscreen")).toBe("true");
+    });
+    expect(root.className).toContain("fixed");
+    expect(root.className).toContain("inset-0");
+
+    const exitButton = screen.getByRole("button", { name: "Exit fullscreen" });
+    fireEvent.click(exitButton);
+
+    await waitFor(() => {
+      expect(document.documentElement.hasAttribute("data-player-fullscreen")).toBe(false);
+    });
+  });
+
+  it("uses native iOS Safari webkitEnterFullscreen for premium playback when container Fullscreen API is absent", async () => {
+    const { container } = render(
+      <VideoPlayer src="https://example.com/movie.mp4" title="iOS Movie" />,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    const video = container.querySelector("video") as HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void;
+    };
+    const webkitEnter = vi.fn();
+    Object.defineProperty(root, "requestFullscreen", { value: undefined, configurable: true });
+    Object.defineProperty(video, "webkitEnterFullscreen", {
+      value: webkitEnter,
+      configurable: true,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+
+    await waitFor(() => {
+      expect(webkitEnter).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("dehydrates and rehydrates TanStack Query state cleanly via JSON for SSR hydration", () => {
+    const serverQc = new QueryClient();
+    serverQc.setQueryData(["homepage-catalog"], { featured: { id: "1", title: "Demo" } });
+
+    const serialized = JSON.stringify(dehydrate(serverQc));
+    const clientQc = new QueryClient();
+    hydrate(clientQc, JSON.parse(serialized));
+
+    expect(clientQc.getQueryData(["homepage-catalog"])).toEqual({
+      featured: { id: "1", title: "Demo" },
+    });
+  });
+});

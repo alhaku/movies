@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Play, Star } from "lucide-react";
 import type { Movie } from "@/lib/catalog";
@@ -14,7 +14,14 @@ export const MovieCard = memo(function MovieCard({
   className?: string;
   priority?: boolean;
 }) {
+  const imgRef = useRef<HTMLImageElement>(null);
   const [imgLoaded, setImgLoaded] = useState(false);
+
+  useEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setImgLoaded(true);
+    }
+  }, [movie.poster_url]);
 
   return (
     <Link
@@ -27,6 +34,7 @@ export const MovieCard = memo(function MovieCard({
     >
       {!imgLoaded && <div aria-hidden className="absolute inset-0 shimmer" />}
       <img
+        ref={imgRef}
         src={movie.poster_url}
         alt={movie.title}
         loading={priority ? "eager" : "lazy"}

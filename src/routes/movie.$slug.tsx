@@ -94,7 +94,7 @@ function MovieDetails() {
                 <Star className="size-4 fill-gold text-gold" />
                 {movie.rating.toFixed(1)}
                 {movie.imdb_rating_count > 0 && (
-                  <span className="text-xs font-normal text-muted-foreground">({movie.imdb_rating_count.toLocaleString()})</span>
+                  <span className="text-xs font-normal text-muted-foreground">({movie.imdb_rating_count.toLocaleString("en-US")})</span>
                 )}
               </span>
               <span>{movie.release_year}</span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
@@ -18,6 +18,34 @@ import { cn } from "@/lib/utils";
 type Level = { index: number; height: number };
 
 export type PreviewBeatAction = "start" | "tick" | "pause";
+
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+  webkitFullscreenEnabled?: boolean;
+};
+
+type FullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type WebKitVideoElement = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+  webkitDisplayingFullscreen?: boolean;
+  webkitSupportsFullscreen?: boolean;
+};
+
+type LockableOrientation = ScreenOrientation & {
+  lock?: (orientation: "landscape" | "portrait" | "any" | "natural") => Promise<void>;
+  unlock?: () => void;
+};
+
+function getNativeFullscreenElement(): Element | null {
+  if (typeof document === "undefined") return null;
+  const doc = document as FullscreenDocument;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
 
 function isConstrainedConnection(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -66,6 +94,9 @@ export function VideoPlayer({
   const lastKnownTimeRef = useRef(0);
   const mp4RetryCountRef = useRef(0);
   const accessTokenRef = useRef<string | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
+  const menuOpenCountRef = useRef(0);
+  const savedScrollYRef = useRef(0);
 
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -78,7 +109,10 @@ export function VideoPlayer({
   const [quality, setQuality] = useState("-1");
   const [subs, setSubs] = useState<{ id: string; label: string }[]>([]);
   const [sub, setSub] = useState("off");
-  const [full, setFull] = useState(false);
+  const [nativeFull, setNativeFull] = useState(false);
+  const [iosVideoFull, setIosVideoFull] = useState(false);
+  const [pseudoFull, setPseudoFull] = useState(false);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number } | null>(null);
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
@@ -87,6 +121,7 @@ export function VideoPlayer({
   const [ended, setEnded] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
 
+  const full = nativeFull || iosVideoFull || pseudoFull;
   const isFreePreview = previewLeft !== null;
   const locked = previewLeft !== null && previewLeft <= 0;
   const actuallyPlaying = playing && !loading && !ended && !locked;
@@ -103,6 +138,42 @@ export function VideoPlayer({
   isActuallyPlayingRef.current = actuallyPlaying;
   const isFreePreviewRef = useRef(isFreePreview);
   isFreePreviewRef.current = isFreePreview;
+
+  // Lock page scroll while the player is mounted or in fullscreen/pseudo-fullscreen so mobile pages never scroll behind it
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const html = document.documentElement;
+    if (full) {
+      savedScrollYRef.current = window.scrollY;
+      html.setAttribute("data-player-fullscreen", "true");
+    } else {
+      html.removeAttribute("data-player-fullscreen");
+    }
+    return () => {
+      html.removeAttribute("data-player-fullscreen");
+    };
+  }, [full]);
+
+  // Track visualViewport dimensions cleanly across portrait <-> landscape rotations without interrupting playback
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      const w = Math.round(vv?.width ?? window.innerWidth);
+      const h = Math.round(vv?.height ?? window.innerHeight);
+      setViewportSize({ w, h });
+    };
+    syncViewport();
+    const vv = window.visualViewport;
+    window.addEventListener("resize", syncViewport, { passive: true });
+    window.addEventListener("orientationchange", syncViewport, { passive: true });
+    vv?.addEventListener("resize", syncViewport, { passive: true });
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("orientationchange", syncViewport);
+      vv?.removeEventListener("resize", syncViewport);
+    };
+  }, []);
 
   // Keep Supabase access token available synchronously for keepalive pagehide/unload flushes
   useEffect(() => {
@@ -184,7 +255,41 @@ export function VideoPlayer({
     };
   }, [isFreePreview]);
 
-  // Immediately pause, exit fullscreen, and detach media once the 2-minute free limit is reached
+  const exitAllFullscreen = useCallback(async () => {
+    const doc = document as FullscreenDocument;
+    const v = video.current as WebKitVideoElement | null;
+    try {
+      if (doc.fullscreenElement && doc.exitFullscreen) {
+        await doc.exitFullscreen();
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // Ignore native exit errors
+    }
+    try {
+      if (v?.webkitDisplayingFullscreen && typeof v.webkitExitFullscreen === "function") {
+        v.webkitExitFullscreen();
+      }
+    } catch {
+      // Ignore iOS WebKit exit errors
+    }
+    try {
+      const orientation = screen.orientation as LockableOrientation | undefined;
+      orientation?.unlock?.();
+    } catch {
+      // Orientation unlock unsupported on this browser
+    }
+    setNativeFull(false);
+    setIosVideoFull(false);
+    setPseudoFull(false);
+    if (savedScrollYRef.current > 0) {
+      window.scrollTo({ top: savedScrollYRef.current, behavior: "instant" as ScrollBehavior });
+      savedScrollYRef.current = 0;
+    }
+  }, []);
+
+  // Immediately pause, exit fullscreen (standard + iOS WebKit + pseudo), and detach media once the 2-minute free limit is reached
   useEffect(() => {
     if (!locked) return;
     const v = video.current;
@@ -202,10 +307,8 @@ export function VideoPlayer({
     setLoading(false);
     setRetrying(false);
     setShowUi(true);
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
-    }
-  }, [locked]);
+    void exitAllFullscreen();
+  }, [locked, exitAllFullscreen]);
 
   // Load source with lazy hls.js import, adaptive buffering, and automatic recoverable error retry
   useEffect(() => {
@@ -375,6 +478,7 @@ export function VideoPlayer({
     window.clearTimeout(backFallbackTimer.current);
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(hideTimer.current);
+    document.documentElement.removeAttribute("data-player-fullscreen");
     save(true);
   }, [save]);
 
@@ -413,9 +517,7 @@ export function VideoPlayer({
     e?.stopPropagation();
     save(true);
     video.current?.pause();
-    if (document.fullscreenElement) {
-      await document.exitFullscreen().catch(() => {});
-    }
+    await exitAllFullscreen();
     const beforePath = window.location.pathname + window.location.search;
     if (router.history.canGoBack()) {
       router.history.back();
@@ -429,70 +531,232 @@ export function VideoPlayer({
     } else {
       void router.navigate({ to: backTo, replace: true });
     }
-  }, [backTo, router, save]);
+  }, [backTo, exitAllFullscreen, router, save]);
+
+  const scheduleAutoHide = useCallback(() => {
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      if (!video.current?.paused && menuOpenCountRef.current === 0) {
+        setShowUi(false);
+      }
+    }, 3500);
+  }, []);
 
   const poke = useCallback(() => {
     setShowUi(true);
-    window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => { if (!video.current?.paused) setShowUi(false); }, 3000);
-  }, []);
+    scheduleAutoHide();
+  }, [scheduleAutoHide]);
 
   const toggle = useCallback(() => {
     const v = video.current;
     if (!v || locked) return;
-    if (v.paused) v.play().catch(() => {});
-    else v.pause();
-  }, [locked]);
+    if (v.paused) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+    poke();
+  }, [locked, poke]);
 
   const skip = useCallback((s: number) => {
     const v = video.current;
     if (!v || locked) return;
     seekTo(v.currentTime + s);
-  }, [locked, seekTo]);
+    poke();
+  }, [locked, seekTo, poke]);
 
-  const toggleFull = useCallback(() => {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else void wrap.current?.requestFullscreen().catch(() => {});
-  }, []);
+  /**
+   * Cross-browser true fullscreen toggle:
+   * 1. Android Chrome, Samsung Internet, iPadOS Safari, Desktop: standard/webkit Fullscreen API on player container
+   *    (+ optional landscape orientation lock on mobile touch screens).
+   * 2. iPhone Safari (where container Fullscreen API is unavailable):
+   *    - Premium streams use native iOS `<video>.webkitEnterFullscreen()` so Safari's bars vanish completely.
+   *    - Free preview or embedded webviews fall back cleanly to full-viewport pseudo-fullscreen (`fixed inset-0 z-[9999]`)
+   *      so custom overlays, countdown badge, and paywall remain functional.
+   */
+  const toggleFull = useCallback(async () => {
+    if (locked) return;
+    const container = wrap.current as FullscreenElement | null;
+    const v = video.current as WebKitVideoElement | null;
 
+    if (full) {
+      await exitAllFullscreen();
+      poke();
+      return;
+    }
+
+    // 1. Try native container Fullscreen API (Android Chrome, Samsung Internet, Desktop, iPadOS)
+    const requestContainerFs =
+      container?.requestFullscreen?.bind(container) ??
+      container?.webkitRequestFullscreen?.bind(container);
+
+    if (requestContainerFs) {
+      try {
+        await requestContainerFs();
+        setNativeFull(true);
+        // Best-effort landscape lock on touch smartphones (ignored silently on desktop or when disallowed)
+        if (lastPointerTypeRef.current === "touch" && window.innerWidth < 1024) {
+          const orientation = screen.orientation as LockableOrientation | undefined;
+          await orientation?.lock?.("landscape").catch(() => {});
+        }
+        poke();
+        return;
+      } catch {
+        // Fall through to iOS WebKit / full-viewport fallback
+      }
+    }
+
+    // 2. iOS Safari native video fullscreen (for full playback when container FS is unsupported)
+    if (
+      !isFreePreviewRef.current &&
+      v &&
+      typeof v.webkitEnterFullscreen === "function" &&
+      v.webkitSupportsFullscreen !== false
+    ) {
+      try {
+        v.webkitEnterFullscreen();
+        setIosVideoFull(true);
+        return;
+      } catch {
+        // Fall through to full-viewport pseudo-fullscreen
+      }
+    }
+
+    // 3. Full-viewport immersive pseudo-fullscreen fallback (iOS Safari free preview, webviews, iframes)
+    setPseudoFull(true);
+    window.scrollTo(0, 1);
+    poke();
+  }, [exitAllFullscreen, full, locked, poke]);
+
+  // Listen to native fullscreen changes (standard + webkit) and iOS Safari video fullscreen events
   useEffect(() => {
-    const on = () => setFull(!!document.fullscreenElement);
-    document.addEventListener("fullscreenchange", on);
-    return () => document.removeEventListener("fullscreenchange", on);
-  }, []);
+    const onFsChange = () => {
+      const active = Boolean(getNativeFullscreenElement());
+      setNativeFull(active);
+      if (!active) {
+        try {
+          const orientation = screen.orientation as LockableOrientation | undefined;
+          orientation?.unlock?.();
+        } catch {
+          // Ignore unlock errors
+        }
+      }
+      setShowUi(true);
+      scheduleAutoHide();
+    };
 
-  // Properly memoized keyboard listener (fixes re-binding on every timeupdate render)
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+
+    const v = video.current;
+    const onWebkitBegin = () => setIosVideoFull(true);
+    const onWebkitEnd = () => {
+      setIosVideoFull(false);
+      setShowUi(true);
+      scheduleAutoHide();
+    };
+    v?.addEventListener("webkitbeginfullscreen", onWebkitBegin);
+    v?.addEventListener("webkitendfullscreen", onWebkitEnd);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+      v?.removeEventListener("webkitbeginfullscreen", onWebkitBegin);
+      v?.removeEventListener("webkitendfullscreen", onWebkitEnd);
+    };
+  }, [scheduleAutoHide]);
+
+  // Properly memoized keyboard listener (Escape exits pseudo-fullscreen too)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (locked) return;
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (e.key === "Escape" && pseudoFull) {
+        e.preventDefault();
+        void exitAllFullscreen();
+        return;
+      }
       if (e.key === " " || e.key === "k") { e.preventDefault(); toggle(); }
       else if (e.key === "ArrowRight") skip(10);
       else if (e.key === "ArrowLeft") skip(-10);
-      else if (e.key === "f") toggleFull();
+      else if (e.key === "f") void toggleFull();
       else if (e.key === "m") setMuted((m) => !m);
       poke();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [locked, toggle, skip, toggleFull, poke]);
+  }, [locked, pseudoFull, exitAllFullscreen, toggle, skip, toggleFull, poke]);
+
+  // Touch-friendly video surface interaction:
+  // - Touch: tapping reveals hidden controls (without pausing); tapping again hides them when playing.
+  // - Mouse: clicking toggles play/pause; double-clicking toggles fullscreen (standard desktop UX).
+  const handleVideoPointerDown = (e: PointerEvent<HTMLVideoElement>) => {
+    lastPointerTypeRef.current = e.pointerType || "mouse";
+  };
+
+  const handleVideoClick = () => {
+    if (locked) return;
+    if (lastPointerTypeRef.current === "touch") {
+      if (!showUi) {
+        poke();
+      } else if (playing) {
+        window.clearTimeout(hideTimer.current);
+        setShowUi(false);
+      } else {
+        poke();
+      }
+      return;
+    }
+    toggle();
+  };
+
+  const handleMenuOpenChange = (open: boolean) => {
+    menuOpenCountRef.current = Math.max(0, menuOpenCountRef.current + (open ? 1 : -1));
+    if (open) {
+      window.clearTimeout(hideTimer.current);
+      setShowUi(true);
+    } else {
+      scheduleAutoHide();
+    }
+  };
+
+  const containerDimensions =
+    pseudoFull && viewportSize
+      ? { width: `${viewportSize.w}px`, height: `${viewportSize.h}px` }
+      : undefined;
 
   return (
     <div
       ref={wrap}
-      onMouseMove={poke}
-      onTouchStart={poke}
-      className={cn("relative h-[100dvh] w-full max-w-full overflow-hidden bg-background select-none", !showUi && !locked && "cursor-none")}
+      style={containerDimensions}
+      onPointerDown={(e) => {
+        lastPointerTypeRef.current = e.pointerType || "mouse";
+      }}
+      onMouseMove={() => {
+        if (lastPointerTypeRef.current !== "touch") poke();
+      }}
+      className={cn(
+        "ms-player-root overflow-hidden bg-black select-none touch-manipulation",
+        pseudoFull
+          ? "fixed inset-0 z-[9999] h-[100dvh] w-[100vw] max-w-none rounded-none"
+          : "relative h-[100dvh] w-full max-w-full rounded-none",
+        !showUi && !locked && "cursor-none",
+      )}
     >
       <video
         ref={video}
         poster={poster}
         preload="metadata"
         playsInline
+        // Legacy iOS Safari inline playback attribute
+        {...({ "webkit-playsinline": "true" } as Record<string, string>)}
         crossOrigin={subtitleUrl ? "anonymous" : undefined}
-        className="size-full object-contain"
-        onClick={toggle}
-        onDoubleClick={toggleFull}
+        className="h-full w-full object-contain"
+        onPointerDown={handleVideoPointerDown}
+        onClick={handleVideoClick}
+        onDoubleClick={() => {
+          if (lastPointerTypeRef.current !== "touch") void toggleFull();
+        }}
         onPlay={(e) => {
           if (locked) {
             e.currentTarget.pause();
@@ -501,13 +765,13 @@ export function VideoPlayer({
           setPlaying(true);
           setEnded(false);
           setRetrying(false);
-          poke();
+          scheduleAutoHide();
         }}
-        onPause={() => { setPlaying(false); setShowUi(true); save(true); }}
+        onPause={() => { setPlaying(false); setShowUi(true); window.clearTimeout(hideTimer.current); save(true); }}
         onWaiting={() => setLoading(true)}
         onPlaying={() => { setLoading(false); setRetrying(false); }}
         onCanPlay={() => { setLoading(false); setRetrying(false); }}
-        onEnded={() => { setEnded(true); save(true); }}
+        onEnded={() => { setEnded(true); setShowUi(true); save(true); }}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
         onError={() => {
           if (locked || hlsRef.current) return;
@@ -557,21 +821,68 @@ export function VideoPlayer({
         {subtitleUrl && <track kind="subtitles" src={subtitleUrl} label={subtitleLabel || "Subtitles"} srcLang="en" />}
       </video>
 
+      {/* Buffering spinner */}
       {loading && !error && !locked && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3">
           <div className="size-14 animate-spin rounded-full border-4 border-foreground/20 border-t-primary" />
-          <span className="rounded-full bg-background/75 px-3 py-1 text-xs font-medium text-foreground/90">
+          <span className="rounded-full bg-black/75 px-3 py-1 text-xs font-medium text-white/90">
             {retrying ? "Reconnecting stream…" : "Buffering…"}
           </span>
         </div>
       )}
+
+      {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
+      {!loading && !error && !locked && (
+        <div
+          className={cn(
+            "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-7 transition-opacity duration-200 sm:hidden",
+            showUi ? "opacity-100" : "opacity-0",
+          )}
+        >
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); skip(-10); }}
+            aria-label="Back 10 seconds"
+            className={cn(
+              "flex size-12 items-center justify-center rounded-full bg-black/60 text-white active:scale-95",
+              showUi ? "pointer-events-auto" : "pointer-events-none",
+            )}
+          >
+            <RotateCcw className="size-6" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); toggle(); }}
+            aria-label={playing ? "Pause" : "Play"}
+            className={cn(
+              "flex size-16 items-center justify-center rounded-full bg-primary/90 text-white shadow-lg active:scale-95",
+              showUi ? "pointer-events-auto" : "pointer-events-none",
+            )}
+          >
+            {playing ? <Pause className="size-8 fill-current" /> : <Play className="ml-0.5 size-8 fill-current" />}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); skip(10); }}
+            aria-label="Forward 10 seconds"
+            className={cn(
+              "flex size-12 items-center justify-center rounded-full bg-black/60 text-white active:scale-95",
+              showUi ? "pointer-events-auto" : "pointer-events-none",
+              isFreePreview && "opacity-60",
+            )}
+          >
+            <RotateCw className="size-6" />
+          </button>
+        </div>
+      )}
+
       {error && !locked && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-background/85 p-6 text-center">
-          <p className="max-w-md text-sm text-foreground/90 sm:text-base">{error}</p>
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/85 p-6 text-center">
+          <p className="max-w-md text-sm text-white/90 sm:text-base">{error}</p>
           <button
             type="button"
             onClick={handleRetryPlayback}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
           >
             <RefreshCw className="size-4" /> Retry playback
           </button>
@@ -579,7 +890,10 @@ export function VideoPlayer({
       )}
 
       {previewLeft !== null && !locked && (
-        <div className="absolute right-3 top-16 z-20 max-w-[calc(100vw-1.5rem)] truncate rounded-full border border-border/80 bg-surface/90 px-2.5 py-1 text-[11px] shadow-card backdrop-blur sm:right-6 sm:top-20 sm:px-3 sm:py-1.5 sm:text-xs">
+        <div
+          style={{ top: "max(4rem, calc(env(safe-area-inset-top) + 3.5rem))", right: "max(0.75rem, env(safe-area-inset-right))" }}
+          className="absolute z-20 max-w-[calc(100vw-1.5rem)] truncate rounded-full border border-border/80 bg-surface/90 px-2.5 py-1 text-[11px] shadow-card sm:px-3 sm:py-1.5 sm:text-xs"
+        >
           Free preview · <span className="tabular-nums font-medium">{fmt(previewLeft)}</span> left ·{" "}
           <Link to="/plans" className="font-semibold text-primary hover:underline">Subscribe</Link>
         </div>
@@ -605,60 +919,114 @@ export function VideoPlayer({
         </div>
       )}
 
-      {/* Top bar */}
-      <div className={cn("absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-background/90 to-transparent px-3 py-3 transition-opacity sm:gap-4 sm:p-4 md:p-6", showUi ? "opacity-100" : "opacity-0")}>
-        <button type="button" onClick={handleBack} aria-label="Back" className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10"><ArrowLeft className="size-5 sm:size-6" /></button>
+      {/* Top bar (respects iPhone notch / Dynamic Island / landscape safe-area insets) */}
+      <div
+        className={cn(
+          "ms-player-safe-top absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-black/90 via-black/45 to-transparent pb-6 transition-opacity duration-200 sm:gap-4",
+          showUi ? "opacity-100" : "pointer-events-none opacity-0",
+        )}
+      >
+        <button
+          type="button"
+          onClick={handleBack}
+          aria-label="Back"
+          className="flex size-11 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 active:bg-white/20"
+        >
+          <ArrowLeft className="size-5 sm:size-6" />
+        </button>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-xl leading-none sm:text-2xl md:text-3xl">{title}</p>
-          {subtitle && <p className="truncate text-xs text-muted-foreground sm:text-sm">{subtitle}</p>}
+          <p className="truncate font-display text-xl leading-none text-white sm:text-2xl md:text-3xl">{title}</p>
+          {subtitle && <p className="truncate text-xs text-white/75 sm:text-sm">{subtitle}</p>}
         </div>
         {downloadTarget && !preview && (
           <DownloadButton {...downloadTarget} compact />
         )}
       </div>
 
-      {/* Bottom controls */}
-      <div className={cn("absolute inset-x-0 bottom-0 space-y-2 bg-gradient-to-t from-background/95 to-transparent px-3 pb-3 pt-12 transition-opacity sm:space-y-3 sm:px-4 sm:pb-4 sm:pt-16 md:px-6", showUi && !locked ? "opacity-100" : "pointer-events-none opacity-0")}>
-        <div className="relative">
-          <div className="absolute inset-y-0 left-0 my-auto h-1 rounded-full bg-foreground/30" style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }} />
+      {/* Bottom controls (respects home indicator & landscape safe-area insets, 44px touch targets) */}
+      <div
+        className={cn(
+          "ms-player-safe-bottom absolute inset-x-0 bottom-0 z-20 space-y-2 bg-gradient-to-t from-black/95 via-black/60 to-transparent pt-10 transition-opacity duration-200 sm:space-y-3 sm:pt-14",
+          showUi && !locked ? "opacity-100" : "pointer-events-none opacity-0",
+        )}
+      >
+        <div className="relative py-1">
+          <div
+            className="pointer-events-none absolute inset-y-0 left-0 my-auto h-1 rounded-full bg-white/30"
+            style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }}
+          />
           <Slider
             value={[time]}
             max={duration || 1}
             step={1}
-            onValueChange={([v = 0]) => seekTo(v)}
+            onValueChange={([v = 0]) => {
+              seekTo(v);
+              poke();
+            }}
             aria-label="Playback progress"
           />
         </div>
-        <div className="flex min-w-0 items-center gap-0.5 sm:gap-1.5 md:gap-3">
-          <button type="button" onClick={toggle} aria-label={playing ? "Pause" : "Play"} className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-10">
-            {playing ? <Pause className="size-5 fill-current sm:size-7" /> : <Play className="size-5 fill-current sm:size-7" />}
+        <div className="flex min-w-0 items-center gap-0.5 text-white sm:gap-1.5 md:gap-3">
+          <button
+            type="button"
+            onClick={toggle}
+            aria-label={playing ? "Pause" : "Play"}
+            className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-white/15 active:bg-white/20"
+          >
+            {playing ? <Pause className="size-5 fill-current sm:size-6" /> : <Play className="size-5 fill-current sm:size-6" />}
           </button>
-          <button type="button" onClick={() => skip(-10)} aria-label="Back 10 seconds" className="flex size-8 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9"><RotateCcw className="size-4 sm:size-5" /></button>
+          <button
+            type="button"
+            onClick={() => skip(-10)}
+            aria-label="Back 10 seconds"
+            className="hidden size-9 shrink-0 items-center justify-center rounded-full hover:bg-white/15 sm:flex"
+          >
+            <RotateCcw className="size-5" />
+          </button>
           <button
             type="button"
             onClick={() => skip(10)}
             aria-label="Forward 10 seconds"
-            className={cn("flex size-8 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9", isFreePreview && "opacity-60")}
+            className={cn("hidden size-9 shrink-0 items-center justify-center rounded-full hover:bg-white/15 sm:flex", isFreePreview && "opacity-60")}
           >
-            <RotateCw className="size-4 sm:size-5" />
+            <RotateCw className="size-5" />
           </button>
           <div className="group/vol flex shrink-0 items-center">
-            <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? "Unmute" : "Mute"} className="flex size-8 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9">
-              {muted || volume === 0 ? <VolumeX className="size-4 sm:size-5" /> : <Volume2 className="size-4 sm:size-5" />}
+            <button
+              type="button"
+              onClick={() => { setMuted((m) => !m); poke(); }}
+              aria-label={muted ? "Unmute" : "Mute"}
+              className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 active:bg-white/20 sm:size-9"
+            >
+              {muted || volume === 0 ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
             </button>
             <div className="hidden overflow-hidden transition-all md:block md:w-24">
               <Slider value={[muted ? 0 : volume]} max={1} step={0.05} onValueChange={([v = 0]) => { setVolume(v); setMuted(v === 0); }} aria-label="Volume" className="w-20" />
             </div>
           </div>
-          <span className="ml-1 min-w-0 truncate text-[11px] tabular-nums text-muted-foreground sm:text-xs md:text-sm">{fmt(time)} / {fmt(duration)}</span>
+          <span className="ml-1 min-w-0 truncate text-xs tabular-nums text-white/80 md:text-sm">
+            {fmt(time)} / {fmt(duration)}
+          </span>
 
           <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
             {next && !isFreePreview && (
-              <Link to="/watch/episode/$id" params={{ id: next.episodeId }} aria-label="Next episode" className="flex size-8 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9"><SkipForward className="size-4 sm:size-5" /></Link>
+              <Link
+                to="/watch/episode/$id"
+                params={{ id: next.episodeId }}
+                aria-label="Next episode"
+                className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9"
+              >
+                <SkipForward className="size-5" />
+              </Link>
             )}
             {subs.length > 0 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger aria-label="Subtitles" className={cn("flex size-8 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9", sub !== "off" && "text-primary")}><Captions className="size-4 sm:size-5" /></DropdownMenuTrigger>
+              <DropdownMenu onOpenChange={handleMenuOpenChange}>
+                <DropdownMenuTrigger
+                  aria-label="Subtitles"
+                  className={cn("flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9", sub !== "off" && "text-primary")}
+                >
+                  <Captions className="size-5" />
+                </DropdownMenuTrigger>
                 <DropdownMenuContent container={wrap.current} align="end">
                   <DropdownMenuLabel>Subtitles</DropdownMenuLabel>
                   <DropdownMenuRadioGroup value={sub} onValueChange={setSub}>
@@ -668,8 +1036,13 @@ export function VideoPlayer({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            <DropdownMenu>
-              <DropdownMenuTrigger aria-label="Settings" className="flex size-8 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9"><Settings className="size-4 sm:size-5" /></DropdownMenuTrigger>
+            <DropdownMenu onOpenChange={handleMenuOpenChange}>
+              <DropdownMenuTrigger
+                aria-label="Settings"
+                className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9"
+              >
+                <Settings className="size-5" />
+              </DropdownMenuTrigger>
               <DropdownMenuContent container={wrap.current} align="end" className="w-48">
                 <DropdownMenuLabel>Quality</DropdownMenuLabel>
                 <DropdownMenuRadioGroup value={quality} onValueChange={setQuality}>
@@ -689,8 +1062,14 @@ export function VideoPlayer({
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
-            <button type="button" onClick={toggleFull} aria-label={full ? "Exit fullscreen" : "Fullscreen"} className="flex size-8 items-center justify-center rounded-full hover:bg-foreground/10 sm:size-9">
-              {full ? <Minimize className="size-4 sm:size-5" /> : <Maximize className="size-4 sm:size-5" />}
+            <button
+              type="button"
+              onClick={() => void toggleFull()}
+              aria-label={full ? "Exit fullscreen" : "Enter fullscreen"}
+              title={full ? "Exit fullscreen" : "Fullscreen"}
+              className="flex size-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 active:bg-white/25 sm:size-9 sm:bg-transparent sm:hover:bg-white/15"
+            >
+              {full ? <Minimize className="size-5" /> : <Maximize className="size-5" />}
             </button>
           </div>
         </div>

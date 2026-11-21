@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, dehydrate, hydrate } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
 
@@ -18,6 +18,20 @@ export const getRouter = () => {
   const router = createRouter({
     routeTree,
     context: { queryClient },
+    // Dehydrate SSR-prefetched QueryClient data into HTML and rehydrate on the client
+    // before React hydrates, preventing server/client hydration mismatches.
+    dehydrate: () => ({
+      queryClientState: JSON.stringify(dehydrate(queryClient)),
+    }),
+    hydrate: (dehydrated) => {
+      if (typeof dehydrated?.queryClientState === "string" && dehydrated.queryClientState.length > 0) {
+        try {
+          hydrate(queryClient, JSON.parse(dehydrated.queryClientState));
+        } catch {
+          // Ignore malformed dehydrated state and let client queries fetch cleanly
+        }
+      }
+    },
     scrollRestoration: true,
     // Instant route & loader preloading on hover/touch intent
     defaultPreload: "intent",
