@@ -1,0 +1,7 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "movieroom-2",
+  "main": "@tanstack/react-start/server-entry",
+  "compatibility_date": "2026-11-21",
+  "observability": { "enabled": true }
+}
