@@ -78,7 +78,21 @@ function MovieDetails() {
   return (
     <div>
       <section className="relative min-h-[70vh] overflow-hidden md:min-h-[80vh]">
-        <img src={movie.backdrop_url} alt="" loading="eager" decoding="async" className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]" />
+        <img
+          src={movie.backdrop_url || movie.poster_url}
+          alt=""
+          loading="eager"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            if (movie.poster_url && e.currentTarget.src !== movie.poster_url) {
+              e.currentTarget.src = movie.poster_url;
+            } else {
+              e.currentTarget.style.display = "none";
+            }
+          }}
+          className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]"
+        />
         <div className="absolute inset-0 bg-hero-x" />
         <div className="absolute inset-0 bg-hero-y" />
         <div className="relative mx-auto max-w-[1600px] px-4 pb-10 pt-20 sm:pt-22 md:px-8 md:pb-12 md:pt-24">
@@ -86,7 +100,26 @@ function MovieDetails() {
             <BackButton fallbackTo="/movies" />
           </div>
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
-            <img src={movie.poster_url} alt={`${movie.title} poster`} loading="eager" decoding="async" fetchPriority="high" className="mx-auto aspect-[2/3] w-44 rounded-xl object-cover shadow-card sm:w-56 md:w-full" width={400} height={600} />
+            <img
+              src={movie.poster_url}
+              alt={`${movie.title} poster`}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const fallback = movie.yocinema_id
+                  ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
+                  : movie.backdrop_url;
+                if (fallback && !e.currentTarget.dataset["fbUsed"]) {
+                  e.currentTarget.dataset["fbUsed"] = "1";
+                  e.currentTarget.src = fallback;
+                }
+              }}
+              className="mx-auto aspect-[2/3] w-44 rounded-xl bg-muted object-cover shadow-card sm:w-56 md:w-full"
+              width={400}
+              height={600}
+            />
           <div className="min-w-0 animate-fade-up space-y-4 sm:space-y-5">
             <h1 className="break-words text-4xl leading-none sm:text-5xl md:text-6xl lg:text-7xl">{movie.title}</h1>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
@@ -192,7 +225,7 @@ function MovieDetails() {
               >
                 <div className="aspect-square overflow-hidden rounded-xl bg-surface border border-border">
                   {c.avatarUrl ? (
-                    <img src={c.avatarUrl} alt={c.name} loading="lazy" className="size-full object-cover transition-transform group-hover:scale-105" />
+                    <img src={c.avatarUrl} alt={c.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="size-full object-cover transition-transform group-hover:scale-105" />
                   ) : (
                     <div className="flex size-full items-center justify-center text-muted-foreground">
                       <User className="size-8" />
@@ -214,6 +247,8 @@ function MovieDetails() {
             src={movie.stills_url}
             alt={`${movie.title} still`}
             loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
             className="aspect-video w-full max-w-4xl rounded-xl bg-muted object-cover shadow-card"
           />
         </section>
@@ -246,6 +281,7 @@ function MovieDetails() {
                   <img
                     src={castProfile.data.profile.photo}
                     alt={castProfile.data.profile.name}
+                    referrerPolicy="no-referrer"
                     className="mx-auto size-24 shrink-0 rounded-xl bg-surface object-cover sm:mx-0"
                   />
                 )}
@@ -271,7 +307,7 @@ function MovieDetails() {
                     {castProfile.data.profile.filmography.map((f, idx) => (
                       <div key={idx} className="flex gap-3 rounded-lg border border-border bg-surface p-2.5">
                         {f.poster && (
-                          <img src={f.poster} alt={f.title} className="h-20 w-14 shrink-0 rounded object-cover bg-muted" />
+                          <img src={f.poster} alt={f.title} referrerPolicy="no-referrer" className="h-20 w-14 shrink-0 rounded object-cover bg-muted" />
                         )}
                         <div className="min-w-0 flex-1 text-xs">
                           <p className="truncate font-semibold text-sm">{f.title}</p>

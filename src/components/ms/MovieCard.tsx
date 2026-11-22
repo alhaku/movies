@@ -1,9 +1,15 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Play, Star } from "lucide-react";
+import { Film, Play, Star } from "lucide-react";
 import type { Movie } from "@/lib/catalog";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
+
+function appendRetryParam(url: string, attempt: number): string {
+  if (attempt <= 0) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}_r=${attempt}`;
+}
 
 export const MovieCard = memo(function MovieCard({
   movie,
@@ -15,13 +21,82 @@ export const MovieCard = memo(function MovieCard({
   priority?: boolean;
 }) {
   const imgRef = useRef<HTMLImageElement>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const candidates = useMemo(() => {
+    const list: string[] = [];
+    const pushUnique = (u?: string | null) => {
+      if (u && u.trim() && !list.includes(u)) list.push(u);
+    };
+    pushUnique(movie.poster_url);
+    if (movie.yocinema_id) {
+      pushUnique(
+        `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`,
+      );
+    }
+    pushUnique(movie.backdrop_url);
+    return list;
+  }, [movie.poster_url, movie.yocinema_id, movie.backdrop_url]);
+
+  const [sourceIndex, setSourceIndex] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const [allFailed, setAllFailed] = useState(candidates.length === 0);
 
   useEffect(() => {
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
-      setImgLoaded(true);
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
     }
-  }, [movie.poster_url]);
+    setSourceIndex(0);
+    setRetryCount(0);
+    setImgLoaded(false);
+    setAllFailed(candidates.length === 0);
+  }, [movie.id, movie.poster_url, candidates.length]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
+
+  const handleError = useCallback(() => {
+    const currentUrl = candidates[sourceIndex];
+    // Retry transient /api/yocinema/image failures once with a short backoff before falling back
+    if (currentUrl && currentUrl.startsWith("/api/yocinema/image") && retryCount < 1) {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setRetryCount((r) => r + 1);
+      }, 1200);
+      return;
+    }
+
+    if (sourceIndex + 1 < candidates.length) {
+      setSourceIndex((idx) => idx + 1);
+      setRetryCount(0);
+      return;
+    }
+
+    setAllFailed(true);
+    setImgLoaded(true);
+  }, [candidates, sourceIndex, retryCount]);
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img || allFailed) return;
+    if (img.complete) {
+      if (img.naturalWidth > 0) {
+        setImgLoaded(true);
+      } else {
+        handleError();
+      }
+    }
+  }, [sourceIndex, retryCount, allFailed, handleError]);
+
+  const currentSrc = !allFailed && candidates[sourceIndex]
+    ? appendRetryParam(candidates[sourceIndex]!, retryCount)
+    : null;
 
   return (
     <Link
@@ -32,23 +107,30 @@ export const MovieCard = memo(function MovieCard({
         className,
       )}
     >
-      {!imgLoaded && <div aria-hidden className="absolute inset-0 shimmer" />}
-      <img
-        ref={imgRef}
-        src={movie.poster_url}
-        alt={movie.title}
-        loading={priority ? "eager" : "lazy"}
-        decoding="async"
-        fetchPriority={priority ? "high" : "auto"}
-        width={400}
-        height={600}
-        onLoad={() => setImgLoaded(true)}
-        onError={() => setImgLoaded(true)}
-        className={cn(
-          "size-full object-cover transition-[opacity,transform] duration-300 sm:group-hover:scale-105",
-          imgLoaded ? "opacity-100" : "opacity-0",
-        )}
-      />
+      {!imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
+      {currentSrc ? (
+        <img
+          ref={imgRef}
+          src={currentSrc}
+          alt={movie.title}
+          loading={priority ? "eager" : "lazy"}
+          decoding="async"
+          fetchPriority={priority ? "high" : "auto"}
+          referrerPolicy="no-referrer"
+          width={400}
+          height={600}
+          onLoad={() => setImgLoaded(true)}
+          onError={handleError}
+          className="relative size-full object-cover transition-transform duration-300 sm:group-hover:scale-105"
+        />
+      ) : (
+        <div
+          aria-hidden
+          className="flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
+        >
+          <Film className="size-10" />
+        </div>
+      )}
       <div className="absolute inset-0 bg-card-fade" />
       <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
         <Star className="size-3 fill-gold text-gold" /> {movie.rating.toFixed(1)}

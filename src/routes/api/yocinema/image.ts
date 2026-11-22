@@ -5,6 +5,7 @@ import { isAbortError } from "@/lib/error-capture";
 import {
   fetchYocinemaAsset,
   isAllowedYocinemaImagePath,
+  isPermanentPublicImageUrl,
   resolveYocinemaAssetHop1,
 } from "@/lib/yocinema.server";
 
@@ -21,15 +22,96 @@ type CachedImage =
     };
 
 const MAX_CACHEABLE_IMAGE_BYTES = 512 * 1024; // 512 KB cap per hot poster
-const IMAGE_TTL_MS = 1000 * 60 * 30; // 30m fresh in-memory
-const IMAGE_STALE_MS = 1000 * 60 * 60 * 2; // 2h stale-while-revalidate in-memory
+const REDIRECT_TTL_MS = 1000 * 60 * 60 * 6; // 6h fresh in-memory
+const REDIRECT_STALE_MS = 1000 * 60 * 60 * 24; // 24h stale-while-revalidate
+const MAX_CONCURRENT_UPSTREAM = 8;
 
-function preferredFormatBucket(accept: string | null): "avif" | "webp" | "default" {
-  if (!accept) return "default";
-  const lower = accept.toLowerCase();
-  if (lower.includes("image/avif")) return "avif";
-  if (lower.includes("image/webp")) return "webp";
-  return "default";
+let activeUpstream = 0;
+const upstreamQueue: Array<() => void> = [];
+
+async function withUpstreamSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (isWorkersRuntime) return fn();
+
+  if (activeUpstream >= MAX_CONCURRENT_UPSTREAM) {
+    await new Promise<void>((resolve) => upstreamQueue.push(resolve));
+  }
+  activeUpstream++;
+  try {
+    return await fn();
+  } finally {
+    activeUpstream--;
+    const next = upstreamQueue.shift();
+    if (next) next();
+  }
+}
+
+const persistedPaths = new Set<string>();
+
+/**
+ * Opportunistically persists resolved permanent public CDN URLs (e.g. image.tmdb.org,
+ * pbcdnw.aoneroom.com) back to Supabase on Node.js so subsequent page loads, Vercel cold
+ * starts, Cloudflare Workers isolates, and Android app sessions load posters directly in ~80ms.
+ */
+function persistDirectPosterUrlIfEligible(apiPath: string, cdnUrl: string): void {
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (isWorkersRuntime) return;
+  if (typeof process !== "undefined" && process.env["VITEST"]) return;
+  if (!isPermanentPublicImageUrl(cdnUrl)) return;
+  if (persistedPaths.has(apiPath)) return;
+
+  const m = /^\/api\/v1\/movies\/([a-zA-Z0-9_-]+)\/(cover|hero|stills)$/.exec(apiPath);
+  if (!m) return;
+  const [, yocinemaId, kind] = m;
+  if (!yocinemaId || !kind) return;
+
+  persistedPaths.add(apiPath);
+  if (persistedPaths.size > 4000) persistedPaths.clear();
+
+  const proxyUrl = `/api/yocinema/image?path=${encodeURIComponent(apiPath)}`;
+
+  void (async () => {
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      if (kind === "cover") {
+        await Promise.all([
+          supabaseAdmin
+            .from("movies")
+            .update({ poster_url: cdnUrl })
+            .eq("yocinema_id", yocinemaId)
+            .eq("poster_url", proxyUrl),
+          supabaseAdmin
+            .from("series")
+            .update({ poster_url: cdnUrl })
+            .eq("yocinema_id", yocinemaId)
+            .eq("poster_url", proxyUrl),
+        ]);
+      } else if (kind === "hero") {
+        await Promise.all([
+          supabaseAdmin
+            .from("movies")
+            .update({ backdrop_url: cdnUrl })
+            .eq("yocinema_id", yocinemaId)
+            .eq("backdrop_url", proxyUrl),
+          supabaseAdmin
+            .from("series")
+            .update({ backdrop_url: cdnUrl })
+            .eq("yocinema_id", yocinemaId)
+            .eq("backdrop_url", proxyUrl),
+        ]);
+      } else if (kind === "stills") {
+        await supabaseAdmin
+          .from("movies")
+          .update({ stills_url: cdnUrl })
+          .eq("yocinema_id", yocinemaId)
+          .eq("stills_url", proxyUrl);
+      }
+    } catch {
+      // Non-critical optimization; ignore persistence failures silently
+    }
+  })();
 }
 
 function buildRedirectHeaders(location: string): Headers {
@@ -84,30 +166,28 @@ export const Route = createFileRoute("/api/yocinema/image")({
         }
 
         const acceptHeader = request.headers.get("accept");
-        const bucket = preferredFormatBucket(acceptHeader);
-        const cacheKey = `img:v2:${bucket}:${path}`;
+        // YoCinema redirects do not vary by Accept format, so share a single key across browsers/preload/mobile
+        const cacheKey = `img:v3:${path}`;
         const ifNoneMatch = request.headers.get("if-none-match");
 
         try {
           const cached = await imageProxyCache.getOrLoad<CachedImage | null>(
             cacheKey,
             async () => {
-              const upstreamHeaders: Record<string, string> = {};
-              if (acceptHeader) {
-                upstreamHeaders["Accept"] = acceptHeader;
-              } else {
-                upstreamHeaders["Accept"] = "image/avif,image/webp,image/*,*/*;q=0.8";
-              }
+              const upstreamHeaders: Record<string, string> = {
+                Accept: acceptHeader || "image/avif,image/webp,image/*,*/*;q=0.8",
+              };
 
-              const timeoutSignal =
-                typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-                  ? typeof AbortSignal.any === "function"
-                    ? AbortSignal.any([request.signal, AbortSignal.timeout(25_000)])
-                    : AbortSignal.timeout(25_000)
-                  : request.signal;
+              const hop1 = await withUpstreamSlot(() =>
+                resolveYocinemaAssetHop1(path, upstreamHeaders, request.signal, {
+                  preferPublicCover: true,
+                  retries: 1,
+                  timeoutMs: 9_000,
+                }),
+              );
 
-              const hop1 = await resolveYocinemaAssetHop1(path, upstreamHeaders, timeoutSignal);
               if (hop1.kind === "redirect") {
+                persistDirectPosterUrlIfEligible(path, hop1.location);
                 return { kind: "redirect", location: hop1.location };
               }
 
@@ -135,8 +215,8 @@ export const Route = createFileRoute("/api/yocinema/image")({
               return null;
             },
             {
-              ttlMs: IMAGE_TTL_MS,
-              staleTtlMs: IMAGE_STALE_MS,
+              ttlMs: REDIRECT_TTL_MS,
+              staleTtlMs: REDIRECT_STALE_MS,
               estimateBytes: (val) => {
                 const item = val as CachedImage | null;
                 if (!item) return 128;

@@ -66,7 +66,22 @@ function SeriesDetails() {
   return (
     <div>
       <section className="relative min-h-[60vh] overflow-hidden md:min-h-[70vh]">
-        <img src={s.backdrop_url} alt="" className="absolute inset-0 size-full object-cover opacity-50" />
+        <img
+          src={s.backdrop_url || s.poster_url}
+          alt=""
+          loading="eager"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            if (s.poster_url && !e.currentTarget.dataset["fbUsed"]) {
+              e.currentTarget.dataset["fbUsed"] = "1";
+              e.currentTarget.src = s.poster_url;
+            } else {
+              e.currentTarget.style.display = "none";
+            }
+          }}
+          className="absolute inset-0 size-full object-cover opacity-50"
+        />
         <div className="absolute inset-0 bg-hero-x" />
         <div className="absolute inset-0 bg-hero-y" />
         <div className="relative mx-auto max-w-[1600px] space-y-3 px-4 pb-10 pt-20 sm:space-y-4 sm:pt-24 md:px-8 md:pb-12 md:pt-28">
@@ -154,7 +169,21 @@ function SeriesDetails() {
                   className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-4"
                 >
                   <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44 md:w-56">
-                    <img src={e.thumbnail_url || s.backdrop_url} alt="" loading="lazy" className="size-full object-cover" />
+                    <img
+                      src={e.thumbnail_url || s.backdrop_url || s.poster_url}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={(ev) => {
+                        const fallback = s.poster_url || s.backdrop_url;
+                        if (fallback && !ev.currentTarget.dataset["fbUsed"]) {
+                          ev.currentTarget.dataset["fbUsed"] = "1";
+                          ev.currentTarget.src = fallback;
+                        }
+                      }}
+                      className="size-full object-cover"
+                    />
                     <Play className="absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
                     {pct > 0 && (
                       <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20">

@@ -3,7 +3,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
 import { getServerEnv } from "@/lib/env.server";
 import { isAbortError } from "@/lib/error-capture";
-import { buildEpisodePlayUrl, buildPlayUrl, fetchYocinemaAsset } from "@/lib/yocinema.server";
+import {
+  buildEpisodePlayUrl,
+  buildPlayUrl,
+  fetchYocinemaAsset,
+  invalidateYocinemaPlayRedirect,
+  resolveYocinemaPlayRedirect,
+} from "@/lib/yocinema.server";
 
 let ephemeralPlaybackSecret: string | null = null;
 
@@ -69,6 +75,30 @@ function buildTargetUrl(payload: PlaybackTicketPayload, audioType: "translated" 
     : buildPlayUrl(payload.yocinemaId, audioType);
 }
 
+async function fetchDirectCdnVideo(
+  cdnUrl: string,
+  extraHeaders: Record<string, string>,
+  signal: AbortSignal,
+  reqMethod: "GET" | "HEAD",
+): Promise<Response> {
+  const res = await fetch(cdnUrl, {
+    method: reqMethod,
+    headers: extraHeaders,
+    redirect: "follow",
+    signal,
+  });
+  if (reqMethod === "HEAD" && (res.status === 405 || res.status === 501)) {
+    await res.body?.cancel().catch(() => {});
+    return fetch(cdnUrl, {
+      method: "GET",
+      headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
+      redirect: "follow",
+      signal,
+    });
+  }
+  return res;
+}
+
 async function handlePlay(request: Request): Promise<Response> {
   const u = new URL(request.url);
   const ticket = u.searchParams.get("ticket") ?? "";
@@ -83,6 +113,18 @@ async function handlePlay(request: Request): Promise<Response> {
     );
   }
 
+  const primaryAudio: "translated" | "original" = payload.audioType ?? "translated";
+
+  // Start resolving the cached Hop-1 CDN URL in parallel with free-preview enforcement
+  // so Supabase checks and YoCinema Hop-1 overlap rather than stacking sequentially.
+  const playTargetPromise = resolveYocinemaPlayRedirect({
+    yocinemaId: payload.yocinemaId,
+    season: payload.season,
+    episode: payload.episode,
+    audioType: primaryAudio,
+    signal: request.signal,
+  }).catch(() => null);
+
   // Re-verify subscription and remaining preview allowance on every free-preview request
   // so direct API calls or range fetches cannot bypass the 2-minute viewing restriction.
   if (payload.isFreePreview) {
@@ -93,24 +135,20 @@ async function handlePlay(request: Request): Promise<Response> {
       );
     }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const access = await verifyActiveSubscription(supabaseAdmin, payload.userId);
-    if (!access.hasUnlimitedAccess) {
-      const remaining = await getRemainingPreviewSeconds(supabaseAdmin, payload.userId);
-      if (remaining <= 0) {
-        return new Response(
-          JSON.stringify({
-            error: "subscription_required",
-            message: "Your free viewing time has ended. Subscribe now to enjoy unlimited movies and series.",
-          }),
-          { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
-        );
-      }
+    const [access, remaining] = await Promise.all([
+      verifyActiveSubscription(supabaseAdmin, payload.userId),
+      getRemainingPreviewSeconds(supabaseAdmin, payload.userId),
+    ]);
+    if (!access.hasUnlimitedAccess && remaining <= 0) {
+      return new Response(
+        JSON.stringify({
+          error: "subscription_required",
+          message: "Your free viewing time has ended. Subscribe now to enjoy unlimited movies and series.",
+        }),
+        { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+      );
     }
   }
-
-  const primaryAudio: "translated" | "original" = payload.audioType ?? "translated";
-  const candidateAudios: Array<"translated" | "original"> =
-    primaryAudio === "translated" ? ["translated", "original"] : ["original", "translated"];
 
   const extraHeaders: Record<string, string> = {};
   const range = request.headers.get("range");
@@ -119,25 +157,53 @@ async function handlePlay(request: Request): Promise<Response> {
 
   try {
     let upstream: Response | null = null;
-    for (const audio of candidateAudios) {
+    const resolvedTarget = await playTargetPromise;
+
+    // Fast path: stream directly from the cached Hop-1 CDN URL (~160-260ms, zero YoCinema API hop!)
+    if (resolvedTarget?.cdnUrl) {
+      let res = await fetchDirectCdnVideo(resolvedTarget.cdnUrl, extraHeaders, request.signal, reqMethod);
+      // If cached signed CDN token expired (401/403/404/410), invalidate and refresh Hop-1 once
+      if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
+        await res.body?.cancel().catch(() => {});
+        await invalidateYocinemaPlayRedirect({
+          yocinemaId: payload.yocinemaId,
+          season: payload.season,
+          episode: payload.episode,
+          audioType: primaryAudio,
+        });
+        const refreshed = await resolveYocinemaPlayRedirect({
+          yocinemaId: payload.yocinemaId,
+          season: payload.season,
+          episode: payload.episode,
+          audioType: primaryAudio,
+          signal: request.signal,
+          forceRefresh: true,
+        });
+        if (refreshed?.cdnUrl) {
+          res = await fetchDirectCdnVideo(refreshed.cdnUrl, extraHeaders, request.signal, reqMethod);
+        }
+      }
+      if ((res.ok || res.status === 206) && isPlayableVideoContentType(res.headers.get("content-type"))) {
+        upstream = res;
+      } else {
+        await res.body?.cancel().catch(() => {});
+      }
+    }
+
+    // Fallback path: only used when Hop-1 returned a direct non-redirecting stream (cdnUrl === null).
+    // When resolvedTarget is null, resolveYocinemaPlayRedirect already tried both audio tracks —
+    // avoid stacking another 16s of duplicate upstream retries inside the same request.
+    if (!upstream && resolvedTarget && !resolvedTarget.cdnUrl) {
       const res = await fetchYocinemaAsset(
-        buildTargetUrl(payload, audio),
+        buildTargetUrl(payload, resolvedTarget.audioType),
         extraHeaders,
         request.signal,
         reqMethod,
       );
-      const okStatus = res.ok || res.status === 206;
-      const playableCt = isPlayableVideoContentType(res.headers.get("content-type"));
-      if (okStatus && playableCt) {
+      if ((res.ok || res.status === 206) && isPlayableVideoContentType(res.headers.get("content-type"))) {
         upstream = res;
-        break;
-      }
-      if (!upstream) upstream = res;
-      else await res.body?.cancel().catch(() => {});
-      // Cancel failed primary attempt body before retrying fallback audio track
-      if (upstream === res && candidateAudios.length > 1 && audio === candidateAudios[0]) {
+      } else {
         await res.body?.cancel().catch(() => {});
-        upstream = null;
       }
     }
 

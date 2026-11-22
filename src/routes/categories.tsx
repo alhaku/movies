@@ -27,6 +27,10 @@ function Tile({ title, count, image, search }: { title: string; count: number; i
           alt=""
           loading="lazy"
           decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
           className="size-full object-cover opacity-60 transition-all duration-500 sm:group-hover:scale-110 group-hover:opacity-80"
         />
       )}

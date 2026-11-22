@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { createFileRoute, Link, Outlet, useMatchRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Star } from "lucide-react";
+import { Film, Star } from "lucide-react";
 import { seriesListQuery } from "@/lib/catalog";
 import { PageHeader } from "@/components/ms/PageHeader";
 
@@ -20,6 +21,59 @@ function SeriesLayout() {
   const match = useMatchRoute();
   if (match({ to: "/series/$slug", fuzzy: true })) return <Outlet />;
   return <SeriesList />;
+}
+
+function SeriesPoster({
+  posterUrl,
+  backdropUrl,
+  yocinemaId,
+  title,
+  priority,
+}: {
+  posterUrl: string;
+  backdropUrl?: string | null;
+  yocinemaId?: string | null;
+  title: string;
+  priority: boolean;
+}) {
+  const candidates: string[] = [];
+  const push = (u?: string | null) => {
+    if (u && u.trim() && !candidates.includes(u)) candidates.push(u);
+  };
+  push(posterUrl);
+  if (yocinemaId) {
+    push(`/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${yocinemaId}/cover`)}`);
+  }
+  push(backdropUrl);
+
+  const [idx, setIdx] = useState(0);
+  const src = candidates[idx] ?? null;
+
+  if (!src) {
+    return (
+      <div
+        aria-hidden
+        className="flex size-full items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
+      >
+        <Film className="size-10" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={title}
+      loading={priority ? "eager" : "lazy"}
+      decoding="async"
+      fetchPriority={priority ? "high" : "auto"}
+      referrerPolicy="no-referrer"
+      width={400}
+      height={600}
+      onError={() => setIdx((n) => n + 1)}
+      className="size-full object-cover"
+    />
+  );
 }
 
 function SeriesList() {
@@ -45,15 +99,12 @@ function SeriesList() {
                 params={{ slug: s.slug }}
                 className="group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card transition-transform sm:hover:scale-[1.04]"
               >
-                <img
-                  src={s.poster_url}
-                  alt={s.title}
-                  loading={idx < 6 ? "eager" : "lazy"}
-                  decoding="async"
-                  fetchPriority={idx < 6 ? "high" : "auto"}
-                  width={400}
-                  height={600}
-                  className="size-full object-cover"
+                <SeriesPoster
+                  posterUrl={s.poster_url}
+                  backdropUrl={s.backdrop_url}
+                  yocinemaId={s.yocinema_id}
+                  title={s.title}
+                  priority={idx < 6}
                 />
                 <div className="absolute inset-0 bg-card-fade" />
                 {s.vj_name && (

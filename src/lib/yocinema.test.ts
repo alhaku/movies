@@ -19,10 +19,13 @@ import {
   getPublicFeed,
   getRelated,
   getYocinemaTelemetry,
+  invalidateYocinemaPlayRedirect,
   isAllowedYocinemaImagePath,
+  isPermanentPublicImageUrl,
   listMovies,
   normaliseDurationMinutes,
   resolveYocinemaAssetHop1,
+  resolveYocinemaPlayRedirect,
   toProxyImageUrl,
   YocinemaApiError,
 } from "./yocinema.server";
@@ -253,6 +256,113 @@ describe("YOCINEMA API client", () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     await expect(getMovie("bad")).rejects.toBeInstanceOf(YocinemaApiError);
+  });
+
+  it("identifies permanent unsigned public image CDN URLs safely", () => {
+    expect(isPermanentPublicImageUrl("https://image.tmdb.org/t/p/w780/poster.jpg")).toBe(true);
+    expect(isPermanentPublicImageUrl("https://pbcdnw.aoneroom.com/image/2025/01/cover.jpg")).toBe(true);
+    // Reject signed/query URLs, non-HTTPS, and unapproved hosts
+    expect(isPermanentPublicImageUrl("https://image.tmdb.org/t/p/w780/poster.jpg?token=abc")).toBe(false);
+    expect(isPermanentPublicImageUrl("http://image.tmdb.org/t/p/w780/poster.jpg")).toBe(false);
+    expect(isPermanentPublicImageUrl("https://cdn.example.com/poster.jpg")).toBe(false);
+  });
+
+  it("tries fast public cover endpoint first when preferPublicCover is set and falls back on failure", async () => {
+    const urlsCalled: string[] = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      const headers = new Headers(init?.headers);
+      urlsCalled.push(u);
+      if (u.includes("/movies/public/cover/fast1")) {
+        expect(headers.has("X-API-Key")).toBe(false);
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://image.tmdb.org/t/p/w780/fast1.jpg" },
+        });
+      }
+      if (u.includes("/movies/public/cover/fb1")) {
+        return new Response("not found", { status: 404 });
+      }
+      if (u.includes("/movies/fb1/cover")) {
+        expect(headers.get("X-API-Key")).toBe("test-yocinema-secret-key");
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://pbcdnw.aoneroom.com/image/fb1.jpg" },
+        });
+      }
+      return new Response("error", { status: 500 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const fast = await resolveYocinemaAssetHop1(
+      "/api/v1/movies/fast1/cover",
+      {},
+      undefined,
+      { preferPublicCover: true, retries: 0 },
+    );
+    expect(fast).toEqual({ kind: "redirect", location: "https://image.tmdb.org/t/p/w780/fast1.jpg" });
+    expect(urlsCalled).toHaveLength(1);
+    expect(urlsCalled[0]).toContain("/api/v1/movies/public/cover/fast1");
+
+    urlsCalled.length = 0;
+    const fallback = await resolveYocinemaAssetHop1(
+      "/api/v1/movies/fb1/cover",
+      {},
+      undefined,
+      { preferPublicCover: true, retries: 0 },
+    );
+    expect(fallback).toEqual({ kind: "redirect", location: "https://pbcdnw.aoneroom.com/image/fb1.jpg" });
+    expect(urlsCalled).toHaveLength(2);
+    expect(urlsCalled[0]).toContain("/api/v1/movies/public/cover/fb1");
+    expect(urlsCalled[1]).toContain("/api/v1/movies/fb1/cover");
+  });
+
+  it("caches Hop-1 video CDN redirects, falls back to original audio, and supports invalidation", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      calls++;
+      const u = String(url);
+      if (u.includes("play?type=translated")) {
+        return new Response("no translated track", { status: 404 });
+      }
+      if (u.includes("play?type=original")) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: `https://cdn.example.com/m/stream-${calls}.mp4` },
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await invalidateYocinemaPlayRedirect({ yocinemaId: "play_test_1", audioType: "translated" });
+
+    const first = await resolveYocinemaPlayRedirect({
+      yocinemaId: "play_test_1",
+      audioType: "translated",
+    });
+    expect(first).toEqual({
+      cdnUrl: "https://cdn.example.com/m/stream-2.mp4",
+      audioType: "original",
+    });
+    expect(calls).toBe(2);
+
+    // Second call should hit the 4-minute playUrlCache with zero additional upstream fetches
+    const cached = await resolveYocinemaPlayRedirect({
+      yocinemaId: "play_test_1",
+      audioType: "translated",
+    });
+    expect(cached).toEqual(first);
+    expect(calls).toBe(2);
+
+    // After invalidation, a fresh Hop-1 lookup is performed
+    await invalidateYocinemaPlayRedirect({ yocinemaId: "play_test_1", audioType: "translated" });
+    const refreshed = await resolveYocinemaPlayRedirect({
+      yocinemaId: "play_test_1",
+      audioType: "translated",
+    });
+    expect(refreshed?.cdnUrl).toBe("https://cdn.example.com/m/stream-4.mp4");
+    expect(calls).toBe(4);
   });
 });
 

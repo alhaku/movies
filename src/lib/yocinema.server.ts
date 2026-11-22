@@ -486,9 +486,47 @@ function isSafePublicImageRedirect(resolvedUrl: string, apiOrigin: string): bool
   }
 }
 
+const PERMANENT_IMAGE_CDN_HOSTS = new Set([
+  "image.tmdb.org",
+  "pbcdnw.aoneroom.com",
+]);
+
+/** True when a resolved CDN URL is a permanent, unsigned public image asset safe to persist directly. */
+export function isPermanentPublicImageUrl(resolvedUrl: string): boolean {
+  try {
+    const parsed = new URL(resolvedUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.search.length > 0) return false;
+    return PERMANENT_IMAGE_CDN_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 export type YocinemaHop1Result =
   | { kind: "redirect"; location: string }
   | { kind: "response"; response: Response };
+
+export type ResolveHop1Options = {
+  /** When true, tries the faster unauthenticated `/api/v1/movies/public/cover/:id` endpoint first for `/cover` paths. */
+  preferPublicCover?: boolean;
+  /** Number of retries on transient 429/5xx/network failures (default 0). */
+  retries?: number;
+  /** Per-attempt timeout in ms when AbortSignal.timeout is available. */
+  timeoutMs?: number;
+};
+
+function combineTimeoutSignal(parent: AbortSignal | undefined, timeoutMs?: number): AbortSignal | undefined {
+  if (!timeoutMs || typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
+    return parent;
+  }
+  const timer = AbortSignal.timeout(timeoutMs);
+  if (!parent) return timer;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([parent, timer]);
+  }
+  return timer;
+}
 
 /**
  * Performs Hop 1 against the YOCINEMA API with X-API-Key and `redirect: "manual"`.
@@ -500,44 +538,216 @@ export async function resolveYocinemaAssetHop1(
   apiPath: string,
   extraHeaders: Record<string, string> = {},
   signal?: AbortSignal,
+  options: ResolveHop1Options = {},
 ): Promise<YocinemaHop1Result> {
   const origin = new URL(yocinemaBaseUrl()).origin;
-  const targetUrl = apiPath.startsWith("http") ? apiPath : `${origin}${apiPath}`;
-  const isPublic = apiPath.startsWith("/api/v1/movies/public/");
+  const maxRetries = Math.max(0, options.retries ?? 0);
 
-  const headers: Record<string, string> = { ...extraHeaders };
-  if (!isPublic) {
-    headers["X-API-Key"] = getApiKey();
-  }
+  // Build candidate paths: when preferPublicCover is set on `/api/v1/movies/:id/cover`,
+  // try the 3x faster unauthenticated `/api/v1/movies/public/cover/:id` route first.
+  const coverMatch = options.preferPublicCover
+    ? /^\/api\/v1\/movies\/([a-zA-Z0-9_-]+)\/cover$/.exec(apiPath)
+    : null;
+  const candidates: string[] = coverMatch
+    ? [`/api/v1/movies/public/cover/${coverMatch[1]}`, apiPath]
+    : [apiPath];
 
-  const firstInit: RequestInit = {
-    method: "GET",
-    headers,
-    redirect: "manual",
-  };
-  if (signal) firstInit.signal = signal;
-  const first = await fetch(targetUrl, firstInit);
+  let lastResponse: Response | null = null;
+  let lastError: unknown = null;
 
-  if (first.status >= 300 && first.status < 400) {
-    const loc = first.headers.get("location");
-    if (loc) {
-      const resolved = new URL(loc, targetUrl).toString();
-      if (isSafePublicImageRedirect(resolved, origin)) {
-        await first.body?.cancel().catch(() => {});
-        return { kind: "redirect", location: resolved };
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const candidatePath = candidates[cIdx]!;
+    const targetUrl = candidatePath.startsWith("http") ? candidatePath : `${origin}${candidatePath}`;
+    const isPublic = candidatePath.startsWith("/api/v1/movies/public/");
+
+    const headers: Record<string, string> = { ...extraHeaders };
+    if (!isPublic) {
+      headers["X-API-Key"] = getApiKey();
+    }
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        throw signal.reason ?? new Error("Aborted");
       }
-      await first.body?.cancel().catch(() => {});
-      const followInit: RequestInit = {
-        method: "GET",
-        headers: extraHeaders,
-        redirect: "follow",
-      };
-      if (signal) followInit.signal = signal;
-      const second = await fetch(resolved, followInit);
-      return { kind: "response", response: second };
+      try {
+        const firstInit: RequestInit = {
+          method: "GET",
+          headers,
+          redirect: "manual",
+        };
+        const attemptSignal = combineTimeoutSignal(signal, options.timeoutMs);
+        if (attemptSignal) firstInit.signal = attemptSignal;
+
+        const first = await fetch(targetUrl, firstInit);
+
+        if (first.status >= 300 && first.status < 400) {
+          const loc = first.headers.get("location");
+          if (loc) {
+            const resolved = new URL(loc, targetUrl).toString();
+            if (isSafePublicImageRedirect(resolved, origin)) {
+              await first.body?.cancel().catch(() => {});
+              return { kind: "redirect", location: resolved };
+            }
+            await first.body?.cancel().catch(() => {});
+            const followInit: RequestInit = {
+              method: "GET",
+              headers: extraHeaders,
+              redirect: "follow",
+            };
+            const followSignal = combineTimeoutSignal(signal, options.timeoutMs);
+            if (followSignal) followInit.signal = followSignal;
+            const second = await fetch(resolved, followInit);
+            return { kind: "response", response: second };
+          }
+        }
+
+        // Retry transient 429/5xx responses
+        const isTransient = first.status === 429 || first.status >= 500;
+        if (isTransient && attempt < maxRetries) {
+          await first.body?.cancel().catch(() => {});
+          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          continue;
+        }
+
+        // If public cover candidate failed with 4xx/5xx, fall back to authenticated path
+        if (!first.ok && cIdx < candidates.length - 1) {
+          await first.body?.cancel().catch(() => {});
+          lastResponse = null;
+          break;
+        }
+
+        return { kind: "response", response: first };
+      } catch (err) {
+        lastError = err;
+        if (signal?.aborted) throw err;
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          continue;
+        }
+        if (cIdx < candidates.length - 1) {
+          break;
+        }
+        throw err;
+      }
     }
   }
-  return { kind: "response", response: first };
+
+  if (lastResponse) return { kind: "response", response: lastResponse };
+  throw lastError ?? new Error("Failed to resolve YoCinema asset");
+}
+
+export type ResolvedYocinemaPlayTarget = {
+  /** Direct CDN URL (when Hop 1 returned a 3xx redirect) or null if YoCinema serves directly. */
+  cdnUrl: string | null;
+  audioType: "translated" | "original";
+};
+
+function playCacheKey(
+  yocinemaId: string,
+  season: number | null | undefined,
+  episode: number | null | undefined,
+  audioType: "translated" | "original",
+): string {
+  return `play:v1:${yocinemaId}:${season ?? "m"}:${episode ?? "m"}:${audioType}`;
+}
+
+export async function invalidateYocinemaPlayRedirect(params: {
+  yocinemaId: string;
+  season?: number | null | undefined;
+  episode?: number | null | undefined;
+  audioType?: "translated" | "original" | undefined;
+}): Promise<void> {
+  const { playUrlCache } = await import("./cache.server");
+  const primary = params.audioType ?? "translated";
+  playUrlCache.invalidate(playCacheKey(params.yocinemaId, params.season, params.episode, primary));
+}
+
+/**
+ * Resolves and caches the YoCinema Hop-1 video CDN redirect (`https://cdn.../m/...`) for 4 minutes.
+ * Eliminates repeated 1.5–9s YoCinema API round-trips on every browser/ExoPlayer HTTP Range request.
+ * Automatically falls back from `"translated"` to `"original"` (or vice versa) if the primary track is unavailable.
+ */
+export async function resolveYocinemaPlayRedirect(params: {
+  yocinemaId: string;
+  season?: number | null | undefined;
+  episode?: number | null | undefined;
+  audioType?: "translated" | "original" | undefined;
+  signal?: AbortSignal | undefined;
+  forceRefresh?: boolean | undefined;
+}): Promise<ResolvedYocinemaPlayTarget | null> {
+  const { playUrlCache } = await import("./cache.server");
+  const primaryAudio: "translated" | "original" = params.audioType ?? "translated";
+  const key = playCacheKey(params.yocinemaId, params.season, params.episode, primaryAudio);
+
+  if (params.forceRefresh) {
+    playUrlCache.invalidate(key);
+  }
+
+  const candidateAudios: Array<"translated" | "original"> =
+    primaryAudio === "translated" ? ["translated", "original"] : ["original", "translated"];
+
+  const resolved = await playUrlCache.getOrLoad<ResolvedYocinemaPlayTarget | null>(
+    key,
+    async () => {
+      const apiKey = getApiKey();
+      for (const audio of candidateAudios) {
+        const targetUrl =
+          params.season != null && params.episode != null
+            ? buildEpisodePlayUrl(params.yocinemaId, params.season, params.episode, audio)
+            : buildPlayUrl(params.yocinemaId, audio);
+
+        try {
+          // Do not tie the shared cached Hop-1 resolution to a single caller's AbortSignal:
+          // browsers frequently abort an initial Range probe while the next Range request is
+          // immediately issued for the same movie, so letting Hop-1 finish populates the cache.
+          const init: RequestInit = {
+            method: "GET",
+            headers: { "X-API-Key": apiKey },
+            redirect: "manual",
+          };
+          const attemptSignal = combineTimeoutSignal(undefined, 8_000);
+          if (attemptSignal) init.signal = attemptSignal;
+
+          const res = await fetch(targetUrl, init);
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers.get("location");
+            await res.body?.cancel().catch(() => {});
+            if (loc) {
+              const cdnUrl = new URL(loc, targetUrl).toString();
+              if (cdnUrl.startsWith("https://") || cdnUrl.startsWith("http://")) {
+                return { cdnUrl, audioType: audio };
+              }
+            }
+            continue;
+          }
+
+          await res.body?.cancel().catch(() => {});
+          if (res.ok || res.status === 206) {
+            // Upstream serves video directly without redirect
+            return { cdnUrl: null, audioType: audio };
+          }
+        } catch {
+          // Try fallback audio track
+        }
+      }
+      return null;
+    },
+    {
+      // Signed CDN tokens stay valid for minutes; keep TTL conservative (4m) with no stale serving
+      ttlMs: 1000 * 60 * 4,
+      staleTtlMs: 0,
+      estimateBytes: (val) => {
+        const item = val as ResolvedYocinemaPlayTarget | null;
+        return item?.cdnUrl ? item.cdnUrl.length * 2 + 128 : 128;
+      },
+    },
+  );
+
+  // Never keep a failed null resolution cached
+  if (!resolved) {
+    playUrlCache.invalidate(key);
+  }
+  return resolved;
 }
 
 /** Fetches a protected YOCINEMA asset (image/media), attaching X-API-Key on the first hop and following 302/307 redirects cleanly. */

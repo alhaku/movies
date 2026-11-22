@@ -8,6 +8,9 @@ import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { getResumePosition, useSaveProgress } from "@/hooks/use-progress";
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
+  loader: async ({ context, params }) => {
+    await context.queryClient.ensureQueryData(movieQuery(params.slug)).catch(() => null);
+  },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
   component: WatchMovie,
 });

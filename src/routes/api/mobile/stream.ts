@@ -9,18 +9,6 @@ import {
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
 
-function appendStreamToken(
-  rawUrl: string,
-  token: string,
-  audioType: "translated" | "original",
-  baseUrl?: string,
-): string {
-  const u = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
-  u.searchParams.set("streamToken", token);
-  if (!u.searchParams.has("type")) u.searchParams.set("type", audioType);
-  return u.toString();
-}
-
 export const Route = createFileRoute("/api/mobile/stream")({
   server: {
     handlers: {
@@ -185,8 +173,20 @@ export const Route = createFileRoute("/api/mobile/stream")({
               `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`,
               request,
             );
+
+            const isWorkersRuntime =
+              typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+            if (!isWorkersRuntime) {
+              void yo
+                .resolveYocinemaPlayRedirect({
+                  yocinemaId: yocinemaMovieId,
+                  season: yocinemaSeason,
+                  episode: yocinemaEpisode,
+                  audioType: "translated",
+                })
+                .catch(() => {});
+            }
           } else {
-            let audioType: "translated" | "original" = "translated";
             const buildProxyUrl = (chosenAudio: "translated" | "original") => {
               const ticket = signPlaybackTicket({
                 yocinemaId: yocinemaMovieId!,
@@ -203,50 +203,25 @@ export const Route = createFileRoute("/api/mobile/stream")({
               );
             };
 
-            try {
-              const isEp = yocinemaSeason != null && yocinemaEpisode != null;
-              const { streamToken } = await yo.createStreamToken(yocinemaMovieId);
+            const resolved = await yo
+              .resolveYocinemaPlayRedirect({
+                yocinemaId: yocinemaMovieId,
+                season: yocinemaSeason,
+                episode: yocinemaEpisode,
+                audioType: "translated",
+              })
+              .catch(() => null);
 
-              let streamMeta = await (
-                isEp
-                  ? yo.getEpisodeStream(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, "translated")
-                  : yo.getMovieStream(yocinemaMovieId, "translated")
-              ).catch(() => null);
+            const audioType = resolved?.audioType ?? "translated";
+            const proxyUrl = buildProxyUrl(audioType);
 
-              if (!streamMeta?.streamUrl) {
-                const origMeta = await (
-                  isEp
-                    ? yo.getEpisodeStream(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, "original")
-                    : yo.getMovieStream(yocinemaMovieId, "original")
-                ).catch(() => null);
-                if (origMeta?.streamUrl) {
-                  streamMeta = origMeta;
-                  audioType = "original";
-                }
-              }
-
-              const basePlay =
-                streamMeta?.streamUrl ||
-                (isEp
-                  ? yo.buildEpisodePlayUrl(yocinemaMovieId, yocinemaSeason!, yocinemaEpisode!, audioType)
-                  : yo.buildPlayUrl(yocinemaMovieId, audioType));
-
-              const yoOrigin = new URL(yo.yocinemaBaseUrl()).origin;
-              const directUrl = appendStreamToken(basePlay, streamToken, audioType, yoOrigin);
-              const proxyUrl = buildProxyUrl(audioType);
-
-              // Android network_security_config forbids cleartext http:// streams.
-              // Always prefer our HTTPS signed proxy as primary if the upstream URL is cleartext,
-              // and always include proxyUrl as fallbackUrl when directUrl is HTTPS.
-              if (directUrl.startsWith("https://")) {
-                url = directUrl;
-                fallbackUrl = proxyUrl;
-              } else {
-                url = proxyUrl;
-                fallbackUrl = null;
-              }
-            } catch {
-              url = buildProxyUrl(audioType);
+            // Android network_security_config forbids cleartext http:// streams.
+            // Prefer the resolved direct HTTPS CDN URL (~160ms/Range) with our signed HTTPS proxy as fallbackUrl.
+            if (resolved?.cdnUrl && resolved.cdnUrl.startsWith("https://")) {
+              url = resolved.cdnUrl;
+              fallbackUrl = proxyUrl;
+            } else {
+              url = proxyUrl;
               fallbackUrl = null;
             }
           }
@@ -280,18 +255,27 @@ export const Route = createFileRoute("/api/mobile/stream")({
           );
         }
 
-        if (resolvedMovieId && premium) {
-          const { data: m } = await supabaseAdmin
-            .from("movies")
-            .select("view_count")
-            .eq("id", resolvedMovieId)
-            .maybeSingle();
-          if (m) {
-            await supabaseAdmin
+        const isWorkersRuntime =
+          typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+        if (resolvedMovieId && premium && !isWorkersRuntime) {
+          const movieIdToBump = resolvedMovieId;
+          void Promise.resolve(
+            supabaseAdmin
               .from("movies")
-              .update({ view_count: m.view_count + 1 })
-              .eq("id", resolvedMovieId);
-          }
+              .select("view_count")
+              .eq("id", movieIdToBump)
+              .maybeSingle(),
+          )
+            .then(({ data: m }) => {
+              if (m) {
+                return supabaseAdmin
+                  .from("movies")
+                  .update({ view_count: m.view_count + 1 })
+                  .eq("id", movieIdToBump);
+              }
+              return null;
+            })
+            .catch(() => {});
         }
 
         return mobileJson(

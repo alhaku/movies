@@ -29,7 +29,7 @@ export function SiteFooter() {
         </nav>
       </div>
       <div className="border-t border-border px-4 py-5 text-center text-xs text-muted-foreground sm:py-6">
-        © {new Date().getFullYear()} MovieStream. All rights reserved.
+        © <span suppressHydrationWarning>{new Date().getFullYear()}</span> MovieStream. All rights reserved.
       </div>
     </footer>
   );

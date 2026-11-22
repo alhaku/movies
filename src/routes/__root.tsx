@@ -156,7 +156,7 @@ function RootShell({ children }: { children: ReactNode }) {
     : null;
 
   return (
-    <html lang="en" className="dark">
+    <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <HeadContent />
         {serializedConfig && (

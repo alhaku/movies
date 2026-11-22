@@ -118,6 +118,8 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
         const trendingList = by((m) => hasCategory(m, "trending"));
         const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP);
 
+        const hasCategoryRows = categoryRows.length > 0;
+
         return {
           featured: movies.find((m) => m.is_featured) ?? movies[0] ?? null,
           trending:
@@ -126,10 +128,10 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
             (a, b) => b.release_year - a.release_year || b.created_at.localeCompare(a.created_at),
           ),
           most: sorted((a, b) => b.view_count - a.view_count),
-          action: by((m) => hasGenre(m, "action")),
-          comedy: by((m) => hasGenre(m, "comedy")),
-          romance: by((m) => hasGenre(m, "romance")),
-          horror: by((m) => hasGenre(m, "horror")),
+          action: hasCategoryRows ? [] : by((m) => hasGenre(m, "action")),
+          comedy: hasCategoryRows ? [] : by((m) => hasGenre(m, "comedy")),
+          romance: hasCategoryRows ? [] : by((m) => hasGenre(m, "romance")),
+          horror: hasCategoryRows ? [] : by((m) => hasGenre(m, "horror")),
           african: by((m) => hasCategory(m, "african")),
           recommended: sorted((a, b) => b.rating - a.rating),
           categoryRows,

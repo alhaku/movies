@@ -335,11 +335,19 @@ export const catalogCache = new ServerSwrCache({
   allowDistributed: true,
 });
 
-/** Bounded LRU cache for hot proxied poster/backdrop images (max 250 images, 40 MB total). */
+/** Bounded LRU cache for hot proxied poster/backdrop images & redirect locations (max 2000 entries, 40 MB total). */
 export const imageProxyCache = new ServerSwrCache({
-  maxEntries: 250,
+  maxEntries: 2000,
   maxBytes: 40 * 1024 * 1024,
   namespace: "ms:img",
+  allowDistributed: false,
+});
+
+/** Short-lived server-only cache for resolved YoCinema Hop-1 video CDN URLs (prevents repeated 1.5–9s Hop-1 stalls across Range requests). */
+export const playUrlCache = new ServerSwrCache({
+  maxEntries: 500,
+  maxBytes: 4 * 1024 * 1024,
+  namespace: "ms:play",
   allowDistributed: false,
 });
 

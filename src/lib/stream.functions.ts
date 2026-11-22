@@ -30,13 +30,6 @@ const beatInput = z.object({
   action: z.enum(["start", "tick", "pause"]).optional(),
 });
 
-function appendStreamToken(rawUrl: string, token: string): string {
-  const u = new URL(rawUrl);
-  u.searchParams.set("streamToken", token);
-  if (!u.searchParams.has("type")) u.searchParams.set("type", "translated");
-  return u.toString();
-}
-
 /** Server-verified viewing access & remaining free-preview allowance (never trusts client storage). */
 export const getViewingAccessStatus = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -108,29 +101,43 @@ export const getStream = createServerFn({ method: "POST" })
           exp: Math.floor(Date.now() / 1000) + ticketTtl,
         });
         url = `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`;
+
+        // On Node.js, pre-warm the Hop-1 CDN redirect in the background while the ticket is in flight
+        // to the browser so the very first video Range request hits the warm cache immediately.
+        const isWorkersRuntime =
+          typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+        if (!isWorkersRuntime) {
+          void yo
+            .resolveYocinemaPlayRedirect({
+              yocinemaId: src.yocinema_movie_id,
+              season: src.yocinema_season,
+              episode: src.yocinema_episode,
+              audioType: "translated",
+            })
+            .catch(() => {});
+        }
       } else {
-        try {
-          const [{ streamToken }, streamMeta] = await Promise.all([
-            yo.createStreamToken(src.yocinema_movie_id),
-            (src.yocinema_season != null && src.yocinema_episode != null
-              ? yo.getEpisodeStream(src.yocinema_movie_id, src.yocinema_season, src.yocinema_episode, "translated")
-              : yo.getMovieStream(src.yocinema_movie_id, "translated")
-            ).catch(() => null),
-          ]);
+        // Fast path for premium: resolve the direct HTTPS video CDN URL once on the server
+        // (cached 4m) so the browser streams straight from the CDN (~160ms/Range) instead of
+        // paying 1.5–9s YoCinema API redirect overhead on every MP4 Range request.
+        const resolved = await yo
+          .resolveYocinemaPlayRedirect({
+            yocinemaId: src.yocinema_movie_id,
+            season: src.yocinema_season,
+            episode: src.yocinema_episode,
+            audioType: "translated",
+          })
+          .catch(() => null);
 
-          const basePlay =
-            streamMeta?.streamUrl ||
-            (src.yocinema_season != null && src.yocinema_episode != null
-              ? yo.buildEpisodePlayUrl(src.yocinema_movie_id, src.yocinema_season, src.yocinema_episode, "translated")
-              : yo.buildPlayUrl(src.yocinema_movie_id, "translated"));
-
-          url = appendStreamToken(basePlay, streamToken);
-        } catch {
+        if (resolved?.cdnUrl && resolved.cdnUrl.startsWith("https://")) {
+          url = resolved.cdnUrl;
+        } else {
           const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
           const ticket = signPlaybackTicket({
             yocinemaId: src.yocinema_movie_id,
             season: src.yocinema_season,
             episode: src.yocinema_episode,
+            audioType: resolved?.audioType ?? "translated",
             userId: context.userId,
             isFreePreview: false,
             exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,

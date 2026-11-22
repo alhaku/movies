@@ -746,7 +746,7 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
-        preload="metadata"
+        preload="auto"
         playsInline
         // Legacy iOS Safari inline playback attribute
         {...({ "webkit-playsinline": "true" } as Record<string, string>)}
