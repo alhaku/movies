@@ -6,9 +6,58 @@ import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import tsConfigPaths from "vite-tsconfig-paths";
 
+const DEV_RUNTIME_ENV_KEYS = [
+  "SUPABASE_PROJECT_ID",
+  "SUPABASE_URL",
+  "SUPABASE_PUBLISHABLE_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "VITE_SUPABASE_PROJECT_ID",
+  "VITE_SUPABASE_URL",
+  "VITE_SUPABASE_PUBLISHABLE_KEY",
+  "DATABASE_URL",
+  "YOCINEMA_API_KEY",
+  "YOCINEMA_API_BASE_URL",
+  "MARZPAY_API_KEY",
+  "MARZPAY_API_SECRET",
+  "BUNNY_STREAM_LIBRARY_ID",
+  "BUNNY_STREAM_API_KEY",
+  "BUNNY_STREAM_CDN_HOSTNAME",
+  "PUBLIC_SITE_URL",
+  "CRON_SECRET",
+  "CRON_SECRET_PREVIOUS",
+  "YOCINEMA_TICKET_SECRET",
+  "DOWNLOAD_TICKET_SECRET",
+  "UPSTASH_REDIS_REST_URL",
+  "UPSTASH_REDIS_REST_TOKEN",
+] as const;
+
+const isViteDevCommand =
+  process.argv.includes("dev") && !process.argv.includes("build") && !process.argv.includes("preview");
+
+function getDevRuntimeVars(): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const key of DEV_RUNTIME_ENV_KEYS) {
+    const val = process.env[key]?.trim();
+    if (val) vars[key] = val;
+  }
+  return vars;
+}
+
 export default defineConfig({
   plugins: [
-    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    cloudflare({
+      viteEnvironment: { name: "ssr" },
+      ...(isViteDevCommand
+        ? {
+            config: (workerConfig) => ({
+              vars: {
+                ...workerConfig.vars,
+                ...getDevRuntimeVars(),
+              },
+            }),
+          }
+        : {}),
+    }),
     tailwindcss(),
     tsConfigPaths({ projects: ["./tsconfig.json"] }),
     tanstackStart({

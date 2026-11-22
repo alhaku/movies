@@ -2,13 +2,23 @@ import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
 import { imageProxyCache, matchesIfNoneMatch } from "@/lib/cache.server";
 import { isAbortError } from "@/lib/error-capture";
-import { fetchYocinemaAsset, isAllowedYocinemaImagePath } from "@/lib/yocinema.server";
+import {
+  fetchYocinemaAsset,
+  isAllowedYocinemaImagePath,
+  resolveYocinemaAssetHop1,
+} from "@/lib/yocinema.server";
 
-type CachedImage = {
-  body: ArrayBuffer;
-  contentType: string;
-  etag: string;
-};
+type CachedImage =
+  | {
+      kind: "redirect";
+      location: string;
+    }
+  | {
+      kind: "bytes";
+      body: ArrayBuffer;
+      contentType: string;
+      etag: string;
+    };
 
 const MAX_CACHEABLE_IMAGE_BYTES = 512 * 1024; // 512 KB cap per hot poster
 const IMAGE_TTL_MS = 1000 * 60 * 30; // 30m fresh in-memory
@@ -20,6 +30,24 @@ function preferredFormatBucket(accept: string | null): "avif" | "webp" | "defaul
   if (lower.includes("image/avif")) return "avif";
   if (lower.includes("image/webp")) return "webp";
   return "default";
+}
+
+function buildRedirectHeaders(location: string): Headers {
+  const headers = new Headers();
+  headers.set("Location", location);
+  headers.set(
+    "Cache-Control",
+    "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
+  );
+  headers.set(
+    "CDN-Cache-Control",
+    "public, max-age=604800, stale-while-revalidate=86400, stale-if-error=604800",
+  );
+  headers.set(
+    "Vercel-CDN-Cache-Control",
+    "public, max-age=604800, stale-while-revalidate=86400, stale-if-error=604800",
+  );
+  return headers;
 }
 
 function buildImageHeaders(contentType: string, etag: string, byteLength?: number): Headers {
@@ -57,7 +85,7 @@ export const Route = createFileRoute("/api/yocinema/image")({
 
         const acceptHeader = request.headers.get("accept");
         const bucket = preferredFormatBucket(acceptHeader);
-        const cacheKey = `img:${bucket}:${path}`;
+        const cacheKey = `img:v2:${bucket}:${path}`;
         const ifNoneMatch = request.headers.get("if-none-match");
 
         try {
@@ -72,11 +100,18 @@ export const Route = createFileRoute("/api/yocinema/image")({
               }
 
               const timeoutSignal =
-                typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-                  ? AbortSignal.timeout(12_000)
-                  : undefined;
+                typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+                  ? typeof AbortSignal.any === "function"
+                    ? AbortSignal.any([request.signal, AbortSignal.timeout(25_000)])
+                    : AbortSignal.timeout(25_000)
+                  : request.signal;
 
-              const upstream = await fetchYocinemaAsset(path, upstreamHeaders, timeoutSignal);
+              const hop1 = await resolveYocinemaAssetHop1(path, upstreamHeaders, timeoutSignal);
+              if (hop1.kind === "redirect") {
+                return { kind: "redirect", location: hop1.location };
+              }
+
+              const upstream = hop1.response;
               if (!upstream.ok || !upstream.body) {
                 throw new Error(`Upstream status ${upstream.status || 502}`);
               }
@@ -84,26 +119,19 @@ export const Route = createFileRoute("/api/yocinema/image")({
               const contentType = upstream.headers.get("content-type") || "image/jpeg";
               const declaredLen = Number(upstream.headers.get("content-length") ?? "0");
 
-              // Buffer small/medium posters for instant <2ms LRU repeat serving and ETag generation
+              // Buffer small/medium direct-served posters for instant repeat serving and ETag generation
               if (!declaredLen || declaredLen <= MAX_CACHEABLE_IMAGE_BYTES) {
                 const buf = await upstream.arrayBuffer();
-                if (buf.byteLength <= MAX_CACHEABLE_IMAGE_BYTES) {
-                  const hash = crypto
-                    .createHash("sha1")
-                    .update(Buffer.from(buf))
-                    .digest("base64url")
-                    .slice(0, 16);
-                  const etag = upstream.headers.get("etag") || `"${hash}"`;
-                  return { body: buf, contentType, etag };
-                }
                 const hash = crypto
                   .createHash("sha1")
-                  .update(path)
+                  .update(buf.byteLength <= MAX_CACHEABLE_IMAGE_BYTES ? Buffer.from(buf) : path)
                   .digest("base64url")
                   .slice(0, 16);
-                return { body: buf, contentType, etag: upstream.headers.get("etag") || `"${hash}"` };
+                const etag = upstream.headers.get("etag") || `"${hash}"`;
+                return { kind: "bytes", body: buf, contentType, etag };
               }
 
+              await upstream.body.cancel().catch(() => {});
               return null;
             },
             {
@@ -111,12 +139,21 @@ export const Route = createFileRoute("/api/yocinema/image")({
               staleTtlMs: IMAGE_STALE_MS,
               estimateBytes: (val) => {
                 const item = val as CachedImage | null;
-                return item ? item.body.byteLength + 256 : 128;
+                if (!item) return 128;
+                return item.kind === "redirect"
+                  ? item.location.length * 2 + 128
+                  : item.body.byteLength + 256;
               },
             },
           );
 
           if (cached) {
+            if (cached.kind === "redirect") {
+              return new Response(null, {
+                status: 302,
+                headers: buildRedirectHeaders(cached.location),
+              });
+            }
             if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
               return new Response(null, {
                 status: 304,
@@ -131,7 +168,7 @@ export const Route = createFileRoute("/api/yocinema/image")({
             return new Response(cached.body, { status: 200, headers });
           }
 
-          // Fallback streaming path for very large images (> 512 KB)
+          // Fallback streaming path for very large direct-served images (> 512 KB)
           const upstreamHeaders: Record<string, string> = {
             Accept: acceptHeader || "image/avif,image/webp,image/*,*/*;q=0.8",
           };
@@ -144,11 +181,7 @@ export const Route = createFileRoute("/api/yocinema/image")({
             upstream.headers.get("etag") ||
             `"${crypto.createHash("sha1").update(path).digest("base64url").slice(0, 16)}"`;
           const len = upstream.headers.get("content-length");
-          const headers = buildImageHeaders(
-            contentType,
-            etag,
-            len ? Number(len) : undefined,
-          );
+          const headers = buildImageHeaders(contentType, etag, len ? Number(len) : undefined);
           return new Response(upstream.body, { status: 200, headers });
         } catch (err) {
           if (isAbortError(err, request)) {

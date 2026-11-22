@@ -22,6 +22,7 @@ import {
   isAllowedYocinemaImagePath,
   listMovies,
   normaliseDurationMinutes,
+  resolveYocinemaAssetHop1,
   toProxyImageUrl,
   YocinemaApiError,
 } from "./yocinema.server";
@@ -189,6 +190,44 @@ describe("YOCINEMA API client", () => {
     expect(calls[1]?.url).toBe("https://cdn.example.com/signed-video.mp4");
     expect(calls[1]?.hasApiKey).toBe(false);
     expect(calls[1]?.range).toBe("bytes=0-10");
+  });
+
+  it("resolves safe public HTTPS image redirects on Hop 1 without fetching image bytes", async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const u = String(url);
+      if (u.includes("api.yocinema.cc.cd")) {
+        expect(headers.get("X-API-Key")).toBe("test-yocinema-secret-key");
+        expect(init?.redirect).toBe("manual");
+      } else {
+        expect(headers.has("X-API-Key")).toBe(false);
+      }
+      if (u.includes("/safe/cover")) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://image.tmdb.org/t/p/w500/poster.jpg" },
+        });
+      }
+      if (u.includes("/leaky/cover")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://cdn.example.com/poster.jpg?api_key=secret" },
+        });
+      }
+      return new Response("img-bytes", { status: 200, headers: { "content-type": "image/jpeg" } });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const safe = await resolveYocinemaAssetHop1("/api/v1/movies/safe/cover");
+    expect(safe).toEqual({
+      kind: "redirect",
+      location: "https://image.tmdb.org/t/p/w500/poster.jpg",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Leaky query param must NOT be redirected directly to client
+    const leaky = await resolveYocinemaAssetHop1("/api/v1/movies/leaky/cover");
+    expect(leaky.kind).toBe("response");
   });
 
   it("normalises image proxy URLs and validates allowed YOCINEMA image paths", () => {

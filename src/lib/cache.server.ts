@@ -207,6 +207,8 @@ export class ServerSwrCache {
   async getOrLoad<T>(key: string, loader: () => Promise<T>, opts: SwrOptions): Promise<T> {
     const now = Date.now();
     const existing = this.store.get(key) as CacheEntry<T> | undefined;
+    const isWorkersRuntime =
+      typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 
     if (existing && now < existing.freshUntil) {
       this.stats.hits++;
@@ -220,8 +222,9 @@ export class ServerSwrCache {
     if (existing && now < existing.staleUntil) {
       this.stats.staleHits++;
       this.touch(key, existing);
-      // Revalidate asynchronously in the background without blocking this request
-      if (!this.inFlight.has(key)) {
+      // On Node.js, revalidate asynchronously in the background without blocking this request.
+      // On Cloudflare Workers / workerd, unawaited background I/O across request contexts is disallowed.
+      if (!isWorkersRuntime && !this.inFlight.has(key)) {
         const bg = loader()
           .then((fresh) => {
             this.setEntry(key, fresh, opts);
@@ -240,10 +243,12 @@ export class ServerSwrCache {
       return existing.value;
     }
 
-    const pending = this.inFlight.get(key) as Promise<T> | undefined;
-    if (pending) {
-      this.stats.deduped++;
-      return pending;
+    if (!isWorkersRuntime) {
+      const pending = this.inFlight.get(key) as Promise<T> | undefined;
+      if (pending) {
+        this.stats.deduped++;
+        return pending;
+      }
     }
 
     const loadVersion = this.version;
@@ -271,10 +276,14 @@ export class ServerSwrCache {
       }
       return value;
     })().finally(() => {
-      this.inFlight.delete(key);
+      if (!isWorkersRuntime) {
+        this.inFlight.delete(key);
+      }
     });
 
-    this.inFlight.set(key, promise);
+    if (!isWorkersRuntime) {
+      this.inFlight.set(key, promise);
+    }
     return promise;
   }
 

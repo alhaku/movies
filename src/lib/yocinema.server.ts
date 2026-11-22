@@ -456,6 +456,90 @@ export function buildEpisodeDownloadUrl(
   return streamToken ? `${base}&streamToken=${encodeURIComponent(streamToken)}` : base;
 }
 
+function isSafePublicImageRedirect(resolvedUrl: string, apiOrigin: string): boolean {
+  try {
+    const parsed = new URL(resolvedUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.origin === apiOrigin) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".local") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    for (const key of parsed.searchParams.keys()) {
+      const lower = key.toLowerCase();
+      if (lower === "api_key" || lower === "apikey" || lower === "x-api-key") {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type YocinemaHop1Result =
+  | { kind: "redirect"; location: string }
+  | { kind: "response"; response: Response };
+
+/**
+ * Performs Hop 1 against the YOCINEMA API with X-API-Key and `redirect: "manual"`.
+ * When YOCINEMA responds with a 3xx redirect to a public HTTPS image CDN URL (no secrets),
+ * returns `{ kind: "redirect", location }` so `/api/yocinema/image` can cache and 302 directly
+ * to the CDN instead of double-proxying image bytes through Cloudflare Workers / workerd.
+ */
+export async function resolveYocinemaAssetHop1(
+  apiPath: string,
+  extraHeaders: Record<string, string> = {},
+  signal?: AbortSignal,
+): Promise<YocinemaHop1Result> {
+  const origin = new URL(yocinemaBaseUrl()).origin;
+  const targetUrl = apiPath.startsWith("http") ? apiPath : `${origin}${apiPath}`;
+  const isPublic = apiPath.startsWith("/api/v1/movies/public/");
+
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (!isPublic) {
+    headers["X-API-Key"] = getApiKey();
+  }
+
+  const firstInit: RequestInit = {
+    method: "GET",
+    headers,
+    redirect: "manual",
+  };
+  if (signal) firstInit.signal = signal;
+  const first = await fetch(targetUrl, firstInit);
+
+  if (first.status >= 300 && first.status < 400) {
+    const loc = first.headers.get("location");
+    if (loc) {
+      const resolved = new URL(loc, targetUrl).toString();
+      if (isSafePublicImageRedirect(resolved, origin)) {
+        await first.body?.cancel().catch(() => {});
+        return { kind: "redirect", location: resolved };
+      }
+      await first.body?.cancel().catch(() => {});
+      const followInit: RequestInit = {
+        method: "GET",
+        headers: extraHeaders,
+        redirect: "follow",
+      };
+      if (signal) followInit.signal = signal;
+      const second = await fetch(resolved, followInit);
+      return { kind: "response", response: second };
+    }
+  }
+  return { kind: "response", response: first };
+}
+
 /** Fetches a protected YOCINEMA asset (image/media), attaching X-API-Key on the first hop and following 302/307 redirects cleanly. */
 export async function fetchYocinemaAsset(
   apiPath: string,
