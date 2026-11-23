@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Crown, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { LogoMark } from "./Logo";
 
 export function SubscriptionRequiredModal({
@@ -88,8 +89,14 @@ export function Paywall({
     <div className="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-background p-4 sm:p-6">
       {backdrop && (
         <img
-          src={backdrop}
+          src={toCdnAssetUrl(backdrop)}
           alt=""
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            if (!applyCdnImageFallback(e.currentTarget)) {
+              e.currentTarget.style.display = "none";
+            }
+          }}
           className="absolute inset-0 size-full object-cover opacity-25 blur-sm"
         />
       )}
@@ -113,9 +120,14 @@ export function PlayerLoading({
     <div className="relative flex h-[100dvh] flex-col items-center justify-center overflow-hidden bg-black p-6 text-center">
       {backdrop && (
         <img
-          src={backdrop}
+          src={toCdnAssetUrl(backdrop)}
           alt=""
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            if (!applyCdnImageFallback(e.currentTarget)) {
+              e.currentTarget.style.display = "none";
+            }
+          }}
           className="absolute inset-0 size-full scale-105 object-cover opacity-30 blur-sm"
         />
       )}

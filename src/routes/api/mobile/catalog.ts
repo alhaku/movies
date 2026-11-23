@@ -6,6 +6,7 @@ import {
   matchesIfNoneMatch,
 } from "@/lib/cache.server";
 import { MOVIE_CARD_SELECT, MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
+import { getBunnyCdnOriginServer } from "@/lib/env.server";
 import {
   getMobileRequestOrigin,
   mobileJson,
@@ -194,8 +195,9 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           return buildCachedCatalogResponse({ plans }, request, 120, 300, 900);
         }
 
-        // Cache pre-filtered, paginated response per normalized query key + connected asset origin
-        const responseCacheKey = `mobile:resp:${assetOrigin}:${JSON.stringify([
+        // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN origin
+        const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
+        const responseCacheKey = `mobile:resp:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
           type,
           q,
           genreSlug,

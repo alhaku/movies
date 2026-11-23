@@ -1,7 +1,8 @@
 // Shared authentication and response utilities for MovieStream Mobile REST API endpoints.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { getPublicSiteOrigin, getServerEnv } from "@/lib/env.server";
+import { isCdnEligiblePath } from "@/lib/cdn";
+import { getBunnyCdnOriginServer, getPublicSiteOrigin, getServerEnv } from "@/lib/env.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 
 export type MobileAuthUser = {
@@ -77,6 +78,8 @@ export function mobileJson(body: unknown, status = 200, request?: Request): Resp
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
+      "cdn-cache-control": "no-store",
+      pragma: "no-cache",
       ...buildCorsHeaders(request),
     },
   });
@@ -141,15 +144,42 @@ export function getMobileRequestOrigin(request: Request): string {
 }
 
 /**
- * Resolves a relative API/asset path (e.g. `/api/yocinema/image?...`) to an absolute URL
- * so native mobile HTTP clients (Coil, Media3 ExoPlayer, DownloadManager) can fetch it directly
- * from the same host they are connected to.
+ * Resolves a relative API/asset path (e.g. `/api/yocinema/image?...` or `/images/...`) to an
+ * absolute URL so native mobile HTTP clients (Coil, Media3 ExoPlayer, DownloadManager) can fetch
+ * it cleanly. Public static/poster assets route through `BUNNY_CDN_URL` when configured on
+ * deployed hosts; streaming (`/api/yocinema/play`), downloads (`/api/download`), and external
+ * third-party YoCinema streaming URLs NEVER rewrite through Bunny CDN.
  */
 export function resolveMobileAssetUrl(rawUrl: string | null | undefined, request: Request): string {
   if (!rawUrl) return "";
-  if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
+  const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   const origin = getMobileRequestOrigin(request);
-  return `${origin}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
+
+  if (isCdnEligiblePath(normalizedPath)) {
+    const cdnOrigin = getBunnyCdnOriginServer();
+    if (cdnOrigin) {
+      try {
+        const originHost = new URL(origin).hostname.toLowerCase();
+        const isLocalOrigin =
+          originHost === "localhost" ||
+          originHost === "127.0.0.1" ||
+          originHost === "10.0.2.2" ||
+          originHost === "0.0.0.0" ||
+          originHost.endsWith(".local");
+        if (!isLocalOrigin) {
+          return `${cdnOrigin}${normalizedPath}`;
+        }
+      } catch {
+        // fall through to direct origin
+      }
+    }
+  }
+
+  return `${origin}${normalizedPath}`;
 }
 
 let cachedMobileAuthKey: string | null = null;

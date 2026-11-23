@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { catalogSummaryQuery } from "@/lib/catalog";
+import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { PageHeader } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/categories")({
@@ -23,13 +24,15 @@ function Tile({ title, count, image, search }: { title: string; count: number; i
     <Link to="/search" search={search} className="group relative block aspect-video overflow-hidden rounded-xl bg-muted shadow-card">
       {image && (
         <img
-          src={image}
+          src={toCdnAssetUrl(image)}
           alt=""
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           onError={(e) => {
-            e.currentTarget.style.display = "none";
+            if (!applyCdnImageFallback(e.currentTarget)) {
+              e.currentTarget.style.display = "none";
+            }
           }}
           className="size-full object-cover opacity-60 transition-all duration-500 sm:group-hover:scale-110 group-hover:opacity-80"
         />

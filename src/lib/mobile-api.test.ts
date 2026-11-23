@@ -99,6 +99,40 @@ describe("MovieStream Mobile REST API helpers", () => {
     }
   });
 
+  it("routes eligible Android poster URLs through BUNNY_CDN_URL on deployed hosts while keeping playback/downloads on origin", () => {
+    const prevCdn = process.env["BUNNY_CDN_URL"];
+    process.env["BUNNY_CDN_URL"] = "movieroom.b-cdn.net";
+    try {
+      const deployedReq = new Request("https://movie-room-2.vercel.app/api/mobile/catalog");
+      expect(resolveMobileAssetUrl("/api/yocinema/image?path=%2Fapi%2Fv1%2Fmovies%2F1%2Fposter", deployedReq)).toBe(
+        "https://movieroom.b-cdn.net/api/yocinema/image?path=%2Fapi%2Fv1%2Fmovies%2F1%2Fposter",
+      );
+      expect(resolveMobileAssetUrl("/images/backdrop-nightfall.jpg", deployedReq)).toBe(
+        "https://movieroom.b-cdn.net/images/backdrop-nightfall.jpg",
+      );
+      // Playback and download tickets MUST stay on Vercel origin, never Bunny CDN
+      expect(resolveMobileAssetUrl("/api/yocinema/play?ticket=abc", deployedReq)).toBe(
+        "https://movie-room-2.vercel.app/api/yocinema/play?ticket=abc",
+      );
+      expect(resolveMobileAssetUrl("/api/download?ticket=def", deployedReq)).toBe(
+        "https://movie-room-2.vercel.app/api/download?ticket=def",
+      );
+      // Third-party YoCinema streaming URLs MUST NOT be rewritten through Bunny CDN
+      expect(resolveMobileAssetUrl("https://stream.yocinema.example/hls/1/master.m3u8", deployedReq)).toBe(
+        "https://stream.yocinema.example/hls/1/master.m3u8",
+      );
+
+      // Localhost dev requests keep local origin so local dev works without a reachable Pull Zone
+      const localReq = new Request("http://localhost:3000/api/mobile/catalog");
+      expect(resolveMobileAssetUrl("/api/yocinema/image?id=5", localReq)).toBe(
+        "http://localhost:3000/api/yocinema/image?id=5",
+      );
+    } finally {
+      if (prevCdn === undefined) delete process.env["BUNNY_CDN_URL"];
+      else process.env["BUNNY_CDN_URL"] = prevCdn;
+    }
+  });
+
   it("builds normalized Uganda phone lookup candidates for login", () => {
     const fromLocal = buildPhoneLookupCandidates("0772 123 456");
     expect(fromLocal).toContain("+256772123456");
@@ -118,6 +152,7 @@ describe("MovieStream Mobile REST API helpers", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/json");
     expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("cdn-cache-control")).toBe("no-store");
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
     expect(await res.json()).toEqual({ ok: true, count: 3 });
   });

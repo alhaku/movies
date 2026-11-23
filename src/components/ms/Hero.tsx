@@ -1,20 +1,26 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Info, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Movie } from "@/lib/catalog";
+import { buildImageCandidateUrls } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
 
 export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefined }) {
-  const primarySrc = movie ? movie.backdrop_url || movie.poster_url : "";
-  const fallbackSrc =
-    movie && movie.poster_url && movie.poster_url !== primarySrc ? movie.poster_url : "";
-  const [src, setSrc] = useState(primarySrc);
+  const backdropUrl = movie?.backdrop_url;
+  const posterUrl = movie?.poster_url;
+  const candidates = useMemo(
+    () => (backdropUrl || posterUrl ? buildImageCandidateUrls([backdropUrl, posterUrl]) : []),
+    [backdropUrl, posterUrl],
+  );
+  const [srcIdx, setSrcIdx] = useState(0);
 
   useEffect(() => {
-    setSrc(primarySrc);
-  }, [primarySrc]);
+    setSrcIdx(0);
+  }, [movie?.id, movie?.backdrop_url, movie?.poster_url]);
+
+  const src = candidates[srcIdx] ?? "";
 
   // Warm the featured movie's CDN redirect after initial hero paint so clicking Watch Now starts immediately
   useEffect(() => {
@@ -34,7 +40,7 @@ export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefi
           decoding="async"
           fetchPriority="high"
           referrerPolicy="no-referrer"
-          onError={() => setSrc((prev) => (prev !== fallbackSrc ? fallbackSrc : ""))}
+          onError={() => setSrcIdx((idx) => idx + 1)}
           className="absolute inset-0 size-full object-cover"
           width={1920}
           height={1088}

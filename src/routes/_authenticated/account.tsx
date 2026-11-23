@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { CalendarClock, CreditCard, Film, Heart, History, LogOut, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
+import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
 import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/subscription-rules";
 import { useServerFn } from "@tanstack/react-start";
@@ -180,7 +181,18 @@ function Account() {
                 const inner = (
                   <>
                     <div className="relative aspect-video overflow-hidden rounded-lg bg-muted">
-                      {img && <img src={img} alt="" className="size-full object-cover" loading="lazy" />}
+                      {img && (
+                        <img
+                          src={toCdnAssetUrl(img)}
+                          alt=""
+                          className="size-full object-cover"
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            applyCdnImageFallback(e.currentTarget);
+                          }}
+                        />
+                      )}
                       <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20"><div className="h-full bg-primary" style={{ width: `${pct}%` }} /></div>
                     </div>
                     <p className="mt-2 font-semibold">{title}</p>

@@ -3,6 +3,7 @@ import { createFileRoute, Link, Outlet, useMatchRoute } from "@tanstack/react-ro
 import { useQuery } from "@tanstack/react-query";
 import { Film, Star } from "lucide-react";
 import { seriesListQuery } from "@/lib/catalog";
+import { buildImageCandidateUrls } from "@/lib/cdn";
 import { PageHeader } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/series")({
@@ -36,15 +37,10 @@ function SeriesPoster({
   title: string;
   priority: boolean;
 }) {
-  const candidates: string[] = [];
-  const push = (u?: string | null) => {
-    if (u && u.trim() && !candidates.includes(u)) candidates.push(u);
-  };
-  push(posterUrl);
-  if (yocinemaId) {
-    push(`/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${yocinemaId}/cover`)}`);
-  }
-  push(backdropUrl);
+  const coverProxy = yocinemaId
+    ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${yocinemaId}/cover`)}`
+    : null;
+  const candidates = buildImageCandidateUrls([posterUrl, coverProxy, backdropUrl]);
 
   const [idx, setIdx] = useState(0);
   const src = candidates[idx] ?? null;

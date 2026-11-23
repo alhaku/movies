@@ -117,6 +117,7 @@ function persistDirectPosterUrlIfEligible(apiPath: string, cdnUrl: string): void
 function buildRedirectHeaders(location: string): Headers {
   const headers = new Headers();
   headers.set("Location", location);
+  headers.set("Access-Control-Allow-Origin", "*");
   headers.set(
     "Cache-Control",
     "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
@@ -137,6 +138,7 @@ function buildImageHeaders(contentType: string, etag: string, byteLength?: numbe
   headers.set("Content-Type", contentType);
   headers.set("ETag", etag);
   headers.set("Vary", "Accept");
+  headers.set("Access-Control-Allow-Origin", "*");
   headers.set(
     "Cache-Control",
     "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400",
@@ -162,7 +164,10 @@ export const Route = createFileRoute("/api/yocinema/image")({
         const u = new URL(request.url);
         const path = u.searchParams.get("path") ?? "";
         if (!isAllowedYocinemaImagePath(path)) {
-          return new Response("Invalid image path", { status: 400 });
+          return new Response("Invalid image path", {
+            status: 400,
+            headers: { "Cache-Control": "no-store", "CDN-Cache-Control": "no-store" },
+          });
         }
 
         const acceptHeader = request.headers.get("accept");
@@ -254,7 +259,10 @@ export const Route = createFileRoute("/api/yocinema/image")({
           };
           const upstream = await fetchYocinemaAsset(path, upstreamHeaders, request.signal);
           if (!upstream.ok || !upstream.body) {
-            return new Response("Image unavailable", { status: upstream.status || 502 });
+            return new Response("Image unavailable", {
+              status: upstream.status || 502,
+              headers: { "Cache-Control": "no-store", "CDN-Cache-Control": "no-store" },
+            });
           }
           const contentType = upstream.headers.get("content-type") || "image/jpeg";
           const etag =
@@ -268,7 +276,10 @@ export const Route = createFileRoute("/api/yocinema/image")({
             return new Response(null, { status: 499 });
           }
           console.error("[YOCINEMA image proxy] error:", err);
-          return new Response("Image proxy error", { status: 502 });
+          return new Response("Image proxy error", {
+            status: 502,
+            headers: { "Cache-Control": "no-store", "CDN-Cache-Control": "no-store" },
+          });
         }
       },
     },

@@ -175,13 +175,27 @@ const vercelConfig = {
       src: "^/assets/(.*)$",
       headers: {
         "Cache-Control": "public, max-age=31536000, immutable",
+        "CDN-Cache-Control": "public, max-age=31536000, immutable",
+        "Access-Control-Allow-Origin": "*",
+        "Timing-Allow-Origin": "*",
       },
       continue: true,
     },
     {
-      src: "^/(.*)\\.(svg|ico|png|jpg|jpeg|webp|avif|woff2|woff)$",
+      src: "^/images/(.*)$",
       headers: {
         "Cache-Control": "public, max-age=604800, stale-while-revalidate=86400",
+        "CDN-Cache-Control": "public, max-age=2592000, stale-while-revalidate=86400",
+        "Access-Control-Allow-Origin": "*",
+      },
+      continue: true,
+    },
+    {
+      src: "^/(.*)\\.(svg|ico|png|jpg|jpeg|webp|avif|gif|woff2|woff|ttf|eot)$",
+      headers: {
+        "Cache-Control": "public, max-age=604800, stale-while-revalidate=86400",
+        "CDN-Cache-Control": "public, max-age=2592000, stale-while-revalidate=86400",
+        "Access-Control-Allow-Origin": "*",
       },
       continue: true,
     },
@@ -190,13 +204,24 @@ const vercelConfig = {
       headers: {
         "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
         "CDN-Cache-Control": "public, max-age=604800, stale-while-revalidate=86400, stale-if-error=604800",
+        "Access-Control-Allow-Origin": "*",
       },
       continue: true,
     },
     {
-      src: "^/api/(mobile/auth|mobile/account|mobile/payments|mobile/stream|mobile/download|preview/.*|download|yocinema/play|yocinema/download|public/marzpay/.*|cron/.*|local-db)",
+      src: "^/(account|admin|checkout|watch|auth|forgot-password|reset-password|_serverFn)(/.*)?$",
       headers: {
         "Cache-Control": "private, no-store, no-cache, must-revalidate",
+        "CDN-Cache-Control": "no-store",
+        Pragma: "no-cache",
+      },
+      continue: true,
+    },
+    {
+      src: "^/api/(mobile/auth|mobile/account|mobile/payments|mobile/stream|mobile/download|mobile/health|preview/.*|download|yocinema/play|yocinema/download|public/marzpay/.*|cron/.*|local-db)(/.*)?$",
+      headers: {
+        "Cache-Control": "private, no-store, no-cache, must-revalidate",
+        "CDN-Cache-Control": "no-store",
         Pragma: "no-cache",
       },
       continue: true,

@@ -202,6 +202,7 @@ export const EXPECTED_ENV_VARS = [
   "YOCINEMA_API_BASE_URL",
   "MARZPAY_API_KEY",
   "MARZPAY_API_SECRET",
+  "BUNNY_CDN_URL",
   "BUNNY_STREAM_LIBRARY_ID",
   "BUNNY_STREAM_API_KEY",
   "BUNNY_STREAM_CDN_HOSTNAME",
@@ -210,6 +211,41 @@ export const EXPECTED_ENV_VARS = [
 ] as const;
 
 export type ExpectedEnvVar = (typeof EXPECTED_ENV_VARS)[number];
+
+/**
+ * Reads and normalizes the optional `BUNNY_CDN_URL` Pull Zone origin on the server.
+ * Returns a strict `https://<hostname>` origin or `null` when unset/invalid.
+ */
+export function getBunnyCdnOriginServer(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const raw = getServerEnv("BUNNY_CDN_URL", env);
+  if (!raw) return null;
+  const cleaned = raw.replace(/\/+$/, "");
+  if (/^[a-z][a-z0-9+.-]*:/i.test(cleaned) && !/^https:\/\//i.test(cleaned)) {
+    return null;
+  }
+  const candidate = /^https:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      !host.includes(".") ||
+      isLocalHostname(host) ||
+      host.startsWith("169.254.") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Returns strictly boolean configuration presence per expected variable name.

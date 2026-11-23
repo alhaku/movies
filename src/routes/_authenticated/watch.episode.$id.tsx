@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
+import { toCdnAssetUrl } from "@/lib/cdn";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
@@ -79,7 +80,7 @@ function WatchEpisode() {
       fallbackUrl={s.fallbackUrl}
       title={e.series.title}
       subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
-      poster={e.thumbnail_url || e.series.backdrop_url}
+      poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
       startAt={s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}

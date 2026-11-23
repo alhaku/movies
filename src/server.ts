@@ -1,6 +1,7 @@
 import "./lib/error-capture";
 
-import { ensureLocalEnvLoaded, hydrateRuntimeEnv } from "./lib/env.server";
+import { isCdnEligiblePath } from "./lib/cdn";
+import { ensureLocalEnvLoaded, getBunnyCdnOriginServer, hydrateRuntimeEnv } from "./lib/env.server";
 import { consumeLastCapturedError, isAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
@@ -12,10 +13,43 @@ type ServerEntry = {
 
 let serverEntryPromise: Promise<ServerEntry> | undefined;
 
+/**
+ * Rewrites built CSS/JS/font asset URLs in the TanStack Start SSR manifest to the configured
+ * Bunny.net Pull Zone origin while leaving dev-only, API, server-fn, and external URLs untouched.
+ */
+export function transformServerAssetUrl(
+  url: string,
+  kind: "script" | "stylesheet" | "css-url",
+  cdnOrigin: string | null,
+): { href: string; crossOrigin?: "anonymous" } {
+  if (!cdnOrigin || !isCdnEligiblePath(url)) {
+    return { href: url };
+  }
+  const href = `${cdnOrigin}${url.trim()}`;
+  if (kind === "css-url") {
+    return { href };
+  }
+  return { href, crossOrigin: "anonymous" };
+}
+
 async function getServerEntry(): Promise<ServerEntry> {
   if (!serverEntryPromise) {
-    serverEntryPromise = import("@tanstack/react-start/server-entry").then(
-      (m) => (m.default ?? m) as ServerEntry,
+    serverEntryPromise = import("@tanstack/react-start/server").then(
+      ({ createStartHandler, defaultStreamHandler }) => {
+        const handler = createStartHandler({
+          handler: defaultStreamHandler,
+          transformAssets: {
+            cache: false,
+            createTransform: ({ warmup }) => {
+              const cdnOrigin = warmup ? null : getBunnyCdnOriginServer();
+              return ({ url, kind }) => transformServerAssetUrl(url, kind, cdnOrigin);
+            },
+          },
+        });
+        return {
+          fetch: (request: Request) => handler(request),
+        };
+      },
     );
   }
   return serverEntryPromise;
@@ -66,6 +100,7 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/mobile/payments",
   "/api/mobile/stream",
   "/api/mobile/download",
+  "/api/mobile/health",
   "/api/preview/",
   "/api/download",
   "/api/yocinema/play",
@@ -75,7 +110,7 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/local-db",
 ];
 
-const PUBLIC_STATIC_EXT_RE = /\.(?:svg|ico|png|jpe?g|webp|avif|woff2?|ttf|eot)$/i;
+const PUBLIC_STATIC_EXT_RE = /\.(?:css|js|mjs|svg|ico|png|jpe?g|webp|avif|gif|woff2?|ttf|eot)$/i;
 
 export function applyResponseCachePolicy(request: Request, response: Response): Response {
   const url = new URL(request.url);
@@ -85,9 +120,11 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
   // Always lock down private, auth, payment, account, and playback/download routes
   if (isPrivatePath || request.headers.has("authorization")) {
     const current = response.headers.get("cache-control") ?? "";
-    if (!current.includes("no-store")) {
+    const currentCdn = response.headers.get("cdn-cache-control") ?? "";
+    if (!current.includes("no-store") || !currentCdn.includes("no-store")) {
       const headers = new Headers(response.headers);
       headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
+      headers.set("CDN-Cache-Control", "no-store");
       headers.set("Pragma", "no-cache");
       return new Response(response.body, {
         status: response.status,
@@ -117,8 +154,15 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
 
   if (path.startsWith("/assets/")) {
     headers.set("Cache-Control", "public, max-age=31536000, immutable");
-  } else if (PUBLIC_STATIC_EXT_RE.test(path) || path === "/robots.txt") {
+    headers.set("CDN-Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Timing-Allow-Origin", "*");
+  } else if (path.startsWith("/images/") || PUBLIC_STATIC_EXT_RE.test(path) || path === "/robots.txt") {
     headers.set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+    headers.set("CDN-Cache-Control", "public, max-age=2592000, stale-while-revalidate=86400");
+    if (path !== "/robots.txt") {
+      headers.set("Access-Control-Allow-Origin", "*");
+    }
   } else {
     const contentType = response.headers.get("content-type") ?? "";
     if (contentType.includes("text/html")) {

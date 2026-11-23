@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Globe, Mic, Play, Star } from "lucide-react";
 import { seriesQuery } from "@/lib/catalog";
+import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -73,16 +74,13 @@ function SeriesDetails() {
     <div>
       <section className="relative min-h-[60vh] overflow-hidden md:min-h-[70vh]">
         <img
-          src={s.backdrop_url || s.poster_url}
+          src={toCdnAssetUrl(s.backdrop_url || s.poster_url)}
           alt=""
           loading="eager"
           decoding="async"
           referrerPolicy="no-referrer"
           onError={(e) => {
-            if (s.poster_url && !e.currentTarget.dataset["fbUsed"]) {
-              e.currentTarget.dataset["fbUsed"] = "1";
-              e.currentTarget.src = s.poster_url;
-            } else {
+            if (!applyCdnImageFallback(e.currentTarget, [s.poster_url])) {
               e.currentTarget.style.display = "none";
             }
           }}
@@ -185,17 +183,13 @@ function SeriesDetails() {
                 >
                   <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44 md:w-56">
                     <img
-                      src={e.thumbnail_url || s.backdrop_url || s.poster_url}
+                      src={toCdnAssetUrl(e.thumbnail_url || s.backdrop_url || s.poster_url)}
                       alt=""
                       loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"
                       onError={(ev) => {
-                        const fallback = s.poster_url || s.backdrop_url;
-                        if (fallback && !ev.currentTarget.dataset["fbUsed"]) {
-                          ev.currentTarget.dataset["fbUsed"] = "1";
-                          ev.currentTarget.src = fallback;
-                        }
+                        applyCdnImageFallback(ev.currentTarget, [s.poster_url, s.backdrop_url]);
                       }}
                       className="size-full object-cover"
                     />

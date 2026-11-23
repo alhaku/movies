@@ -232,8 +232,9 @@ async function handlePlay(request: Request): Promise<Response> {
       if (val) headers.set(key, val);
     }
     if (!headers.has("accept-ranges")) headers.set("Accept-Ranges", "bytes");
-    // Signed playback tickets are user-scoped and time-limited — never allow public or proxy caching
+    // Signed playback tickets are user-scoped and time-limited — never allow public or CDN caching
     headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
+    headers.set("CDN-Cache-Control", "no-store");
     headers.set("Pragma", "no-cache");
 
     if (reqMethod === "HEAD") {

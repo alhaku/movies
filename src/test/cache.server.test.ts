@@ -169,7 +169,7 @@ describe("ETag & If-None-Match helpers", () => {
 });
 
 describe("applyResponseCachePolicy", () => {
-  it("applies immutable browser caching to hashed /assets/* files", () => {
+  it("applies immutable browser/CDN caching and static CORS to hashed /assets/* files", () => {
     const req = new Request("https://moviestream.ug/assets/app-abc123.js");
     const res = new Response("console.log(1)", {
       status: 200,
@@ -177,9 +177,11 @@ describe("applyResponseCachePolicy", () => {
     });
     const out = applyResponseCachePolicy(req, res);
     expect(out.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(out.headers.get("cdn-cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(out.headers.get("access-control-allow-origin")).toBe("*");
   });
 
-  it("applies 7-day SWR browser caching to static images/icons", () => {
+  it("applies 7-day browser / 30-day CDN caching and CORS to static images/icons", () => {
     const req = new Request("https://moviestream.ug/favicon.svg");
     const res = new Response("<svg/>", {
       status: 200,
@@ -187,6 +189,8 @@ describe("applyResponseCachePolicy", () => {
     });
     const out = applyResponseCachePolicy(req, res);
     expect(out.headers.get("cache-control")).toBe("public, max-age=604800, stale-while-revalidate=86400");
+    expect(out.headers.get("cdn-cache-control")).toBe("public, max-age=2592000, stale-while-revalidate=86400");
+    expect(out.headers.get("access-control-allow-origin")).toBe("*");
   });
 
   it("applies brief edge SWR caching to public SSR HTML pages without Set-Cookie", () => {
@@ -200,19 +204,22 @@ describe("applyResponseCachePolicy", () => {
     expect(out.headers.get("cdn-cache-control")).toContain("stale-while-revalidate=120");
   });
 
-  it("enforces private no-store on account, payment, auth, stream, and download routes", () => {
+  it("enforces private no-store and CDN no-store on account, payment, auth, stream, and download routes", () => {
     const privatePaths = [
       "/account",
       "/admin/movies",
       "/checkout",
+      "/_serverFn/getStream",
       "/api/mobile/account",
       "/api/mobile/payments",
       "/api/mobile/auth",
       "/api/mobile/stream",
       "/api/mobile/download",
+      "/api/mobile/health",
       "/api/yocinema/play?ticket=abc",
       "/api/yocinema/download?ticket=abc",
       "/api/preview/beat",
+      "/api/public/marzpay/webhook",
     ];
 
     for (const p of privatePaths) {
@@ -221,6 +228,8 @@ describe("applyResponseCachePolicy", () => {
       const out = applyResponseCachePolicy(req, res);
       expect(out.headers.get("cache-control")).toContain("private");
       expect(out.headers.get("cache-control")).toContain("no-store");
+      expect(out.headers.get("cdn-cache-control")).toBe("no-store");
+      expect(out.headers.get("access-control-allow-origin")).toBeNull();
     }
   });
 
@@ -234,6 +243,7 @@ describe("applyResponseCachePolicy", () => {
     });
     const out1 = applyResponseCachePolicy(authedReq, res1);
     expect(out1.headers.get("cache-control")).toContain("no-store");
+    expect(out1.headers.get("cdn-cache-control")).toBe("no-store");
 
     const publicReq = new Request("https://moviestream.ug/");
     const resWithCookie = new Response("<html></html>", {

@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Film, Play, Star } from "lucide-react";
 import type { Movie } from "@/lib/catalog";
+import { buildImageCandidateUrls } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -24,18 +25,10 @@ export const MovieCard = memo(function MovieCard({
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const candidates = useMemo(() => {
-    const list: string[] = [];
-    const pushUnique = (u?: string | null) => {
-      if (u && u.trim() && !list.includes(u)) list.push(u);
-    };
-    pushUnique(movie.poster_url);
-    if (movie.yocinema_id) {
-      pushUnique(
-        `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`,
-      );
-    }
-    pushUnique(movie.backdrop_url);
-    return list;
+    const coverProxy = movie.yocinema_id
+      ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
+      : null;
+    return buildImageCandidateUrls([movie.poster_url, coverProxy, movie.backdrop_url]);
   }, [movie.poster_url, movie.yocinema_id, movie.backdrop_url]);
 
   const [sourceIndex, setSourceIndex] = useState(0);

@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { movieQuery } from "@/lib/catalog";
+import { toCdnAssetUrl } from "@/lib/cdn";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
@@ -57,7 +58,7 @@ function WatchMovie() {
       fallbackUrl={s.fallbackUrl}
       title={movie.title}
       subtitle={`${movie.release_year} · ${movie.age_rating}`}
-      poster={movie.backdrop_url}
+      poster={toCdnAssetUrl(movie.backdrop_url)}
       startAt={s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}

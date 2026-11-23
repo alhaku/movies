@@ -18,6 +18,7 @@ import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { supabase } from "@/integrations/supabase/client";
 
+import { toCdnAssetUrl } from "@/lib/cdn";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
 
@@ -105,41 +106,64 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  head: () => ({
-    // Replace these placeholders with the app's name and description when first building the app.
-    // Each content route, / included, must still set its own head(). Never add og:image or
-    // twitter:image here: every page without its own would inherit the root's preview image.
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
-      { title: "MovieStream — Premium Movie Streaming" },
-      { name: "description", content: "Stream premium movies and series in HD. Subscribe in UGX with mobile money." },
-      { name: "author", content: "MovieStream" },
-      { property: "og:title", content: "MovieStream — Premium Movie Streaming" },
-      { property: "og:description", content: "Stream premium movies and series in HD. Subscribe in UGX with mobile money." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary_large_image" },
-    ],
-    links: [
-      {
-        rel: "stylesheet",
-        href: appCss,
-      },
-      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;500;600;700;800&display=swap",
-      },
-    ],
-  }),
+  head: ({ loaderData }) => {
+    const cdnOrigin = loaderData?.bunnyCdnOrigin ?? null;
+    const resolvedCss = toCdnAssetUrl(appCss, cdnOrigin);
+    const resolvedIcon = toCdnAssetUrl("/favicon.svg", cdnOrigin);
+    const cssOnCdn = Boolean(cdnOrigin && resolvedCss.startsWith(`${cdnOrigin}/`));
+
+    return {
+      // Replace these placeholders with the app's name and description when first building the app.
+      // Each content route, / included, must still set its own head(). Never add og:image or
+      // twitter:image here: every page without its own would inherit the root's preview image.
+      meta: [
+        { charSet: "utf-8" },
+        { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+        { title: "MovieStream — Premium Movie Streaming" },
+        { name: "description", content: "Stream premium movies and series in HD. Subscribe in UGX with mobile money." },
+        { name: "author", content: "MovieStream" },
+        { property: "og:title", content: "MovieStream — Premium Movie Streaming" },
+        { property: "og:description", content: "Stream premium movies and series in HD. Subscribe in UGX with mobile money." },
+        { property: "og:type", content: "website" },
+        { name: "twitter:card", content: "summary_large_image" },
+      ],
+      links: [
+        ...(cdnOrigin
+          ? [
+              { rel: "preconnect", href: cdnOrigin, crossOrigin: "anonymous" as const },
+              { rel: "dns-prefetch", href: cdnOrigin },
+            ]
+          : []),
+        {
+          rel: "stylesheet",
+          href: resolvedCss,
+          ...(cssOnCdn ? { crossOrigin: "anonymous" as const } : {}),
+        },
+        { rel: "icon", href: resolvedIcon, type: "image/svg+xml" },
+        { rel: "preconnect", href: "https://fonts.googleapis.com" },
+        { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+        {
+          rel: "stylesheet",
+          href: "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;500;600;700;800&display=swap",
+        },
+      ],
+    };
+  },
   loader: async () => {
     try {
-      const publicSupabase = await getPublicSupabaseRuntimeConfig();
-      return { publicSupabase };
+      const publicConfig = await getPublicSupabaseRuntimeConfig();
+      return {
+        publicSupabase: {
+          url: publicConfig.url,
+          publishableKey: publicConfig.publishableKey,
+        },
+        bunnyCdnOrigin: publicConfig.bunnyCdnOrigin ?? null,
+      };
     } catch {
-      return { publicSupabase: { url: null, publishableKey: null } };
+      return {
+        publicSupabase: { url: null, publishableKey: null },
+        bunnyCdnOrigin: null,
+      };
     }
   },
   shellComponent: RootShell,
@@ -148,24 +172,33 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   errorComponent: ErrorComponent,
 });
 
+function buildCdnBootstrapScript(cdnOrigin: string | null): string {
+  const safeCdn = JSON.stringify({ origin: cdnOrigin }).replace(/</g, "\\u003c");
+  if (!cdnOrigin) {
+    return `window.__MOVIESTREAM_CDN__=${safeCdn};`;
+  }
+  // Automatically falls back to the direct Vercel origin if a Bunny CDN stylesheet or script fails to load
+  return `window.__MOVIESTREAM_CDN__=${safeCdn};(function(){var c=window.__MOVIESTREAM_CDN__&&window.__MOVIESTREAM_CDN__.origin;if(!c)return;var p=c+"/";window.addEventListener("error",function(e){var t=e&&e.target;if(!t||!t.tagName)return;if(t.tagName==="LINK"&&t.rel==="stylesheet"&&typeof t.href==="string"&&t.href.indexOf(p)===0&&!t.dataset.cdnFallback){t.dataset.cdnFallback="1";window.__MOVIESTREAM_CDN__.failed=true;t.removeAttribute("crossorigin");t.href=t.href.slice(c.length);}else if(t.tagName==="SCRIPT"&&typeof t.src==="string"&&t.src.indexOf(p)===0&&!t.dataset.cdnFallback){t.dataset.cdnFallback="1";window.__MOVIESTREAM_CDN__.failed=true;var s=document.createElement("script");if(t.type)s.type=t.type;s.async=true;s.dataset.cdnFallback="1";s.src=t.src.slice(c.length);document.head.appendChild(s);}},true);})();`;
+}
+
 function RootShell({ children }: { children: ReactNode }) {
   const rootMatch = useMatch({ from: "__root__", shouldThrow: false });
   const publicSupabase = rootMatch?.loaderData?.publicSupabase;
+  const bunnyCdnOrigin = rootMatch?.loaderData?.bunnyCdnOrigin ?? null;
   const serializedConfig = publicSupabase
     ? JSON.stringify(publicSupabase).replace(/</g, "\\u003c")
     : null;
+  const cdnBootstrap = buildCdnBootstrapScript(bunnyCdnOrigin);
 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <HeadContent />
-        {serializedConfig && (
-          <script
-            dangerouslySetInnerHTML={{
-              __html: `window.__MOVIESTREAM_SUPABASE__=${serializedConfig};`,
-            }}
-          />
-        )}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `${serializedConfig ? `window.__MOVIESTREAM_SUPABASE__=${serializedConfig};` : ""}${cdnBootstrap}`,
+          }}
+        />
       </head>
       <body>
         {children}

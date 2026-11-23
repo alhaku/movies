@@ -6,6 +6,7 @@ import { Globe, Mic, Play, Star, User } from "lucide-react";
 import { movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
+import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { warmMovieStream } from "@/lib/stream-warm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -86,15 +87,13 @@ function MovieDetails() {
     <div>
       <section className="relative min-h-[70vh] overflow-hidden md:min-h-[80vh]">
         <img
-          src={movie.backdrop_url || movie.poster_url}
+          src={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
           alt=""
           loading="eager"
           decoding="async"
           referrerPolicy="no-referrer"
           onError={(e) => {
-            if (movie.poster_url && e.currentTarget.src !== movie.poster_url) {
-              e.currentTarget.src = movie.poster_url;
-            } else {
+            if (!applyCdnImageFallback(e.currentTarget, [movie.poster_url])) {
               e.currentTarget.style.display = "none";
             }
           }}
@@ -108,20 +107,17 @@ function MovieDetails() {
           </div>
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
             <img
-              src={movie.poster_url}
+              src={toCdnAssetUrl(movie.poster_url)}
               alt={`${movie.title} poster`}
               loading="eager"
               decoding="async"
               fetchPriority="high"
               referrerPolicy="no-referrer"
               onError={(e) => {
-                const fallback = movie.yocinema_id
+                const coverFallback = movie.yocinema_id
                   ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
-                  : movie.backdrop_url;
-                if (fallback && !e.currentTarget.dataset["fbUsed"]) {
-                  e.currentTarget.dataset["fbUsed"] = "1";
-                  e.currentTarget.src = fallback;
-                }
+                  : null;
+                applyCdnImageFallback(e.currentTarget, [coverFallback, movie.backdrop_url]);
               }}
               className="mx-auto aspect-[2/3] w-44 rounded-xl bg-muted object-cover shadow-card sm:w-56 md:w-full"
               width={400}
@@ -238,7 +234,17 @@ function MovieDetails() {
               >
                 <div className="aspect-square overflow-hidden rounded-xl bg-surface border border-border">
                   {c.avatarUrl ? (
-                    <img src={c.avatarUrl} alt={c.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="size-full object-cover transition-transform group-hover:scale-105" />
+                    <img
+                      src={toCdnAssetUrl(c.avatarUrl)}
+                      alt={c.name}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        applyCdnImageFallback(e.currentTarget);
+                      }}
+                      className="size-full object-cover transition-transform group-hover:scale-105"
+                    />
                   ) : (
                     <div className="flex size-full items-center justify-center text-muted-foreground">
                       <User className="size-8" />
@@ -257,11 +263,14 @@ function MovieDetails() {
         <section className="mx-auto max-w-[1600px] px-4 py-8 md:px-8">
           <h2 className="mb-4 text-3xl">Scene Stills</h2>
           <img
-            src={movie.stills_url}
+            src={toCdnAssetUrl(movie.stills_url)}
             alt={`${movie.title} still`}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
+            onError={(e) => {
+              applyCdnImageFallback(e.currentTarget);
+            }}
             className="aspect-video w-full max-w-4xl rounded-xl bg-muted object-cover shadow-card"
           />
         </section>
@@ -270,7 +279,7 @@ function MovieDetails() {
       {movie.trailer_url && (
         <section className="mx-auto max-w-[1600px] px-4 py-10 md:px-8">
           <h2 className="mb-4 text-3xl">Trailer</h2>
-          <video src={movie.trailer_url} controls preload="metadata" poster={movie.backdrop_url} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
+          <video src={movie.trailer_url} controls preload="metadata" poster={toCdnAssetUrl(movie.backdrop_url)} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
         </section>
       )}
 
@@ -292,9 +301,12 @@ function MovieDetails() {
               <div className="flex flex-col gap-4 sm:flex-row">
                 {castProfile.data.profile.photo && (
                   <img
-                    src={castProfile.data.profile.photo}
+                    src={toCdnAssetUrl(castProfile.data.profile.photo)}
                     alt={castProfile.data.profile.name}
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      applyCdnImageFallback(e.currentTarget);
+                    }}
                     className="mx-auto size-24 shrink-0 rounded-xl bg-surface object-cover sm:mx-0"
                   />
                 )}
@@ -320,7 +332,15 @@ function MovieDetails() {
                     {castProfile.data.profile.filmography.map((f, idx) => (
                       <div key={idx} className="flex gap-3 rounded-lg border border-border bg-surface p-2.5">
                         {f.poster && (
-                          <img src={f.poster} alt={f.title} referrerPolicy="no-referrer" className="h-20 w-14 shrink-0 rounded object-cover bg-muted" />
+                          <img
+                            src={toCdnAssetUrl(f.poster)}
+                            alt={f.title}
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              applyCdnImageFallback(e.currentTarget);
+                            }}
+                            className="h-20 w-14 shrink-0 rounded object-cover bg-muted"
+                          />
                         )}
                         <div className="min-w-0 flex-1 text-xs">
                           <p className="truncate font-semibold text-sm">{f.title}</p>
