@@ -22,10 +22,11 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const verification = await verifyActiveSubscription(supabaseAdmin, authUser.userId);
-        const previewRemaining = verification.hasUnlimitedAccess
-          ? null
-          : await getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
+        const [verification, rawRemaining] = await Promise.all([
+          verifyActiveSubscription(supabaseAdmin, authUser.userId),
+          getRemainingPreviewSeconds(supabaseAdmin, authUser.userId),
+        ]);
+        const previewRemaining = verification.hasUnlimitedAccess ? null : rawRemaining;
 
         return mobileJson(
           {
@@ -60,24 +61,10 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const verification = await verifyActiveSubscription(supabaseAdmin, authUser.userId);
-        const premium = verification.hasUnlimitedAccess;
 
-        let previewRemaining: number | null = null;
-        if (!premium) {
-          previewRemaining = await getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
-          if (previewRemaining <= 0) {
-            return mobileJson(
-              {
-                ok: false,
-                reason: "preview-used",
-                previewRemaining: 0,
-              },
-              200,
-              request,
-            );
-          }
-        }
+        // Start subscription & free-preview verification in parallel with media lookup
+        const accessPromise = verifyActiveSubscription(supabaseAdmin, authUser.userId);
+        const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
 
         // Resolve movie UUID defensively even if a client passes a slug
         let resolvedMovieId = body.movieId ?? null;
@@ -95,9 +82,27 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         const q = supabaseAdmin.from("media_sources").select("*");
-        const { data: src } = await (
-          resolvedMovieId ? q.eq("movie_id", resolvedMovieId) : q.eq("episode_id", body.episodeId!)
-        ).maybeSingle();
+        const [verification, rawPreviewRemaining, srcRes] = await Promise.all([
+          accessPromise,
+          previewPromise,
+          (resolvedMovieId ? q.eq("movie_id", resolvedMovieId) : q.eq("episode_id", body.episodeId!)).maybeSingle(),
+        ]);
+
+        const premium = verification.hasUnlimitedAccess;
+        const previewRemaining = premium ? null : rawPreviewRemaining;
+        if (!premium && (previewRemaining ?? 0) <= 0) {
+          return mobileJson(
+            {
+              ok: false,
+              reason: "preview-used",
+              previewRemaining: 0,
+            },
+            200,
+            request,
+          );
+        }
+
+        const src = srcRes.data;
 
         // Fallback to yocinema_id on movies or episodes/series when media_sources row is not yet populated
         let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? movieRowFallback?.yocinema_id ?? null;

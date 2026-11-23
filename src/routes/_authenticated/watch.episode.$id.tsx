@@ -1,14 +1,35 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
-import { getResumePosition, useSaveProgress } from "@/hooks/use-progress";
+import { useSaveProgress } from "@/hooks/use-progress";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
 
+const episodeDetailQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["episode", id],
+    staleTime: 1000 * 60 * 2,
+    gcTime: 1000 * 60 * 15,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const serverEp = await fetchCatalogEpisodeById({ data: { id } }).catch(() => null);
+      if (serverEp) return serverEp;
+      const { data, error } = await supabase
+        .from("episodes")
+        .select("*, series(*, episodes(id, season_number, episode_number, title))")
+        .eq("id", id)
+        .maybeSingle();
+      return !error && data ? data : null;
+    },
+  });
+
 export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
+  loader: async ({ context, params }) => {
+    await context.queryClient.ensureQueryData(episodeDetailQuery(params.id)).catch(() => null);
+  },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
   component: WatchEpisode,
 });
@@ -18,29 +39,25 @@ function WatchEpisode() {
   const { userId } = Route.useRouteContext();
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
-  const loadEp = useServerFn(fetchCatalogEpisodeById);
-  const ep = useQuery({
-    queryKey: ["episode", id],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("episodes").select("*, series(*, episodes(id, season_number, episode_number, title))").eq("id", id).maybeSingle();
-      if (!error && data) return data;
-      return loadEp({ data: { id } }).catch(() => null);
-    },
-  });
+  const ep = useQuery(episodeDetailQuery(id));
   const stream = useQuery({
     queryKey: ["stream-ep", id],
     staleTime: 0,
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: async () => {
-      const [s, resume] = await Promise.all([fetchStream({ data: { episodeId: id } }), getResumePosition(userId, { episodeId: id })]);
-      return { ...s, resume };
-    },
+    queryFn: async () => fetchStream({ data: { episodeId: id } }),
   });
   const save = useSaveProgress(userId, { episodeId: id });
 
-  if (ep.isLoading || stream.isLoading) return <PlayerLoading />;
+  if (ep.isLoading || stream.isLoading) {
+    return (
+      <PlayerLoading
+        backdrop={ep.data?.thumbnail_url || ep.data?.series?.backdrop_url || ep.data?.series?.poster_url}
+        title={ep.data?.series?.title}
+      />
+    );
+  }
   const e = ep.data;
   if (!e || !e.series) return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
   const s = stream.data;
@@ -59,10 +76,11 @@ function WatchEpisode() {
     <VideoPlayer
       key={id}
       src={s.url}
+      fallbackUrl={s.fallbackUrl}
       title={e.series.title}
       subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
       poster={e.thumbnail_url || e.series.backdrop_url}
-      startAt={s.resume}
+      startAt={s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}

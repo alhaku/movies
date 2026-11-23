@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -72,11 +73,13 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsSuccess
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.theme.MsWarning
 import com.moviestream.app.ui.viewmodel.AppViewModel
 
 /**
- * Stage 6: User Profile, Watch History, My List, Subscription Details, Payment History,
- * Settings (including verified Change Password), Help & Support, and Logout.
+ * Screen G: Movie Room User Profile, Membership Status, Watch History, My Downloads,
+ * My List, Subscription Details, Payment History, DataStore Settings, Change Password,
+ * Help & Support, and Secure Logout.
  */
 @Composable
 fun ProfileScreen(
@@ -91,7 +94,8 @@ fun ProfileScreen(
     val profile = state.account.profile
     val sub = state.account.subscription
 
-    var activeModal by remember { mutableStateOf<String?>(null) } // history | mylist | payments | settings | help | edit | password
+    // history | mylist | payments | settings | help | edit | password | logout
+    var activeModal by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccount()
@@ -117,18 +121,21 @@ fun ProfileScreen(
             }
         }
 
-        // Profile Avatar, Name, Email & Premium Badge
+        // Profile Avatar, Name, Email, Phone & Membership Badge
         item {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MsBgSecondary)
+                    .border(1.dp, MsBorder, RoundedCornerShape(18.dp))
+                    .padding(vertical = 20.dp, horizontal = 16.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(88.dp)
+                        .size(86.dp)
                         .clip(CircleShape)
                         .background(MsCardBg)
                         .border(2.5.dp, MsRed, CircleShape)
@@ -142,17 +149,32 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = null,
-                            tint = MsTextPrimary,
-                            modifier = Modifier.size(44.dp)
-                        )
+                        val initials = profile.fullName
+                            .trim()
+                            .split(" ")
+                            .filter { it.isNotBlank() }
+                            .take(2)
+                            .joinToString("") { it.first().uppercase() }
+                        if (initials.isNotBlank()) {
+                            Text(
+                                text = initials,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Black,
+                                color = MsTextPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = null,
+                                tint = MsTextPrimary,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = profile.fullName.ifBlank { "MovieStream Viewer" },
+                    text = profile.fullName.ifBlank { "Movie Room Member" },
                     style = MaterialTheme.typography.headlineMedium,
                     color = MsTextPrimary
                 )
@@ -162,6 +184,13 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MsTextSecondary
                 )
+                if (profile.phone.isNotBlank()) {
+                    Text(
+                        text = profile.phone,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MsTextSecondary
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -184,7 +213,11 @@ fun ProfileScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (sub.hasUnlimitedAccess) "Premium Member" else "Free Plan · Upgrade",
+                        text = if (sub.hasUnlimitedAccess) {
+                            "${sub.planName ?: "Premium"} Member"
+                        } else {
+                            "Free Preview · Upgrade"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = MsTextPrimary,
                         fontWeight = FontWeight.Bold
@@ -198,9 +231,9 @@ fun ProfileScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(MsBgSecondary)
-                    .border(1.dp, MsBorder, RoundedCornerShape(14.dp))
+                    .border(1.dp, MsBorder, RoundedCornerShape(16.dp))
             ) {
                 ProfileMenuRow(Icons.Outlined.History, "Watch History", "${state.account.watchHistory.size}") {
                     activeModal = "history"
@@ -212,13 +245,18 @@ fun ProfileScreen(
                     activeModal = "mylist"
                 }
                 HorizontalDivider(color = MsBorder)
-                ProfileMenuRow(Icons.Outlined.CreditCard, "Subscription Details", sub.planName ?: "Free", onOpenPlans)
+                ProfileMenuRow(
+                    icon = Icons.Outlined.CreditCard,
+                    title = "Subscription Details",
+                    trailingText = if (sub.hasUnlimitedAccess) (sub.planName ?: "Active") else "Free",
+                    onClick = onOpenPlans
+                )
                 HorizontalDivider(color = MsBorder)
                 ProfileMenuRow(Icons.Outlined.ReceiptLong, "Payment History", "${state.account.payments.size}") {
                     activeModal = "payments"
                 }
                 HorizontalDivider(color = MsBorder)
-                ProfileMenuRow(Icons.Outlined.Settings, "Settings", null) {
+                ProfileMenuRow(Icons.Outlined.Settings, "Settings", state.videoQuality) {
                     activeModal = "settings"
                 }
                 HorizontalDivider(color = MsBorder)
@@ -231,13 +269,12 @@ fun ProfileScreen(
                     title = "Log Out",
                     trailingText = null,
                     tint = MsRed,
-                    onClick = { viewModel.logout(onLoggedOut) }
+                    onClick = { activeModal = "logout" }
                 )
             }
         }
     }
 
-    // Sub-dialogs for Watch History, My List, Payment History, Settings, Edit Profile, Change Password, and Help
     when (activeModal) {
         "history" -> {
             AlertDialog(
@@ -249,12 +286,12 @@ fun ProfileScreen(
                         Text("You haven't watched anything yet.", color = MsTextSecondary)
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(state.account.watchHistory.take(12), key = { it.id }) { h ->
+                            items(state.account.watchHistory.take(15), key = { it.id }) { h ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(MsCardBg)
                                         .clickable {
                                             activeModal = null
@@ -296,7 +333,7 @@ fun ProfileScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(MsCardBg)
                                         .clickable {
                                             activeModal = null
@@ -332,20 +369,25 @@ fun ProfileScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(MsCardBg)
                                         .padding(10.dp)
                                 ) {
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(p.planName, color = MsTextPrimary, fontWeight = FontWeight.SemiBold)
-                                        Text(p.createdAt.take(10), style = MaterialTheme.typography.labelSmall, color = MsTextSecondary)
+                                        Text("${p.createdAt.take(10)} · ${p.phone}", style = MaterialTheme.typography.labelSmall, color = MsTextSecondary)
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(formatUgx(p.amountUgx), color = MsTextPrimary)
                                         Text(
                                             p.status.uppercase(),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (p.status == "successful") MsSuccess else MsRed
+                                            fontWeight = FontWeight.Bold,
+                                            color = when (p.status.lowercase()) {
+                                                "successful", "completed" -> MsSuccess
+                                                "failed" -> MsRed
+                                                else -> MsWarning
+                                            }
                                         )
                                     }
                                 }
@@ -360,42 +402,61 @@ fun ProfileScreen(
         }
 
         "settings" -> {
+            val qualityOptions = listOf("Auto (HD)", "1080p Full HD", "720p HD", "Data Saver")
             AlertDialog(
                 onDismissRequest = { activeModal = null },
                 containerColor = MsBgSecondary,
                 title = { Text("Settings", color = MsTextPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Wi-Fi Only Downloads", color = MsTextPrimary)
-                                Text("Save mobile data", style = MaterialTheme.typography.labelSmall, color = MsTextSecondary)
+                        SettingSwitchRow(
+                            title = "Wi-Fi Only Downloads",
+                            subtitle = "Pause downloads on mobile data",
+                            checked = state.wifiOnlyDownloads,
+                            onCheckedChange = { viewModel.setWifiOnlyDownloads(it) }
+                        )
+                        SettingSwitchRow(
+                            title = "Auto-Play Next Episode",
+                            subtitle = "Continue series seamlessly",
+                            checked = state.autoPlayNextEpisode,
+                            onCheckedChange = { viewModel.setAutoPlayNextEpisode(it) }
+                        )
+                        SettingSwitchRow(
+                            title = "Download Notifications",
+                            subtitle = "Notify when downloads finish",
+                            checked = state.downloadNotificationsEnabled,
+                            onCheckedChange = { viewModel.setDownloadNotificationsEnabled(it) }
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Preferred Streaming Quality", style = MaterialTheme.typography.labelMedium, color = MsTextSecondary)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                qualityOptions.take(2).forEach { q ->
+                                    QualityChip(
+                                        label = q,
+                                        selected = state.videoQuality == q,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { viewModel.setVideoQuality(q) }
+                                    )
+                                }
                             }
-                            Switch(
-                                checked = state.wifiOnlyDownloads,
-                                onCheckedChange = { viewModel.setWifiOnlyDownloads(it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = MsTextPrimary, checkedTrackColor = MsRed)
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-play Next Episode", color = MsTextPrimary)
-                                Text("Continue series seamlessly", style = MaterialTheme.typography.labelSmall, color = MsTextSecondary)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                qualityOptions.drop(2).forEach { q ->
+                                    QualityChip(
+                                        label = q,
+                                        selected = state.videoQuality == q,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { viewModel.setVideoQuality(q) }
+                                    )
+                                }
                             }
-                            Switch(
-                                checked = state.autoPlayNextEpisode,
-                                onCheckedChange = { viewModel.setAutoPlayNextEpisode(it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = MsTextPrimary, checkedTrackColor = MsRed)
-                            )
                         }
+                        HorizontalDivider(color = MsBorder)
                         TextButton(onClick = { activeModal = "edit" }) {
                             Text("Edit Name & Phone Number", color = MsRed)
                         }
@@ -520,11 +581,7 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (pwError != null) {
-                            Text(
-                                text = pwError!!,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MsRed
-                            )
+                            Text(text = pwError!!, style = MaterialTheme.typography.bodySmall, color = MsRed)
                         }
                     }
                 },
@@ -553,10 +610,9 @@ fun ProfileScreen(
                     }
                 },
                 dismissButton = {
-                    TextButton(
-                        enabled = !pwSubmitting,
-                        onClick = { activeModal = null }
-                    ) { Text("Cancel", color = MsTextSecondary) }
+                    TextButton(enabled = !pwSubmitting, onClick = { activeModal = null }) {
+                        Text("Cancel", color = MsTextSecondary)
+                    }
                 }
             )
         }
@@ -568,9 +624,9 @@ fun ProfileScreen(
                 title = { Text("Help & Support", color = MsTextPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("MovieStream Customer Care (Kampala, Uganda)", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                        Text("Movie Room Customer Support (Uganda)", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                        Text("Website: https://movie-room-2.vercel.app", color = MsTextSecondary)
                         Text("Email: support@moviestream.ug", color = MsTextSecondary)
-                        Text("Phone / WhatsApp: +256 700 000 000", color = MsTextSecondary)
                         Text("Hours: Mon–Sat, 8:00 AM – 8:00 PM EAT", color = MsTextSecondary)
                     }
                 },
@@ -579,6 +635,87 @@ fun ProfileScreen(
                 }
             )
         }
+
+        "logout" -> {
+            AlertDialog(
+                onDismissRequest = { activeModal = null },
+                containerColor = MsBgSecondary,
+                title = { Text("Log Out of Movie Room?", color = MsTextPrimary) },
+                text = {
+                    Text(
+                        "Your secure session will be cleared on this device. You can sign back in anytime.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsTextSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            activeModal = null
+                            viewModel.logout(onLoggedOut)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                    ) {
+                        Text("Log Out", color = MsTextPrimary)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeModal = null }) {
+                        Text("Cancel", color = MsTextSecondary)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = MsTextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MsTextSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = MsTextPrimary, checkedTrackColor = MsRed)
+        )
+    }
+}
+
+@Composable
+private fun QualityChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MsRed.copy(alpha = 0.2f) else MsCardBg)
+            .border(1.dp, if (selected) MsRed else MsBorder, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) MsTextPrimary else MsTextSecondary,
+            maxLines = 1
+        )
     }
 }
 
@@ -588,7 +725,7 @@ private fun ProfileMenuRow(
     title: String,
     trailingText: String?,
     onClick: () -> Unit,
-    tint: androidx.compose.ui.graphics.Color = MsTextPrimary
+    tint: Color = MsTextPrimary
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,

@@ -9,50 +9,52 @@ import com.google.gson.reflect.TypeToken
 import com.moviestream.app.data.model.LocalDownloadItem
 
 /**
- * Hardware-backed EncryptedSharedPreferences storage for JWT auth tokens, user settings,
- * and local download metadata. Never stores subscription privileges locally as authoritative
- * (subscription status is always verified on the MovieStream backend).
+ * Hardware-backed EncryptedSharedPreferences storage for JWT authentication tokens and
+ * local download metadata. Never stores subscription privileges locally as authoritative
+ * (subscription & viewing access are always verified on the Movie Room backend).
  */
 class TokenStore(context: Context) {
 
     private val gson = Gson()
 
     private val prefs: SharedPreferences = runCatching {
-        val masterKey = MasterKey.Builder(context)
+        val masterKey = MasterKey.Builder(context.applicationContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
         EncryptedSharedPreferences.create(
-            context,
+            context.applicationContext,
             "moviestream_secure_prefs",
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }.getOrElse {
-        context.getSharedPreferences("moviestream_fallback_prefs", Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences("moviestream_fallback_prefs", Context.MODE_PRIVATE)
     }
 
+    @Volatile
+    private var cachedAccessToken: String? = prefs.getString(KEY_ACCESS_TOKEN, null)
+
+    @Volatile
+    private var cachedRefreshToken: String? = prefs.getString(KEY_REFRESH_TOKEN, null)
+
     var accessToken: String?
-        get() = prefs.getString(KEY_ACCESS_TOKEN, null)
-        set(value) = prefs.edit().putString(KEY_ACCESS_TOKEN, value).apply()
+        get() = cachedAccessToken
+        set(value) {
+            cachedAccessToken = value
+            prefs.edit().putString(KEY_ACCESS_TOKEN, value).apply()
+        }
 
     var refreshToken: String?
-        get() = prefs.getString(KEY_REFRESH_TOKEN, null)
-        set(value) = prefs.edit().putString(KEY_REFRESH_TOKEN, value).apply()
-
-    var wifiOnlyDownloads: Boolean
-        get() = prefs.getBoolean(KEY_WIFI_ONLY, false)
-        set(value) = prefs.edit().putBoolean(KEY_WIFI_ONLY, value).apply()
-
-    var autoPlayNextEpisode: Boolean
-        get() = prefs.getBoolean(KEY_AUTOPLAY_NEXT, true)
-        set(value) = prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, value).apply()
-
-    var videoQuality: String
-        get() = prefs.getString(KEY_QUALITY, "Auto (HD)") ?: "Auto (HD)"
-        set(value) = prefs.edit().putString(KEY_QUALITY, value).apply()
+        get() = cachedRefreshToken
+        set(value) {
+            cachedRefreshToken = value
+            prefs.edit().putString(KEY_REFRESH_TOKEN, value).apply()
+        }
 
     fun saveSession(access: String, refresh: String) {
+        cachedAccessToken = access
+        cachedRefreshToken = refresh
         prefs.edit()
             .putString(KEY_ACCESS_TOKEN, access)
             .putString(KEY_REFRESH_TOKEN, refresh)
@@ -60,6 +62,8 @@ class TokenStore(context: Context) {
     }
 
     fun clearSession() {
+        cachedAccessToken = null
+        cachedRefreshToken = null
         prefs.edit()
             .remove(KEY_ACCESS_TOKEN)
             .remove(KEY_REFRESH_TOKEN)
@@ -83,9 +87,6 @@ class TokenStore(context: Context) {
     companion object {
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
-        private const val KEY_WIFI_ONLY = "wifi_only_downloads"
-        private const val KEY_AUTOPLAY_NEXT = "autoplay_next_episode"
-        private const val KEY_QUALITY = "video_quality"
         private const val KEY_DOWNLOADS = "local_downloads"
     }
 }

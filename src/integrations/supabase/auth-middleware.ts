@@ -1,10 +1,83 @@
 // Server-side Supabase authentication middleware for TanStack Start server functions.
+import crypto from "node:crypto";
 import { createMiddleware } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
-import { createClient, type JwtPayload } from "@supabase/supabase-js";
+import { createClient, type JwtPayload, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./types";
 import { createDirectSupabaseFetch } from "@/lib/supabase-config";
 import { resolveServerSupabaseConfig } from "@/lib/supabase-url.server";
+
+type CachedAuthVerification = {
+  userId: string;
+  claims: JwtPayload;
+  expiresAtMs: number;
+};
+
+const AUTH_CACHE_TTL_MS = 30_000;
+const AUTH_CACHE_MAX_ENTRIES = 500;
+const verifiedTokenCache = new Map<string, CachedAuthVerification>();
+
+let cachedVerifierKey: string | null = null;
+let cachedVerifierClient: SupabaseClient<Database> | null = null;
+
+function getSharedAuthVerifier(url: string, publishableKey: string): SupabaseClient<Database> {
+  const key = `${url}|${publishableKey}`;
+  if (cachedVerifierClient && cachedVerifierKey === key) {
+    return cachedVerifierClient;
+  }
+  cachedVerifierKey = key;
+  cachedVerifierClient = createClient<Database>(url, publishableKey, {
+    global: {
+      fetch: createDirectSupabaseFetch(publishableKey),
+    },
+    auth: {
+      storage: undefined,
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+  return cachedVerifierClient;
+}
+
+function hashTokenKey(url: string, token: string): string {
+  return crypto.createHash("sha256").update(`${url}:${token}`).digest("base64url");
+}
+
+function readJwtExpMs(token: string): number | null {
+  try {
+    const payloadSegment = token.split(".")[1];
+    if (!payloadSegment) return null;
+    const parsed = JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    return typeof parsed.exp === "number" && Number.isFinite(parsed.exp) ? parsed.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function getCachedVerification(cacheKey: string): CachedAuthVerification | null {
+  const entry = verifiedTokenCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAtMs) {
+    verifiedTokenCache.delete(cacheKey);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedVerification(cacheKey: string, token: string, userId: string, claims: JwtPayload) {
+  const nowMs = Date.now();
+  const jwtExpMs = readJwtExpMs(token);
+  const expCap = jwtExpMs ? Math.min(nowMs + AUTH_CACHE_TTL_MS, jwtExpMs - 1_000) : nowMs + AUTH_CACHE_TTL_MS;
+  if (expCap <= nowMs + 1_000) return;
+
+  if (verifiedTokenCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+    const oldest = verifiedTokenCache.keys().next().value;
+    if (oldest !== undefined) verifiedTokenCache.delete(oldest);
+  }
+  verifiedTokenCache.set(cacheKey, { userId, claims, expiresAtMs: expCap });
+}
 
 export const requireSupabaseAuth = createMiddleware({ type: "function" }).server(
   async ({ next }) => {
@@ -72,8 +145,22 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
       },
     });
 
-    const claimsRes = await supabase.auth.getClaims(token);
+    const cacheKey = hashTokenKey(config.url, token);
+    const cached = getCachedVerification(cacheKey);
+    if (cached) {
+      return next({
+        context: {
+          supabase,
+          userId: cached.userId,
+          claims: cached.claims,
+        },
+      });
+    }
+
+    const verifier = getSharedAuthVerifier(config.url, config.publishableKey);
+    const claimsRes = await verifier.auth.getClaims(token);
     if (!claimsRes.error && claimsRes.data?.claims?.sub) {
+      setCachedVerification(cacheKey, token, claimsRes.data.claims.sub, claimsRes.data.claims);
       return next({
         context: {
           supabase,
@@ -84,7 +171,7 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
     }
 
     // Fallback to Supabase Auth getUser(token) for projects using legacy HS256 JWTs.
-    const userRes = await supabase.auth.getUser(token);
+    const userRes = await verifier.auth.getUser(token);
     if (userRes.error || !userRes.data?.user?.id) {
       throw new Error("Unauthorized: Invalid token");
     }
@@ -105,6 +192,7 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
       ...(userRes.data.user.email ? { email: userRes.data.user.email } : {}),
     };
 
+    setCachedVerification(cacheKey, token, userId, fallbackClaims);
     return next({
       context: {
         supabase,

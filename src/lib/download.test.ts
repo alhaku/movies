@@ -63,6 +63,32 @@ describe("Premium movie download authorization & helpers", () => {
     expect(verifyDownloadTicket(expired)).toBeNull();
   });
 
+  it("derives domain-separated signing keys automatically from YOCINEMA_API_KEY without extra ticket secrets", async () => {
+    const originalYoKey = process.env["YOCINEMA_API_KEY"];
+    process.env["YOCINEMA_API_KEY"] = "only-yocinema-key-configured";
+    try {
+      const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
+      const exp = Math.floor(Date.now() / 1000) + 600;
+      const dlTicket = signDownloadTicket({
+        userId: "00000000-0000-4000-8000-000000009001",
+        movieId: "00000000-0000-4000-8000-000000009002",
+        filename: "Muzzle.mp4",
+        exp,
+      });
+      const playTicket = signPlaybackTicket({
+        yocinemaId: "yo_123",
+        userId: "00000000-0000-4000-8000-000000009001",
+        exp,
+      });
+      expect(verifyDownloadTicket(dlTicket)?.filename).toBe("Muzzle.mp4");
+      // Playback ticket signature cannot verify as a download ticket (domain separation)
+      expect(verifyDownloadTicket(playTicket)).toBeNull();
+    } finally {
+      if (originalYoKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+      else process.env["YOCINEMA_API_KEY"] = originalYoKey;
+    }
+  });
+
   it("sanitizes filenames and parses total bytes from HTTP headers", () => {
     expect(sanitizeDownloadFilename('Tom Clancy: "Jack Ryan" / Part 1')).toBe(
       "Tom Clancy Jack Ryan Part 1.mp4",

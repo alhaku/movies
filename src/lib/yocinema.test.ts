@@ -8,6 +8,7 @@ import {
   buildPlayUrl,
   checkYocinemaConnection,
   createStreamToken,
+  extractSafePreconnectOrigin,
   fetchYocinemaAsset,
   getCastDetails,
   getEpisode,
@@ -363,6 +364,19 @@ describe("YOCINEMA API client", () => {
     });
     expect(refreshed?.cdnUrl).toBe("https://cdn.example.com/m/stream-4.mp4");
     expect(calls).toBe(4);
+  });
+
+  it("extracts safe public HTTPS origins for CDN preconnect without exposing tokens or private hosts", () => {
+    expect(
+      extractSafePreconnectOrigin("https://cdn.example.com/m/video.mp4?token=secret&exp=12345"),
+    ).toBe("https://cdn.example.com");
+    expect(extractSafePreconnectOrigin("http://cdn.example.com/m/video.mp4")).toBeNull();
+    expect(extractSafePreconnectOrigin("https://localhost/video.mp4")).toBeNull();
+    expect(extractSafePreconnectOrigin("https://127.0.0.1/video.mp4")).toBeNull();
+    expect(extractSafePreconnectOrigin("https://169.254.169.254/latest/meta-data")).toBeNull();
+    expect(extractSafePreconnectOrigin("https://192.168.1.10/video.mp4")).toBeNull();
+    expect(extractSafePreconnectOrigin("https://10.0.0.5/video.mp4")).toBeNull();
+    expect(extractSafePreconnectOrigin("not-a-url")).toBeNull();
   });
 });
 

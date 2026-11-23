@@ -4,6 +4,7 @@ import { Info, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Movie } from "@/lib/catalog";
 import { formatDuration } from "@/lib/format";
+import { warmMovieStream } from "@/lib/stream-warm";
 
 export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefined }) {
   const primarySrc = movie ? movie.backdrop_url || movie.poster_url : "";
@@ -14,6 +15,13 @@ export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefi
   useEffect(() => {
     setSrc(primarySrc);
   }, [primarySrc]);
+
+  // Warm the featured movie's CDN redirect after initial hero paint so clicking Watch Now starts immediately
+  useEffect(() => {
+    if (!movie?.id) return;
+    const timer = window.setTimeout(() => warmMovieStream(movie.id), 1200);
+    return () => window.clearTimeout(timer);
+  }, [movie?.id]);
 
   if (!movie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
   return (
@@ -52,7 +60,13 @@ export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefi
           <p className="line-clamp-3 text-sm text-foreground/85 sm:line-clamp-4 sm:text-base md:text-lg">{movie.description}</p>
           <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3">
             <Button asChild variant="hero" size="xl" className="w-full sm:w-auto">
-              <Link to="/watch/$slug" params={{ slug: movie.slug }}>
+              <Link
+                to="/watch/$slug"
+                params={{ slug: movie.slug }}
+                onPointerEnter={() => warmMovieStream(movie.id)}
+                onFocus={() => warmMovieStream(movie.id)}
+                onTouchStart={() => warmMovieStream(movie.id)}
+              >
                 <Play className="fill-current" /> Watch Now
               </Link>
             </Button>

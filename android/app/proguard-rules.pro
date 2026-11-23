@@ -7,7 +7,7 @@
     @retrofit2.http.* <methods>;
 }
 
-# Keep MovieStream API DTOs and local DB models
+# Keep Movie Room API DTOs and local DB models
 -keep class com.moviestream.app.data.model.** { *; }
 
 # Keep Gson TypeTokens and SerializedName fields
@@ -21,9 +21,15 @@
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
-# OkHttp / Retrofit / Coroutines
+# DataStore Preferences
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+
+# OkHttp / Retrofit / Coil / Coroutines
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn retrofit2.**
+-dontwarn coil.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn javax.annotation.**

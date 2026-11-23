@@ -3,13 +3,16 @@ package com.moviestream.app.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.moviestream.app.MovieStreamApplication
+import com.moviestream.app.data.downloads.DownloadRepository
+import com.moviestream.app.data.local.TokenStore
+import com.moviestream.app.data.local.UserPreferencesStore
 import com.moviestream.app.data.model.AccountResponse
 import com.moviestream.app.data.model.CatalogResponse
 import com.moviestream.app.data.model.EpisodeDto
 import com.moviestream.app.data.model.LocalDownloadItem
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
+import com.moviestream.app.data.repository.MovieStreamRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,12 +20,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 data class PaymentFlowState(
     val activePlanCode: String? = null,
     val activePlanName: String? = null,
     val amountUgx: Int = 0,
     val paymentId: String? = null,
+    val reference: String? = null,
     val status: String = "idle", // idle | submitting | pending | successful | failed
     val message: String? = null
 )
@@ -31,6 +36,7 @@ data class AppUiState(
     val isBooting: Boolean = true,
     val isAuthenticated: Boolean = false,
     val isLoadingCatalog: Boolean = false,
+    val isRefreshing: Boolean = false,
     val catalogError: String? = null,
     val catalog: CatalogResponse = CatalogResponse(),
     val browseMovies: List<MovieDto> = emptyList(),
@@ -53,27 +59,39 @@ data class AppUiState(
     val snackbarMessage: String? = null,
     val wifiOnlyDownloads: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
-    val videoQuality: String = "Auto (HD)"
+    val videoQuality: String = "Auto (HD)",
+    val downloadNotificationsEnabled: Boolean = true
 )
 
-class AppViewModel(application: Application) : AndroidViewModel(application) {
+class AppViewModel(
+    application: Application,
+    val repository: MovieStreamRepository,
+    val downloadRepository: DownloadRepository,
+    private val tokenStore: TokenStore,
+    private val preferencesStore: UserPreferencesStore,
+    val mediaOkHttpClient: OkHttpClient
+) : AndroidViewModel(application) {
 
-    private val app = application as MovieStreamApplication
-    val repository = app.repository
-    val downloadRepository = app.downloadRepository
-    private val tokenStore = app.tokenStore
-
-    private val _uiState = MutableStateFlow(
-        AppUiState(
-            wifiOnlyDownloads = tokenStore.wifiOnlyDownloads,
-            autoPlayNextEpisode = tokenStore.autoPlayNextEpisode,
-            videoQuality = tokenStore.videoQuality
-        )
-    )
+    private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     private var paymentPollJob: Job? = null
     private var searchJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            preferencesStore.preferencesFlow.collect { prefs ->
+                _uiState.update {
+                    it.copy(
+                        wifiOnlyDownloads = prefs.wifiOnlyDownloads,
+                        autoPlayNextEpisode = prefs.autoPlayNextEpisode,
+                        videoQuality = prefs.preferredQuality,
+                        downloadNotificationsEnabled = prefs.downloadNotificationsEnabled
+                    )
+                }
+            }
+        }
+    }
 
     fun bootstrap(onComplete: (authenticated: Boolean) -> Unit) {
         viewModelScope.launch {
@@ -104,7 +122,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // 2. Sync live data from MovieStream PostgreSQL backend
+            // 2. Sync live data from Movie Room backend (Vercel + Supabase + YoCinema)
             val catalogJob = launch { refreshCatalog() }
             var loggedIn = false
             if (repository.isLoggedIn()) {
@@ -120,7 +138,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
-                    // Only clear session if tokens were invalidated (e.g., 401); preserve offline session
                     if (!repository.isLoggedIn()) {
                         loggedIn = false
                     } else if (repository.loadCachedAccount() != null) {
@@ -132,9 +149,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshDownloads()
             catalogJob.join()
-            delay(500)
+            delay(450)
             _uiState.update { it.copy(isBooting = false, isAuthenticated = loggedIn) }
             onComplete(loggedIn)
+        }
+    }
+
+    fun pullToRefreshHome() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            val catJob = launch { refreshCatalog(forceRefresh = true) }
+            val accJob = launch {
+                if (repository.isLoggedIn()) {
+                    repository.loadAccount().onSuccess { acc ->
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticated = true,
+                                account = acc,
+                                watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
+                            )
+                        }
+                    }
+                }
+            }
+            refreshDownloads()
+            catJob.join()
+            accJob.join()
+            _uiState.update { it.copy(isRefreshing = false) }
         }
     }
 
@@ -163,13 +204,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(
                             isLoadingCatalog = false,
                             catalogError = if (state.catalog.movies.isEmpty()) {
-                                err.message ?: "Failed to load MovieStream catalogue"
+                                err.message ?: "Failed to load Movie Room catalogue"
                             } else {
                                 null
                             }
                         )
                     }
                 }
+        }
+    }
+
+    fun refreshPlans() {
+        viewModelScope.launch {
+            repository.loadPlans().onSuccess { freshPlans ->
+                if (freshPlans.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(catalog = state.catalog.copy(plans = freshPlans))
+                    }
+                }
+            }
         }
     }
 
@@ -430,7 +483,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         email: String,
         phone: String,
         password: String,
-        onResult: (Result<Boolean>) -> Unit // Boolean = needsEmailConfirmation
+        onResult: (Result<Boolean>) -> Unit
     ) {
         viewModelScope.launch {
             repository.signUp(fullName, email, phone, password)
@@ -516,6 +569,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startDownloadForMovie(movie: MovieDto, onRequireSubscription: () -> Unit) {
         viewModelScope.launch {
+            val prefs = preferencesStore.getSnapshot()
             repository.authorizeDownload(movieId = movie.id)
                 .onSuccess { res ->
                     if (res.ok && !res.url.isNullOrBlank()) {
@@ -527,10 +581,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             posterUrl = movie.posterUrl,
                             downloadUrl = res.url,
                             filename = res.filename ?: "${movie.slug}.mp4",
-                            expectedSizeBytes = res.sizeBytes ?: 0L
+                            expectedSizeBytes = res.sizeBytes ?: 0L,
+                            wifiOnly = prefs.wifiOnlyDownloads,
+                            showCompletionNotification = prefs.downloadNotificationsEnabled
                         )
                         refreshDownloads()
-                        showMessage("Downloading full movie \"${movie.title}\"…")
+                        showMessage("Downloading \"${movie.title}\"…")
                     } else if (res.reason == "premium-required") {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
@@ -550,6 +606,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onRequireSubscription: () -> Unit
     ) {
         viewModelScope.launch {
+            val prefs = preferencesStore.getSnapshot()
             repository.authorizeDownload(episodeId = episode.id)
                 .onSuccess { res ->
                     if (res.ok && !res.url.isNullOrBlank()) {
@@ -561,7 +618,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             posterUrl = episode.thumbnailUrl.ifBlank { series.posterUrl },
                             downloadUrl = res.url,
                             filename = res.filename ?: "${series.slug}-s${episode.seasonNumber}e${episode.episodeNumber}.mp4",
-                            expectedSizeBytes = res.sizeBytes ?: 0L
+                            expectedSizeBytes = res.sizeBytes ?: 0L,
+                            wifiOnly = prefs.wifiOnlyDownloads,
+                            showCompletionNotification = prefs.downloadNotificationsEnabled
                         )
                         refreshDownloads()
                         showMessage("Downloading S${episode.seasonNumber}E${episode.episodeNumber}…")
@@ -578,6 +637,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Re-authorizes a fresh signed download ticket from the backend and restarts a failed/expired download.
+     */
+    fun retryDownload(item: LocalDownloadItem, onRequireSubscription: () -> Unit) {
+        viewModelScope.launch {
+            val prefs = preferencesStore.getSnapshot()
+            repository.authorizeDownload(
+                movieId = if (!item.isEpisode) item.contentId else null,
+                episodeId = if (item.isEpisode) item.contentId else null
+            ).onSuccess { res ->
+                if (res.ok && !res.url.isNullOrBlank()) {
+                    downloadRepository.enqueueDownload(
+                        contentId = item.contentId,
+                        isEpisode = item.isEpisode,
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        posterUrl = item.posterUrl,
+                        downloadUrl = res.url,
+                        filename = res.filename ?: item.filename,
+                        expectedSizeBytes = res.sizeBytes ?: item.totalBytes,
+                        wifiOnly = prefs.wifiOnlyDownloads,
+                        showCompletionNotification = prefs.downloadNotificationsEnabled
+                    )
+                    refreshDownloads()
+                    showMessage("Retrying download for \"${item.title}\"…")
+                } else if (res.reason == "premium-required") {
+                    showMessage("Active premium subscription required for downloads")
+                    onRequireSubscription()
+                } else {
+                    showMessage(res.message ?: res.error ?: "Download link is currently unavailable")
+                }
+            }.onFailure { err ->
+                showMessage(err.message ?: "Could not refresh download link")
+            }
+        }
+    }
+
     fun refreshDownloads() {
         val list = downloadRepository.refreshDownloads()
         _uiState.update { it.copy(downloads = list) }
@@ -588,6 +684,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(downloads = list, snackbarMessage = "Removed \"${item.title}\"")
         }
+    }
+
+    fun isDownloadedFileReady(item: LocalDownloadItem): Boolean {
+        return item.status == "completed" && downloadRepository.verifyLocalFileForItem(item)
     }
 
     fun initiateSubscriptionPayment(planCode: String, planName: String, amountUgx: Int, phone: String) {
@@ -611,8 +711,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             paymentFlow = it.paymentFlow.copy(
                                 paymentId = pid,
+                                reference = res.reference,
                                 status = "pending",
-                                message = "Approve the Mobile Money PIN prompt on your phone."
+                                message = "Approve the Mobile Money PIN prompt on your phone to activate $planName."
                             )
                         )
                     }
@@ -623,7 +724,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             paymentFlow = it.paymentFlow.copy(
                                 status = "failed",
-                                message = err.message ?: "Payment request failed"
+                                message = err.message ?: "Payment request failed. Please check your number and try again."
                             )
                         )
                     }
@@ -634,28 +735,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun startPaymentPolling(paymentId: String) {
         paymentPollJob?.cancel()
         paymentPollJob = viewModelScope.launch {
-            repeat(40) { // Poll up to ~2 minutes
+            repeat(40) {
                 delay(3000)
                 val res = repository.pollPaymentStatus(paymentId).getOrNull() ?: return@repeat
-                when (res.status) {
-                    "successful" -> {
+                when (res.status?.lowercase()) {
+                    "successful", "completed" -> {
+                        // Refresh verified subscription status from Supabase before marking done
+                        repository.loadAccount().onSuccess { acc ->
+                            _uiState.update {
+                                it.copy(
+                                    isAuthenticated = true,
+                                    account = acc,
+                                    watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
+                                )
+                            }
+                        }
                         _uiState.update {
                             it.copy(
                                 paymentFlow = it.paymentFlow.copy(
                                     status = "successful",
-                                    message = "Payment confirmed! Your unlimited MovieStream subscription is now active."
+                                    message = "Payment verified! Your unlimited Movie Room subscription is now active."
                                 )
                             )
                         }
-                        refreshAccount()
                         return@launch
                     }
-                    "failed" -> {
+                    "failed", "cancelled", "expired" -> {
                         _uiState.update {
                             it.copy(
                                 paymentFlow = it.paymentFlow.copy(
                                     status = "failed",
-                                    message = res.reason ?: "Payment was declined or expired."
+                                    message = res.reason ?: "Payment was declined or expired. No subscription was activated."
                                 )
                             )
                         }
@@ -667,11 +777,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     paymentFlow = it.paymentFlow.copy(
                         status = "pending",
-                        message = "Still waiting for Mobile Money confirmation. Pull to refresh your account once approved."
+                        message = "Still waiting for MarzPay confirmation. Once you approve the prompt, tap Check Status."
                     )
                 )
             }
         }
+    }
+
+    fun checkActivePaymentStatusNow() {
+        val pid = _uiState.value.paymentFlow.paymentId ?: return
+        startPaymentPolling(pid)
     }
 
     fun resetPaymentFlow() {
@@ -683,7 +798,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.cancelSubscription()
                 .onSuccess {
-                    showMessage("Subscription cancelled. You keep access until the expiry date.")
+                    showMessage("Subscription cancelled. Unlimited access stays active until your expiry date.")
                     refreshAccount()
                 }
                 .onFailure { err ->
@@ -693,18 +808,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setWifiOnlyDownloads(enabled: Boolean) {
-        tokenStore.wifiOnlyDownloads = enabled
-        _uiState.update { it.copy(wifiOnlyDownloads = enabled) }
+        viewModelScope.launch { preferencesStore.setWifiOnlyDownloads(enabled) }
     }
 
     fun setAutoPlayNextEpisode(enabled: Boolean) {
-        tokenStore.autoPlayNextEpisode = enabled
-        _uiState.update { it.copy(autoPlayNextEpisode = enabled) }
+        viewModelScope.launch { preferencesStore.setAutoPlayNextEpisode(enabled) }
     }
 
     fun setVideoQuality(quality: String) {
-        tokenStore.videoQuality = quality
-        _uiState.update { it.copy(videoQuality = quality) }
+        viewModelScope.launch { preferencesStore.setPreferredQuality(quality) }
+    }
+
+    fun setDownloadNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesStore.setDownloadNotificationsEnabled(enabled) }
     }
 
     fun showMessage(msg: String) {

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLocalSupabaseClient } from "@/integrations/supabase/local-client";
 import {
   GLOBAL_FREE_PREVIEW_KEY,
+  checkFreePreviewPlaybackAllowed,
+  clearPreviewGateCache,
   getRemainingPreviewSeconds,
   hasPremiumAccess,
   recordPreviewBeat,
@@ -24,6 +26,7 @@ describe("MovieStream subscription-based viewing restriction", () => {
   beforeEach(() => {
     process.env["MOVIESTREAM_LOCAL_DB_FILE"] = TEST_DB_FILE;
     if (fs.existsSync(TEST_DB_FILE)) fs.unlinkSync(TEST_DB_FILE);
+    clearPreviewGateCache();
   });
 
   afterEach(() => {
@@ -301,5 +304,42 @@ describe("MovieStream subscription-based viewing restriction", () => {
       exp: Math.floor(Date.now() / 1000) - 5,
     });
     expect(verifyPlaybackTicket(expired)).toBeNull();
+  });
+
+  it("9. Startup Range burst gate coalesces DB checks only with >10s safety margin and never bypasses cutoff", async () => {
+    const admin = createTestAdmin();
+    const userId = "00000000-0000-4000-8000-000000001009";
+
+    // New user (120s left) -> allowed and coalesced briefly for rapid MP4 startup Range requests
+    const first = await checkFreePreviewPlaybackAllowed(admin, userId);
+    expect(first).toMatchObject({ allowed: true, unlimited: false, remaining: 120 });
+
+    // Once user reaches <= 10s remaining via heartbeat, cache is immediately invalidated
+    await admin.from("free_previews").upsert(
+      {
+        user_id: userId,
+        content_key: GLOBAL_FREE_PREVIEW_KEY,
+        seconds_used: FREE_PREVIEW_SECONDS - 5,
+        last_beat_at: null,
+      },
+      { onConflict: "user_id,content_key" },
+    );
+    await recordPreviewBeat(admin, userId, "pause", new Date());
+
+    const low = await checkFreePreviewPlaybackAllowed(admin, userId);
+    expect(low).toMatchObject({ allowed: true, unlimited: false, remaining: 5 });
+
+    // Exhausting those last 5 seconds blocks immediately on the very next Range check (never cached)
+    await admin.from("free_previews").upsert(
+      {
+        user_id: userId,
+        content_key: GLOBAL_FREE_PREVIEW_KEY,
+        seconds_used: FREE_PREVIEW_SECONDS,
+        last_beat_at: null,
+      },
+      { onConflict: "user_id,content_key" },
+    );
+    const blocked = await checkFreePreviewPlaybackAllowed(admin, userId);
+    expect(blocked).toMatchObject({ allowed: false, unlimited: false, remaining: 0 });
   });
 });

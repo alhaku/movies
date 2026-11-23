@@ -13,6 +13,7 @@ import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import { DownloadButton } from "@/components/ms/Premium";
 import { supabase } from "@/integrations/supabase/client";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
+import { preconnectMediaOrigin, preloadHlsLibrary, warmEpisodeStream } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
 type Level = { index: number; height: number };
@@ -63,7 +64,7 @@ function fmt(t: number) {
 }
 
 export function VideoPlayer({
-  src, title, subtitle, poster, startAt = 0, subtitleUrl, subtitleLabel, onProgress, next, preview, backTo = "/", downloadTarget,
+  src, fallbackUrl, title, subtitle, poster, startAt = 0, subtitleUrl, subtitleLabel, onProgress, next, preview, backTo = "/", downloadTarget,
 }: {
   /** Free-preview mode: seconds left, and a server heartbeat that returns the authoritative remaining time. */
   preview?: {
@@ -71,6 +72,8 @@ export function VideoPlayer({
     beat: (action: PreviewBeatAction) => Promise<{ remaining: number; unlimited: boolean }>;
   } | undefined;
   src: string;
+  /** Optional signed proxy fallback URL used automatically if a direct CDN URL stalls or errors. */
+  fallbackUrl?: string | null | undefined;
   title: string;
   subtitle?: string | undefined;
   poster?: string | undefined;
@@ -89,6 +92,7 @@ export function VideoPlayer({
   const hideTimer = useRef<number | undefined>(undefined);
   const backFallbackTimer = useRef<number | undefined>(undefined);
   const retryTimer = useRef<number | undefined>(undefined);
+  const stallTimer = useRef<number | undefined>(undefined);
   const lastSave = useRef(0);
   const lastSeekHintAt = useRef(0);
   const lastKnownTimeRef = useRef(0);
@@ -116,10 +120,17 @@ export function VideoPlayer({
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
+  const [useFallback, setUseFallback] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
+
+  const activeSrc = useFallback && fallbackUrl ? fallbackUrl : src;
+
+  useEffect(() => {
+    setUseFallback(false);
+  }, [src]);
 
   const full = nativeFull || iosVideoFull || pseudoFull;
   const isFreePreview = previewLeft !== null;
@@ -310,7 +321,7 @@ export function VideoPlayer({
     void exitAllFullscreen();
   }, [locked, exitAllFullscreen]);
 
-  // Load source with lazy hls.js import, adaptive buffering, and automatic recoverable error retry
+  // Load source with preloaded hls.js, fast ABR startup, automatic fallbackUrl failover, and recoverable error retry
   useEffect(() => {
     if (locked) return;
     const v = video.current;
@@ -318,18 +329,22 @@ export function VideoPlayer({
 
     let cancelled = false;
     window.clearTimeout(retryTimer.current);
+    window.clearTimeout(stallTimer.current);
     setError(null);
     setRetrying(false);
     setLoading(true);
     mp4RetryCountRef.current = 0;
 
+    preconnectMediaOrigin(activeSrc);
+
     const resumeTarget = lastKnownTimeRef.current > 5 ? lastKnownTimeRef.current : clampedStartAt;
     maxWatchedRef.current = Math.max(maxWatchedRef.current, clampedStartAt);
 
-    const isHls = /\.m3u8($|\?)/i.test(src);
+    const isHls = /\.m3u8($|\?)/i.test(activeSrc);
     const nativeHlsSupported = isHls && Boolean(v.canPlayType("application/vnd.apple.mpegurl"));
 
     const seek = () => {
+      window.clearTimeout(stallTimer.current);
       if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
         try {
           v.currentTime = resumeTarget;
@@ -339,16 +354,27 @@ export function VideoPlayer({
       }
     };
 
+    // If a direct CDN URL stalls without even returning metadata for 10s, fail over seamlessly
+    // to our signed server proxy URL (which automatically refreshes the CDN redirect).
+    if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
+      stallTimer.current = window.setTimeout(() => {
+        if (!cancelled && video.current && video.current.readyState < 1) {
+          setRetrying(true);
+          setUseFallback(true);
+        }
+      }, 10_000);
+    }
+
     if (isHls && !nativeHlsSupported) {
       let localHls: Hls | null = null;
       let networkRetries = 0;
       let mediaRetries = 0;
 
-      void import("hls.js")
-        .then(({ default: HlsLib }) => {
+      void preloadHlsLibrary()
+        .then((HlsLib) => {
           if (cancelled || !video.current) return;
           if (!HlsLib.isSupported()) {
-            v.src = src;
+            v.src = activeSrc;
             v.addEventListener("loadedmetadata", seek, { once: true });
             v.play().catch(() => {});
             return;
@@ -360,6 +386,12 @@ export function VideoPlayer({
             lowLatencyMode: false,
             capLevelToPlayerSize: true,
             startFragPrefetch: true,
+            progressive: true,
+            testBandwidth: true,
+            // Start fast on a lower/medium rendition before ABR ramps up to HD so first frame renders quickly
+            abrEwmaDefaultEstimate: constrained ? 350_000 : 1_200_000,
+            maxBufferHole: 0.5,
+            nudgeMaxRetry: 5,
             maxBufferLength: constrained ? 15 : 30,
             maxMaxBufferLength: constrained ? 30 : 60,
             backBufferLength: 20,
@@ -369,10 +401,11 @@ export function VideoPlayer({
           });
           localHls = hls;
           hlsRef.current = hls;
-          hls.loadSource(src);
+          hls.loadSource(activeSrc);
           hls.attachMedia(v);
 
           hls.on(HlsLib.Events.MANIFEST_PARSED, (_e, d) => {
+            window.clearTimeout(stallTimer.current);
             const lv = d.levels
               .map((l, i) => ({ index: i, height: l.height }))
               .filter((l) => l.height > 0)
@@ -392,6 +425,12 @@ export function VideoPlayer({
 
           hls.on(HlsLib.Events.ERROR, (_e, d) => {
             if (!d.fatal) return;
+            if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
+              setRetrying(true);
+              setLoading(true);
+              setUseFallback(true);
+              return;
+            }
             if (d.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
               networkRetries++;
               setRetrying(true);
@@ -423,23 +462,25 @@ export function VideoPlayer({
       return () => {
         cancelled = true;
         window.clearTimeout(retryTimer.current);
+        window.clearTimeout(stallTimer.current);
         if (localHls) localHls.destroy();
         if (hlsRef.current === localHls) hlsRef.current = null;
       };
     }
 
     // Native MP4 (HTTP Range streaming) or Safari native HLS — zero hls.js download!
-    v.src = src;
+    v.src = activeSrc;
     v.addEventListener("loadedmetadata", seek, { once: true });
     v.play().catch(() => {});
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer.current);
+      window.clearTimeout(stallTimer.current);
       v.removeEventListener("loadedmetadata", seek);
       v.removeAttribute("src");
       v.load();
     };
-  }, [src, clampedStartAt, locked, reloadNonce]);
+  }, [activeSrc, fallbackUrl, useFallback, clampedStartAt, locked, reloadNonce]);
 
   useEffect(() => {
     if (subtitleUrl) setSubs((prev) => [{ id: "vtt-0", label: subtitleLabel || "Subtitles" }, ...prev.filter((s) => s.id !== "vtt-0")]);
@@ -477,6 +518,7 @@ export function VideoPlayer({
   useEffect(() => () => {
     window.clearTimeout(backFallbackTimer.current);
     window.clearTimeout(retryTimer.current);
+    window.clearTimeout(stallTimer.current);
     window.clearTimeout(hideTimer.current);
     document.documentElement.removeAttribute("data-player-fullscreen");
     save(true);
@@ -769,12 +811,34 @@ export function VideoPlayer({
         }}
         onPause={() => { setPlaying(false); setShowUi(true); window.clearTimeout(hideTimer.current); save(true); }}
         onWaiting={() => setLoading(true)}
-        onPlaying={() => { setLoading(false); setRetrying(false); }}
-        onCanPlay={() => { setLoading(false); setRetrying(false); }}
-        onEnded={() => { setEnded(true); setShowUi(true); save(true); }}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onPlaying={() => { window.clearTimeout(stallTimer.current); setLoading(false); setRetrying(false); }}
+        onCanPlay={() => { window.clearTimeout(stallTimer.current); setLoading(false); setRetrying(false); }}
+        onLoadedData={(e) => {
+          window.clearTimeout(stallTimer.current);
+          if (e.currentTarget.readyState >= 2) {
+            setLoading(false);
+            setRetrying(false);
+          }
+        }}
+        onEnded={() => {
+          setEnded(true);
+          setShowUi(true);
+          save(true);
+          if (next?.episodeId) warmEpisodeStream(next.episodeId);
+        }}
+        onLoadedMetadata={(e) => {
+          window.clearTimeout(stallTimer.current);
+          setDuration(e.currentTarget.duration);
+        }}
         onError={() => {
           if (locked || hlsRef.current) return;
+          window.clearTimeout(stallTimer.current);
+          if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
+            setRetrying(true);
+            setLoading(true);
+            setUseFallback(true);
+            return;
+          }
           if (mp4RetryCountRef.current < 2) {
             mp4RetryCountRef.current++;
             setRetrying(true);
@@ -815,6 +879,9 @@ export function VideoPlayer({
           lastKnownTimeRef.current = v.currentTime;
           setTime(v.currentTime);
           if (v.buffered.length) setBuffered(v.buffered.end(v.buffered.length - 1));
+          if (next?.episodeId && Number.isFinite(v.duration) && v.duration > 0 && v.duration - v.currentTime <= 90) {
+            warmEpisodeStream(next.episodeId);
+          }
           save();
         }}
       >

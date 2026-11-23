@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.moviestream.app.data.model.SubscriptionPlanDto
+import com.moviestream.app.ui.components.MovieRoomGradientButton
 import com.moviestream.app.ui.components.formatUgx
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -63,10 +64,12 @@ import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.theme.MsWarning
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.Validators
 
 /**
- * Stage 5: UGX Subscription Plans, Mobile Money (MarzPay) checkout dialog with live polling,
- * active subscription status & expiry date, cancellation, and payment history.
+ * Screen F: Movie Room Subscription Plans & MarzPay Mobile Money Checkout.
+ * Plans are loaded live from the Supabase `subscription_plans` table via `/api/mobile/catalog`.
+ * Premium access is ONLY activated after the backend confirms the MarzPay payment.
  */
 @Composable
 fun SubscriptionScreen(
@@ -86,10 +89,12 @@ fun SubscriptionScreen(
     var phoneInput by remember(state.account.profile.phone) {
         mutableStateOf(state.account.profile.phone)
     }
+    var phoneError by remember { mutableStateOf<String?>(null) }
+    var showCancelConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccount()
-        if (plans.isEmpty()) viewModel.refreshCatalog()
+        viewModel.refreshPlans()
     }
 
     Column(
@@ -124,18 +129,18 @@ fun SubscriptionScreen(
                         imageVector = Icons.Filled.WorkspacePremium,
                         contentDescription = null,
                         tint = MsGold,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(40.dp)
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Unlock Unlimited\nMovies & Series",
+                        text = "Unlock Unlimited\nMovie Room",
                         style = MaterialTheme.typography.headlineLarge,
                         color = MsTextPrimary,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Choose a plan in UGX and pay with MTN or Airtel Mobile Money.",
+                        text = "Choose your plan in UGX and pay securely with MTN or Airtel Mobile Money via MarzPay.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MsTextSecondary,
                         textAlign = TextAlign.Center
@@ -148,12 +153,12 @@ fun SubscriptionScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(MsBgSecondary)
                         .border(
                             1.dp,
                             if (sub.hasUnlimitedAccess) MsSuccess.copy(alpha = 0.6f) else MsBorder,
-                            RoundedCornerShape(14.dp)
+                            RoundedCornerShape(16.dp)
                         )
                         .padding(16.dp)
                 ) {
@@ -162,9 +167,14 @@ fun SubscriptionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Subscription Status", style = MaterialTheme.typography.labelLarge, color = MsTextSecondary)
+                        Text("Membership Status", style = MaterialTheme.typography.labelLarge, color = MsTextSecondary)
                         Text(
-                            text = if (sub.hasUnlimitedAccess) "ACTIVE" else if (sub.reason == "expired") "EXPIRED" else "FREE PREVIEW",
+                            text = when {
+                                sub.hasUnlimitedAccess && sub.cancelledAt != null -> "ACTIVE · CANCELLING"
+                                sub.hasUnlimitedAccess -> "ACTIVE PREMIUM"
+                                sub.reason == "expired" -> "EXPIRED"
+                                else -> "FREE PREVIEW"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (sub.hasUnlimitedAccess) MsSuccess else MsRed
@@ -188,16 +198,16 @@ fun SubscriptionScreen(
                         if (sub.cancelledAt == null && sub.reason == "active") {
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
-                                onClick = { viewModel.cancelSubscription() },
+                                onClick = { showCancelConfirm = true },
                                 border = BorderStroke(1.dp, MsBorder),
-                                shape = RoundedCornerShape(8.dp)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Cancel Auto-Renewal", color = MsTextSecondary)
+                                Text("Cancel Subscription", color = MsTextSecondary)
                             }
                         } else if (sub.cancelledAt != null) {
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Cancelled — unlimited access remains active until your expiry date.",
+                                "Cancelled — your unlimited access stays active until the expiry date above.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MsWarning
                             )
@@ -210,7 +220,7 @@ fun SubscriptionScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Subscribe below for unlimited HD streaming and downloads.",
+                            text = "Subscribe below for unlimited HD streaming and offline downloads.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MsTextSecondary
                         )
@@ -218,90 +228,112 @@ fun SubscriptionScreen(
                 }
             }
 
-            // Live Plans from Supabase subscription_plans table
-            items(plans, key = { it.id }) { plan ->
-                val isSelected = selectedPlan?.id == plan.id
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MsBgSecondary)
-                        .border(
-                            width = if (isSelected || plan.isRecommended) 2.dp else 1.dp,
-                            color = if (isSelected || plan.isRecommended) MsRed else MsBorder,
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        .clickable { selectedPlan = plan }
-                        .padding(16.dp)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(plan.name, style = MaterialTheme.typography.titleLarge, color = MsTextPrimary)
-                                if (plan.isRecommended) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "Most Popular",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MsTextPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(MsRed)
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "${plan.durationDays} days · ${plan.description.ifBlank { "Unlimited access" }}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MsTextSecondary
-                            )
-                        }
-                        Text(
-                            text = formatUgx(plan.priceUgx),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MsTextPrimary,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-
-                    if (plan.features.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        plan.features.forEach { feat ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MsRed,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(feat, style = MaterialTheme.typography.bodyMedium, color = MsTextPrimary)
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            selectedPlan = plan
-                            checkoutPlan = plan
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MsRed),
-                        shape = RoundedCornerShape(10.dp),
+            if (plans.isEmpty()) {
+                item {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MsBgSecondary)
+                            .border(1.dp, MsBorder, RoundedCornerShape(14.dp))
+                            .padding(24.dp)
                     ) {
-                        Text("Subscribe · ${formatUgx(plan.priceUgx)}", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                        CircularProgressIndicator(color = MsRed, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("Loading live plans from Movie Room…", color = MsTextSecondary)
+                    }
+                }
+            } else {
+                // Live Plans from Supabase subscription_plans table
+                items(plans, key = { it.id }) { plan ->
+                    val isSelected = selectedPlan?.id == plan.id
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MsBgSecondary)
+                            .border(
+                                width = if (isSelected || plan.isRecommended) 2.dp else 1.dp,
+                                color = if (isSelected || plan.isRecommended) MsRed else MsBorder,
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .clickable { selectedPlan = plan }
+                            .padding(16.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(plan.name, style = MaterialTheme.typography.titleLarge, color = MsTextPrimary)
+                                    if (plan.isRecommended) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "Most Popular",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MsTextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(MsRed)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "${plan.durationDays} days · ${plan.description.ifBlank { "Unlimited access" }}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MsTextSecondary
+                                )
+                            }
+                            Text(
+                                text = formatUgx(plan.priceUgx),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        if (plan.features.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            plan.features.forEach { feat ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MsRed,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(feat, style = MaterialTheme.typography.bodyMedium, color = MsTextPrimary)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        MovieRoomGradientButton(
+                            onClick = {
+                                selectedPlan = plan
+                                phoneError = null
+                                checkoutPlan = plan
+                            },
+                            height = 46.dp,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Subscribe · ${formatUgx(plan.priceUgx)}",
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -318,10 +350,10 @@ fun SubscriptionScreen(
                         .padding(16.dp)
                 ) {
                     listOf(
-                        "Unlimited Streaming — No 2-minute limit",
-                        "HD Quality on Mobile, Tablet & Web",
-                        "Synced with your MovieStream Website account",
-                        "Instant activation once MarzPay confirms payment"
+                        "Unlimited Streaming — No 2-minute viewing limit",
+                        "Offline Full-Movie & Episode Downloads",
+                        "Synced across Movie Room Android & Web",
+                        "Instant activation once MarzPay verifies payment"
                     ).forEach { benefit ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MsRed, modifier = Modifier.size(18.dp))
@@ -363,8 +395,8 @@ fun SubscriptionScreen(
                                 text = pay.status.uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = when (pay.status) {
-                                    "successful" -> MsSuccess
+                                color = when (pay.status.lowercase()) {
+                                    "successful", "completed" -> MsSuccess
                                     "failed" -> MsRed
                                     else -> MsWarning
                                 }
@@ -378,12 +410,16 @@ fun SubscriptionScreen(
         }
     }
 
-    // MarzPay Mobile Money Checkout Dialog
+    // MarzPay Mobile Money Checkout Dialog with Pending / Success / Failed states
     checkoutPlan?.let { plan ->
-        val isBusy = paymentFlow.status == "submitting" || paymentFlow.status == "pending"
+        val isSubmitting = paymentFlow.status == "submitting"
+        val isPending = paymentFlow.status == "pending"
+        val isSuccess = paymentFlow.status == "successful"
+        val isFailed = paymentFlow.status == "failed"
+
         AlertDialog(
             onDismissRequest = {
-                if (!isBusy) {
+                if (!isSubmitting) {
                     checkoutPlan = null
                     viewModel.resetPaymentFlow()
                 }
@@ -393,88 +429,197 @@ fun SubscriptionScreen(
                 Text("${plan.name} · ${formatUgx(plan.priceUgx)}", color = MsTextPrimary)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter your MTN or Airtel Uganda Mobile Money number. Your subscription activates automatically as soon as MarzPay confirms payment.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MsTextSecondary
-                    )
-                    OutlinedTextField(
-                        value = phoneInput,
-                        onValueChange = { phoneInput = it },
-                        placeholder = { Text("e.g. 0772 123456") },
-                        enabled = !isBusy && paymentFlow.status != "successful",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MsRed,
-                            unfocusedBorderColor = MsBorder,
-                            focusedTextColor = MsTextPrimary,
-                            unfocusedTextColor = MsTextPrimary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (!paymentFlow.message.isNullOrBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isBusy) {
-                                CircularProgressIndicator(
-                                    color = MsRed,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when {
+                        isSuccess -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Verified",
+                                    tint = MsSuccess,
+                                    modifier = Modifier.size(52.dp)
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "Payment Confirmed!",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MsSuccess,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    paymentFlow.message ?: "Your Movie Room subscription is active.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MsTextPrimary,
+                                    textAlign = TextAlign.Center
                                 )
                             }
-                            Text(
-                                text = paymentFlow.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = when (paymentFlow.status) {
-                                    "successful" -> MsSuccess
-                                    "failed" -> MsRed
-                                    else -> MsTextPrimary
+                        }
+
+                        isPending || isSubmitting -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                CircularProgressIndicator(color = MsRed, modifier = Modifier.size(44.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    if (isSubmitting) "Initiating MarzPay…" else "Waiting for Approval",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MsTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    paymentFlow.message ?: "Enter your Mobile Money PIN on your phone.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MsTextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (!paymentFlow.reference.isNullOrBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "Ref: ${paymentFlow.reference.take(16)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MsTextSecondary
+                                    )
                                 }
+                            }
+                        }
+
+                        else -> {
+                            Text(
+                                "Enter your MTN or Airtel Uganda Mobile Money number. Your subscription activates automatically once MarzPay confirms payment.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MsTextSecondary
                             )
+                            OutlinedTextField(
+                                value = phoneInput,
+                                onValueChange = { phoneInput = it; phoneError = null },
+                                placeholder = { Text("e.g. 0772 123456") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MsCardBg,
+                                    unfocusedContainerColor = MsCardBg,
+                                    focusedBorderColor = MsRed,
+                                    unfocusedBorderColor = MsBorder,
+                                    focusedTextColor = MsTextPrimary,
+                                    unfocusedTextColor = MsTextPrimary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (phoneError != null) {
+                                Text(phoneError!!, style = MaterialTheme.typography.labelMedium, color = MsRed)
+                            }
+                            if (isFailed && !paymentFlow.message.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MsRed.copy(alpha = 0.14f))
+                                        .padding(10.dp)
+                                ) {
+                                    Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = MsRed, modifier = Modifier.size(20.dp))
+                                    Text(paymentFlow.message, style = MaterialTheme.typography.bodyMedium, color = MsRed)
+                                }
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                if (paymentFlow.status == "successful") {
-                    Button(
-                        onClick = {
-                            checkoutPlan = null
-                            viewModel.resetPaymentFlow()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MsRed)
-                    ) {
-                        Text("Done", color = MsTextPrimary)
+                when {
+                    isSuccess -> {
+                        Button(
+                            onClick = {
+                                checkoutPlan = null
+                                viewModel.resetPaymentFlow()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MsSuccess)
+                        ) {
+                            Text("Start Watching", color = MsBgPrimary, fontWeight = FontWeight.Bold)
+                        }
                     }
-                } else {
-                    Button(
-                        onClick = {
-                            viewModel.initiateSubscriptionPayment(
-                                planCode = plan.code,
-                                planName = plan.name,
-                                amountUgx = plan.priceUgx,
-                                phone = phoneInput
-                            )
-                        },
-                        enabled = !isBusy && phoneInput.trim().length >= 9,
-                        colors = ButtonDefaults.buttonColors(containerColor = MsRed)
-                    ) {
-                        Text(if (isBusy) "Waiting…" else "Pay Now", color = MsTextPrimary)
+                    isPending -> {
+                        Button(
+                            onClick = { viewModel.checkActivePaymentStatusNow() },
+                            colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                        ) {
+                            Text("Check Status", color = MsTextPrimary)
+                        }
+                    }
+                    isSubmitting -> {
+                        Button(enabled = false, onClick = {}) {
+                            Text("Sending…")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = {
+                                val normalized = Validators.normaliseUgPhone(phoneInput)
+                                if (normalized == null) {
+                                    phoneError = "Enter a valid MTN or Airtel Uganda number (e.g. 0772 123456)"
+                                } else {
+                                    viewModel.initiateSubscriptionPayment(
+                                        planCode = plan.code,
+                                        planName = plan.name,
+                                        amountUgx = plan.priceUgx,
+                                        phone = normalized
+                                    )
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                        ) {
+                            Text(if (isFailed) "Retry Payment" else "Pay Now", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             },
             dismissButton = {
-                if (!isBusy) {
+                if (!isSubmitting) {
                     TextButton(onClick = {
                         checkoutPlan = null
                         viewModel.resetPaymentFlow()
                     }) {
-                        Text("Close", color = MsTextSecondary)
+                        Text(if (isPending) "Dismiss" else "Close", color = MsTextSecondary)
                     }
+                }
+            }
+        )
+    }
+
+    if (showCancelConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCancelConfirm = false },
+            containerColor = MsBgSecondary,
+            title = { Text("Cancel Subscription?", color = MsTextPrimary) },
+            text = {
+                Text(
+                    "You will keep full unlimited Movie Room access until your current expiry date (${sub.expiresAt?.take(10) ?: "end of period"}).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MsTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCancelConfirm = false
+                        viewModel.cancelSubscription()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                ) {
+                    Text("Confirm Cancel", color = MsTextPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelConfirm = false }) {
+                    Text("Keep Plan", color = MsTextSecondary)
                 }
             }
         )

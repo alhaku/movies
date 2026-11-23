@@ -4,10 +4,15 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Cinema frame glow -->
+    <path
+        android:fillColor="#181820"
+        android:pathData="M24,24 L84,24 C86.2,24 88,25.8 88,28 L88,80 C88,82.2 86.2,84 84,84 L24,84 C21.8,84 20,82.2 20,80 L20,28 C20,25.8 21.8,24 24,24 Z" />
+    <!-- Iconic Movie Room crimson play emblem -->
     <path
         android:fillColor="#E50914"
-        android:pathData="M34,26 L78,51.5 C81,53.2 81,57.5 78,59.2 L34,84.5 C31,86.2 27.5,84 27.5,80.6 L27.5,29.9 C27.5,26.5 31,24.3 34,26 Z" />
+        android:pathData="M40,33 L76,54 L40,75 C37.2,76.6 34,74.6 34,71.4 L34,36.6 C34,33.4 37.2,31.4 40,33 Z" />
     <path
-        android:fillColor="#080808"
-        android:pathData="M43,41 L64,55.2 L43,69.5 Z" />
+        android:fillColor="#FF3B30"
+        android:pathData="M40,33 L76,54 L56,54 L34,36.6 C34,33.4 37.2,31.4 40,33 Z" />
 </vector>

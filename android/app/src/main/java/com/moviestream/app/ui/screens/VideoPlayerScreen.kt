@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -21,12 +22,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ClosedCaptionDisabled
 import androidx.compose.material.icons.filled.Forward10
@@ -38,6 +43,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,10 +54,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,58 +79,58 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.remote.ApiClient
 import com.moviestream.app.ui.components.SubscriptionRequiredDialog
 import com.moviestream.app.ui.theme.MsBgPrimary
+import com.moviestream.app.ui.theme.MsBgSecondary
 import com.moviestream.app.ui.theme.MsBorder
+import com.moviestream.app.ui.theme.MsCardBg
 import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.Validators
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
-private fun resolvePlayerUrl(rawUrl: String?): String? {
-    val trimmed = rawUrl?.trim()
-    if (trimmed.isNullOrBlank()) return null
-    if (
-        trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("file://", ignoreCase = true) ||
-        trimmed.startsWith("content://", ignoreCase = true)
-    ) {
-        return trimmed
-    }
-    val base = BuildConfig.API_BASE_URL.trimEnd('/')
-    val path = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-    return "$base$path"
-}
+private data class SelectableTrack(
+    val label: String,
+    val group: TrackGroup,
+    val trackIndex: Int,
+    val isSelected: Boolean
+)
 
 /**
- * Stage 4 & Section 8: Full-screen Media3 ExoPlayer Video Player.
+ * Screen E: Full-screen Media3 ExoPlayer Video Player.
  *
  * Features:
- * - Connects to existing MovieStream streaming API (/api/mobile/stream & /api/preview/beat)
- * - Supports cross-protocol CDN redirects, HLS + progressive MP4 streams, and automatic HTTPS proxy fallback
- * - Supports verified offline downloaded files with automatic online fallback
- * - Play/Pause, -10s / +10s seek, Scrub bar, Volume/Mute, Subtitles (CC), Lock, Landscape Fullscreen
- * - Resume watching & periodic watch_history sync
- * - Next Episode navigation
- * - Server-enforced 2-minute (120-second) free viewing countdown that starts only when playback begins,
- *   sends periodic heartbeats to the server, automatically pauses at 0s, and shows SubscriptionRequiredDialog.
+ * - Connects to `/api/mobile/stream` & `/api/preview/beat` on the Movie Room backend
+ * - OkHttp-backed Media3 DataSource supporting HTTP Range requests, CDN redirects, HLS & MP4
+ * - Verified offline file playback with automatic online fallback & HTTPS proxy fallback
+ * - Play/Pause, -10s / +10s seek, Scrub bar, Volume/Mute, Subtitle & Audio track picker,
+ *   Playback speed, Lock controls, Fullscreen Landscape toggle with immersive system bars
+ * - Lifecycle-aware pause/save-progress on backgrounding and clean release on dispose
+ * - Server-enforced 2-minute free preview countdown that pauses and opens Screen H at 0s
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -138,7 +148,9 @@ fun VideoPlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val uiState by viewModel.uiState.collectAsState()
 
     var isLoading by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -150,6 +162,7 @@ fun VideoPlayerScreen(
     var triedFallbackRemote by remember { mutableStateOf(false) }
     var retryNonce by remember { mutableIntStateOf(0) }
     var subtitleUrl by remember { mutableStateOf<String?>(null) }
+    var subtitleLabel by remember { mutableStateOf<String?>(null) }
     var previewRemaining by remember { mutableStateOf<Int?>(null) } // null = unlimited subscriber
     var showSubscriptionModal by remember { mutableStateOf(false) }
 
@@ -162,14 +175,16 @@ fun VideoPlayerScreen(
     var subtitlesEnabled by remember { mutableStateOf(true) }
     var isLandscape by remember { mutableStateOf(false) }
     var previewStartedOnServer by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+
+    var audioTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var textTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var showTrackDialog by remember { mutableStateOf<String?>(null) } // "audio" | "subtitles" | "speed"
 
     val exoPlayer = remember(context) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setUserAgent("MovieStreamAndroid/1.0 (Linux; Android)")
-            .setConnectTimeoutMs(25_000)
-            .setReadTimeoutMs(30_000)
-        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        val okHttpFactory = OkHttpDataSource.Factory(viewModel.mediaOkHttpClient)
+            .setUserAgent(ApiClient.USER_AGENT)
+        val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -186,7 +201,36 @@ fun VideoPlayerScreen(
             }
     }
 
-    // Authorize playback against MovieStream backend (never trusts local storage for subscription status)
+    fun extractTracks(tracks: Tracks) {
+        val foundAudio = mutableListOf<SelectableTrack>()
+        val foundText = mutableListOf<SelectableTrack>()
+        for (group in tracks.groups) {
+            val type = group.type
+            for (i in 0 until group.length) {
+                if (!group.isTrackSupported(i)) continue
+                val format = group.getTrackFormat(i)
+                val label = listOfNotNull(
+                    format.label?.takeIf { it.isNotBlank() },
+                    format.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                ).joinToString(" · ").ifBlank {
+                    if (type == C.TRACK_TYPE_AUDIO) "Audio Track ${foundAudio.size + 1}"
+                    else subtitleLabel?.takeIf { it.isNotBlank() } ?: "Subtitles ${foundText.size + 1}"
+                }
+                val entry = SelectableTrack(
+                    label = label,
+                    group = group.mediaTrackGroup,
+                    trackIndex = i,
+                    isSelected = group.isTrackSelected(i)
+                )
+                if (type == C.TRACK_TYPE_AUDIO) foundAudio.add(entry)
+                else if (type == C.TRACK_TYPE_TEXT) foundText.add(entry)
+            }
+        }
+        audioTracks = foundAudio
+        textTracks = foundText
+    }
+
+    // Authorize playback against Movie Room backend (server-enforced access)
     LaunchedEffect(contentId, isEpisode, retryNonce) {
         isLoading = true
         isBuffering = false
@@ -216,18 +260,19 @@ fun VideoPlayerScreen(
                 return@onSuccess
             }
 
-            // Use completed offline file only if user has unlimited access (verified above)
+            // Use verified completed offline file only if user has unlimited access (verified above)
             val localOffline = if (auth.previewRemaining == null) {
                 viewModel.downloadRepository.findCompletedLocalUri(contentId)
             } else null
 
-            val resolvedPrimary = resolvePlayerUrl(auth.url)
-            val resolvedFallback = resolvePlayerUrl(auth.fallbackUrl)
-            val resolvedSub = resolvePlayerUrl(auth.subtitleUrl)
+            val resolvedPrimary = Validators.resolveAbsoluteUrl(auth.url, BuildConfig.API_BASE_URL)
+            val resolvedFallback = Validators.resolveAbsoluteUrl(auth.fallbackUrl, BuildConfig.API_BASE_URL)
+            val resolvedSub = Validators.resolveAbsoluteUrl(auth.subtitleUrl, BuildConfig.API_BASE_URL)
 
             primaryRemoteUrl = resolvedPrimary
             fallbackRemoteUrl = resolvedFallback
             subtitleUrl = resolvedSub
+            subtitleLabel = auth.subtitleLabel
             previewRemaining = auth.previewRemaining
 
             val initial = localOffline ?: resolvedPrimary ?: resolvedFallback
@@ -247,7 +292,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Load MediaItem into Media3 ExoPlayer once streamUrl is authorized
+    // Load MediaItem into ExoPlayer once streamUrl is ready
     LaunchedEffect(streamUrl, subtitleUrl) {
         val url = streamUrl ?: return@LaunchedEffect
         isBuffering = true
@@ -258,9 +303,15 @@ fun VideoPlayerScreen(
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         if (!subtitleUrl.isNullOrBlank()) {
+            val mime = if (subtitleUrl!!.endsWith(".srt", ignoreCase = true)) {
+                MimeTypes.APPLICATION_SUBRIP
+            } else {
+                MimeTypes.TEXT_VTT
+            }
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
-                .setMimeType(MimeTypes.TEXT_VTT)
+                .setMimeType(mime)
                 .setLanguage("en")
+                .setLabel(subtitleLabel ?: "English")
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
             builder.setSubtitleConfigurations(listOf(subConfig))
@@ -271,19 +322,48 @@ fun VideoPlayerScreen(
         if (resumeMs > 0L) {
             exoPlayer.seekTo(resumeMs)
         }
+        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer.playWhenReady = !showSubscriptionModal
         exoPlayer.prepare()
     }
 
+    // Pause safely when app goes to background
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                }
+                val posSec = (exoPlayer.currentPosition / 1000L).toInt()
+                val durSec = (exoPlayer.duration.coerceAtLeast(0L) / 1000L).toInt()
+                scope.launch {
+                    if (previewRemaining != null && previewStartedOnServer) {
+                        viewModel.repository.sendPreviewBeat("pause")
+                    }
+                    if (posSec > 3) {
+                        viewModel.repository.saveProgress(
+                            movieId = if (!isEpisode) contentId else null,
+                            episodeId = if (isEpisode) contentId else null,
+                            progressSeconds = posSec,
+                            durationSeconds = durSec
+                        )
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // Auto-hide controls after 4 seconds of active playback
-    LaunchedEffect(controlsVisible, isPlaying, isLocked) {
-        if (controlsVisible && isPlaying && !isLocked) {
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, showTrackDialog) {
+        if (controlsVisible && isPlaying && !isLocked && showTrackDialog == null) {
             delay(4000)
             controlsVisible = false
         }
     }
 
-    // Listen to ExoPlayer playback state -> handle errors with automatic fallback & preview tracking
+    // Listen to ExoPlayer events -> track selection, auto-fallback, auto-next, preview heartbeats
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -292,7 +372,21 @@ fun VideoPlayerScreen(
                     isLoading = false
                     streamError = null
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    extractTracks(exoPlayer.currentTracks)
+                } else if (playbackState == Player.STATE_ENDED) {
+                    if (
+                        uiState.autoPlayNextEpisode &&
+                        !nextEpisodeId.isNullOrBlank() &&
+                        onPlayNextEpisode != null &&
+                        !showSubscriptionModal
+                    ) {
+                        onPlayNextEpisode(nextEpisodeId, nextEpisodeTitle ?: "Next Episode")
+                    }
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                extractTracks(tracks)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -304,7 +398,7 @@ fun VideoPlayerScreen(
                     streamUrl = primary
                     return
                 }
-                // 2. If direct upstream URL failed, fall back seamlessly to MovieStream's HTTPS proxy stream
+                // 2. If direct upstream URL failed, fall back seamlessly to Movie Room's HTTPS proxy stream
                 val fallback = fallbackRemoteUrl
                 if (!triedFallbackRemote && !fallback.isNullOrBlank() && fallback != streamUrl) {
                     triedFallbackRemote = true
@@ -374,7 +468,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Immersive fullscreen toggle
+    // Immersive landscape fullscreen toggle
     LaunchedEffect(isLandscape) {
         activity?.let { act ->
             act.requestedOrientation = if (isLandscape) {
@@ -390,7 +484,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 1-second UI progress ticker + 120s free-preview countdown + 10s server heartbeat & progress sync
+    // 1-second UI progress ticker + 120s free-preview countdown + 10s server heartbeat & 15s progress sync
     var tickCounter by remember { mutableIntStateOf(0) }
     LaunchedEffect(isPlaying, showSubscriptionModal) {
         while (isPlaying && !showSubscriptionModal) {
@@ -424,7 +518,6 @@ fun VideoPlayerScreen(
                 }
             }
 
-            // Persist watch progress every 15 seconds so Continue Watching syncs with website
             if (tickCounter % 15 == 0 && currentPosMs > 3000L) {
                 viewModel.repository.saveProgress(
                     movieId = if (!isEpisode) contentId else null,
@@ -495,7 +588,7 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Free-preview remaining pill in top-right when watching without subscription
+        // Free-preview remaining badge when watching without an active subscription
         previewRemaining?.let { rem ->
             if (!showSubscriptionModal) {
                 Box(
@@ -503,11 +596,12 @@ fun VideoPlayerScreen(
                         .align(Alignment.TopEnd)
                         .padding(top = 14.dp, end = 14.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(MsBgPrimary.copy(alpha = 0.85f))
+                        .background(MsBgPrimary.copy(alpha = 0.88f))
+                        .border(1.dp, MsRed.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "Free preview · ${formatTimeMs(rem * 1000L)}",
+                        text = "Free preview · ${Validators.formatTimeMs(rem * 1000L)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MsRed,
                         fontWeight = FontWeight.Bold
@@ -516,12 +610,12 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Custom Netflix-inspired Playback Controls Overlay
+        // Custom Cinematic Playback Controls Overlay
         if (controlsVisible && streamError == null && !isLoading) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.42f))
+                    .background(Color.Black.copy(alpha = 0.44f))
                     .padding(horizontal = 14.dp, vertical = 14.dp)
             ) {
                 // Top Bar
@@ -563,9 +657,9 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .background(MsBgPrimary.copy(alpha = 0.55f))
+                                .background(MsBgPrimary.copy(alpha = 0.6f))
                         ) {
-                            Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = MsTextPrimary, modifier = Modifier.size(32.dp))
+                            Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10s", tint = MsTextPrimary, modifier = Modifier.size(32.dp))
                         }
 
                         IconButton(
@@ -594,14 +688,14 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .background(MsBgPrimary.copy(alpha = 0.55f))
+                                .background(MsBgPrimary.copy(alpha = 0.6f))
                         ) {
-                            Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = MsTextPrimary, modifier = Modifier.size(32.dp))
+                            Icon(Icons.Filled.Forward10, contentDescription = "Forward 10s", tint = MsTextPrimary, modifier = Modifier.size(32.dp))
                         }
                     }
                 }
 
-                // Bottom Scrub Bar + Secondary Controls
+                // Bottom Scrub Bar + Controls
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -613,9 +707,14 @@ fun VideoPlayerScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "${formatTimeMs(currentPosMs)} / ${formatTimeMs(durationMs)}",
+                                text = Validators.formatTimeMs(currentPosMs),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MsTextPrimary
+                            )
+                            Text(
+                                text = Validators.formatTimeMs(durationMs),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MsTextSecondary
                             )
                         }
                         Slider(
@@ -642,7 +741,7 @@ fun VideoPlayerScreen(
                         IconButton(onClick = { isLocked = !isLocked }) {
                             Icon(
                                 imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                                contentDescription = if (isLocked) "Unlock controls" else "Lock controls",
+                                contentDescription = if (isLocked) "Unlock" else "Lock",
                                 tint = if (isLocked) MsRed else MsTextPrimary
                             )
                         }
@@ -661,17 +760,25 @@ fun VideoPlayerScreen(
                                     tint = MsTextPrimary
                                 )
                             }
-                            IconButton(onClick = {
-                                subtitlesEnabled = !subtitlesEnabled
-                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
-                                    .build()
-                            }) {
+                            IconButton(onClick = { showTrackDialog = "audio" }) {
                                 Icon(
-                                    imageVector = if (subtitlesEnabled) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionDisabled,
+                                    imageVector = Icons.Filled.Audiotrack,
+                                    contentDescription = "Audio Track",
+                                    tint = if (audioTracks.size > 1) MsRed else MsTextPrimary
+                                )
+                            }
+                            IconButton(onClick = { showTrackDialog = "subtitles" }) {
+                                Icon(
+                                    imageVector = if (subtitlesEnabled && textTracks.isNotEmpty()) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionDisabled,
                                     contentDescription = "Subtitles",
-                                    tint = if (subtitlesEnabled && !subtitleUrl.isNullOrBlank()) MsRed else MsTextPrimary
+                                    tint = if (subtitlesEnabled && textTracks.isNotEmpty()) MsRed else MsTextPrimary
+                                )
+                            }
+                            IconButton(onClick = { showTrackDialog = "speed" }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Speed,
+                                    contentDescription = "Playback Speed",
+                                    tint = if (playbackSpeed != 1.0f) MsRed else MsTextPrimary
                                 )
                             }
                             if (!nextEpisodeId.isNullOrBlank() && onPlayNextEpisode != null) {
@@ -694,7 +801,130 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Subscription Required Popup when 2-minute limit is reached
+        // Audio Track / Subtitle Track / Speed Selection Dialogs
+        when (showTrackDialog) {
+            "audio" -> {
+                AlertDialog(
+                    onDismissRequest = { showTrackDialog = null },
+                    containerColor = MsBgSecondary,
+                    title = { Text("Audio Track", color = MsTextPrimary) },
+                    text = {
+                        if (audioTracks.isEmpty()) {
+                            Text("Default audio track is active for this stream.", color = MsTextSecondary)
+                        } else {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            ) {
+                                audioTracks.forEach { track ->
+                                    TrackOptionRow(
+                                        label = track.label,
+                                        selected = track.isSelected,
+                                        onClick = {
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .setOverrideForType(
+                                                    TrackSelectionOverride(track.group, track.trackIndex)
+                                                )
+                                                .build()
+                                            showTrackDialog = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showTrackDialog = null }) { Text("Close", color = MsRed) }
+                    }
+                )
+            }
+
+            "subtitles" -> {
+                AlertDialog(
+                    onDismissRequest = { showTrackDialog = null },
+                    containerColor = MsBgSecondary,
+                    title = { Text("Subtitles", color = MsTextPrimary) },
+                    text = {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
+                            TrackOptionRow(
+                                label = "Off",
+                                selected = !subtitlesEnabled || textTracks.none { it.isSelected },
+                                onClick = {
+                                    subtitlesEnabled = false
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                        .build()
+                                    showTrackDialog = null
+                                }
+                            )
+                            if (textTracks.isEmpty()) {
+                                Text(
+                                    "No subtitle tracks are provided for this video.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MsTextSecondary,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            } else {
+                                textTracks.forEach { track ->
+                                    TrackOptionRow(
+                                        label = track.label,
+                                        selected = subtitlesEnabled && track.isSelected,
+                                        onClick = {
+                                            subtitlesEnabled = true
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                .setOverrideForType(
+                                                    TrackSelectionOverride(track.group, track.trackIndex)
+                                                )
+                                                .build()
+                                            showTrackDialog = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showTrackDialog = null }) { Text("Close", color = MsRed) }
+                    }
+                )
+            }
+
+            "speed" -> {
+                val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+                AlertDialog(
+                    onDismissRequest = { showTrackDialog = null },
+                    containerColor = MsBgSecondary,
+                    title = { Text("Playback Speed", color = MsTextPrimary) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            speeds.forEach { sp ->
+                                TrackOptionRow(
+                                    label = if (sp == 1.0f) "1.0x (Normal)" else "${sp}x",
+                                    selected = playbackSpeed == sp,
+                                    onClick = {
+                                        playbackSpeed = sp
+                                        exoPlayer.playbackParameters = PlaybackParameters(sp)
+                                        showTrackDialog = null
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showTrackDialog = null }) { Text("Close", color = MsRed) }
+                    }
+                )
+            }
+        }
+
+        // Screen H: Subscription Expiry Popup when 2-minute limit is reached
         if (showSubscriptionModal) {
             SubscriptionRequiredDialog(
                 title = title,
@@ -711,11 +941,30 @@ fun VideoPlayerScreen(
     }
 }
 
-private fun formatTimeMs(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val hrs = totalSec / 3600
-    val mins = (totalSec % 3600) / 60
-    val secs = totalSec % 60
-    return if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
-    else String.format(Locale.US, "%02d:%02d", mins, secs)
+@Composable
+private fun TrackOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) MsRed.copy(alpha = 0.16f) else MsCardBg)
+            .border(1.dp, if (selected) MsRed else MsBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = label,
+            color = MsTextPrimary,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+        )
+        if (selected) {
+            Icon(Icons.Filled.Check, contentDescription = null, tint = MsRed, modifier = Modifier.size(18.dp))
+        }
+    }
 }

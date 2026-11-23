@@ -7,13 +7,25 @@ export type StreamResult =
   | {
       ok: true;
       url: string;
+      /** Signed server-proxy fallback URL (when `url` is a direct HTTPS CDN link) for automatic failover. */
+      fallbackUrl?: string | null;
       subtitleUrl: string | null;
       subtitleLabel: string | null;
       /** null for premium users; seconds of free preview left for everyone else */
       previewRemaining: number | null;
+      /** Server-fetched resume position in seconds so the watch route avoids an extra client DB round-trip. */
+      resumePosition?: number;
       provider?: "yocinema" | "bunny" | "storage" | "direct";
     }
   | { ok: false; reason: "preview-used" | "not-found" | "provider-error"; message?: string };
+
+export type WarmStreamResult = {
+  ok: boolean;
+  /** Safe public HTTPS origin (scheme + host only, never a playable URL) for `<link rel="preconnect">`. */
+  preconnectOrigin: string | null;
+  /** True when playback will use HLS (.m3u8) so the client can eagerly warm `hls.js`. */
+  isHls: boolean;
+};
 
 export type ViewingAccessStatus = {
   hasUnlimitedAccess: boolean;
@@ -23,12 +35,124 @@ export type ViewingAccessStatus = {
   previewLimitSeconds: number;
 };
 
-const target = z.union([z.object({ movieId: z.string().uuid() }), z.object({ episodeId: z.string().uuid() })]);
+const target = z.union([
+  z.object({ movieId: z.string().uuid() }),
+  z.object({ episodeId: z.string().uuid() }),
+]);
+
+const streamTarget = z.union([
+  z.object({ movieId: z.string().uuid() }),
+  z.object({ movieSlug: z.string().min(1).max(200) }),
+  z.object({ episodeId: z.string().uuid() }),
+]);
+
 const beatInput = z.object({
   movieId: z.string().uuid().optional(),
   episodeId: z.string().uuid().optional(),
   action: z.enum(["start", "tick", "pause"]).optional(),
 });
+
+function computeResumeSeconds(
+  row: { position_seconds?: number | null; duration_seconds?: number | null } | null | undefined,
+): number {
+  if (!row || typeof row.position_seconds !== "number" || row.position_seconds <= 0) return 0;
+  if (row.duration_seconds && row.position_seconds > row.duration_seconds - 30) return 0;
+  return Math.floor(row.position_seconds);
+}
+
+/**
+ * Public, read-only stream pre-warmer called while a user views a movie/series detail page or
+ * hovers/touches Watch Now. Populates the server-side YoCinema Hop-1 CDN redirect cache (4m TTL)
+ * and returns ONLY the public HTTPS CDN origin (`https://host`) + `isHls` flag for `<link rel="preconnect">`
+ * and `hls.js` preloading.
+ *
+ * SECURITY: Never returns playable URLs, signed tokens, or tickets; never modifies view counts or
+ * starts/touches the 2-minute free-preview timer.
+ */
+export const warmStreamSource = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => target.parse(d))
+  .handler(async ({ data }): Promise<WarmStreamResult> => {
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const yo = await import("./yocinema.server");
+      const { getServerEnv } = await import("./env.server");
+
+      const srcQuery = supabaseAdmin
+        .from("media_sources")
+        .select("yocinema_movie_id, yocinema_season, yocinema_episode, bunny_video_id, video_url");
+
+      const [srcRes, fallbackRes] = await Promise.all([
+        ("movieId" in data
+          ? srcQuery.eq("movie_id", data.movieId)
+          : srcQuery.eq("episode_id", data.episodeId)
+        ).maybeSingle(),
+        "movieId" in data
+          ? supabaseAdmin.from("movies").select("yocinema_id").eq("id", data.movieId).maybeSingle()
+          : supabaseAdmin
+              .from("episodes")
+              .select("season_number, episode_number, series(yocinema_id)")
+              .eq("id", data.episodeId)
+              .maybeSingle(),
+      ]);
+
+      const src = srcRes.data;
+      let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
+      let yocinemaSeason: number | null = src?.yocinema_season ?? null;
+      let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
+
+      if (!yocinemaMovieId && fallbackRes.data) {
+        if ("movieId" in data) {
+          yocinemaMovieId = (fallbackRes.data as { yocinema_id?: string | null }).yocinema_id ?? null;
+        } else {
+          const ep = fallbackRes.data as {
+            season_number?: number | null;
+            episode_number?: number | null;
+            series?: { yocinema_id?: string | null } | null;
+          };
+          if (ep.series?.yocinema_id) {
+            yocinemaMovieId = ep.series.yocinema_id;
+            yocinemaSeason = ep.season_number ?? 1;
+            yocinemaEpisode = ep.episode_number ?? 1;
+          }
+        }
+      }
+
+      if (yocinemaMovieId && yo.yocinemaConfigured()) {
+        const resolved = await yo
+          .resolveYocinemaPlayRedirect({
+            yocinemaId: yocinemaMovieId,
+            season: yocinemaSeason,
+            episode: yocinemaEpisode,
+            audioType: "translated",
+          })
+          .catch(() => null);
+        const preconnectOrigin = yo.extractSafePreconnectOrigin(resolved?.cdnUrl);
+        const isHls = Boolean(resolved?.cdnUrl && /\.m3u8($|\?)/i.test(resolved.cdnUrl));
+        return { ok: true, preconnectOrigin, isHls };
+      }
+
+      const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+      if (src?.bunny_video_id && cdn) {
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(`https://${cdn}`),
+          isHls: true,
+        };
+      }
+
+      if (src?.video_url) {
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(src.video_url),
+          isHls: /\.m3u8($|\?)/i.test(src.video_url),
+        };
+      }
+
+      return { ok: false, preconnectOrigin: null, isHls: false };
+    } catch {
+      return { ok: false, preconnectOrigin: null, isHls: false };
+    }
+  });
 
 /** Server-verified viewing access & remaining free-preview allowance (never trusts client storage). */
 export const getViewingAccessStatus = createServerFn({ method: "POST" })
@@ -36,10 +160,11 @@ export const getViewingAccessStatus = createServerFn({ method: "POST" })
   .handler(async ({ context }): Promise<ViewingAccessStatus> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
-    const verification = await verifyActiveSubscription(supabaseAdmin, context.userId);
-    const previewRemaining = verification.hasUnlimitedAccess
-      ? null
-      : await getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+    const [verification, remaining] = await Promise.all([
+      verifyActiveSubscription(supabaseAdmin, context.userId),
+      getRemainingPreviewSeconds(supabaseAdmin, context.userId),
+    ]);
+    const previewRemaining = verification.hasUnlimitedAccess ? null : remaining;
 
     return {
       hasUnlimitedAccess: verification.hasUnlimitedAccess,
@@ -53,30 +178,94 @@ export const getViewingAccessStatus = createServerFn({ method: "POST" })
 /** Premium users get the full stream; free users get a cumulative 2-minute preview tracked on the server. */
 export const getStream = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => target.parse(d))
+  .inputValidator((d: unknown) => streamTarget.parse(d))
   .handler(async ({ data, context }): Promise<StreamResult> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
-    const verification = await verifyActiveSubscription(supabaseAdmin, context.userId);
-    const premium = verification.hasUnlimitedAccess;
+
+    // Resolve slug -> movieId in parallel with subscription & preview checks when movieSlug is provided
+    let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
+    let movieYocinemaFallback: string | null = null;
+    const episodeId: string | null = "episodeId" in data ? data.episodeId : null;
+
+    const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
+    const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+
+    if ("movieSlug" in data) {
+      const { data: bySlug } = await supabaseAdmin
+        .from("movies")
+        .select("id, yocinema_id")
+        .eq("slug", data.movieSlug)
+        .maybeSingle();
+      if (!bySlug) {
+        return { ok: false, reason: "not-found" };
+      }
+      resolvedMovieId = bySlug.id;
+      movieYocinemaFallback = bySlug.yocinema_id ?? null;
+    }
 
     const srcQuery = supabaseAdmin.from("media_sources").select("*");
-    const [previewRemaining, srcRes] = await Promise.all([
-      premium ? Promise.resolve<number | null>(null) : getRemainingPreviewSeconds(supabaseAdmin, context.userId),
-      ("movieId" in data ? srcQuery.eq("movie_id", data.movieId) : srcQuery.eq("episode_id", data.episodeId)).maybeSingle(),
+    const historyQuery = supabaseAdmin
+      .from("watch_history")
+      .select("position_seconds, duration_seconds")
+      .eq("user_id", context.userId);
+
+    const [verification, rawPreviewRemaining, srcRes, historyRes] = await Promise.all([
+      accessPromise,
+      previewPromise,
+      (resolvedMovieId
+        ? srcQuery.eq("movie_id", resolvedMovieId)
+        : srcQuery.eq("episode_id", episodeId!)
+      ).maybeSingle(),
+      (resolvedMovieId
+        ? historyQuery.eq("movie_id", resolvedMovieId)
+        : historyQuery.eq("episode_id", episodeId!)
+      ).maybeSingle(),
     ]);
+
+    const premium = verification.hasUnlimitedAccess;
+    const previewRemaining = premium ? null : rawPreviewRemaining;
+    const resumePosition = computeResumeSeconds(historyRes.data);
 
     if (!premium && (previewRemaining ?? 0) <= 0) {
       return { ok: false, reason: "preview-used" };
     }
 
     const src = srcRes.data;
-    if (!src) return { ok: false, reason: "not-found" };
+    let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? movieYocinemaFallback ?? null;
+    let yocinemaSeason: number | null = src?.yocinema_season ?? null;
+    let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-    let url = src.video_url ?? "";
+    if (!yocinemaMovieId && resolvedMovieId) {
+      const { data: movieRow } = await supabaseAdmin
+        .from("movies")
+        .select("yocinema_id")
+        .eq("id", resolvedMovieId)
+        .maybeSingle();
+      if (movieRow?.yocinema_id) {
+        yocinemaMovieId = movieRow.yocinema_id;
+      }
+    } else if (!yocinemaMovieId && episodeId) {
+      const { data: epRow } = await supabaseAdmin
+        .from("episodes")
+        .select("season_number, episode_number, series(yocinema_id)")
+        .eq("id", episodeId)
+        .maybeSingle();
+      const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
+      if (seriesMeta?.yocinema_id) {
+        yocinemaMovieId = seriesMeta.yocinema_id;
+        yocinemaSeason = epRow?.season_number ?? 1;
+        yocinemaEpisode = epRow?.episode_number ?? 1;
+      }
+    }
+
+    if (!src && !yocinemaMovieId) return { ok: false, reason: "not-found" };
+
+    let url = src?.video_url ?? "";
+    let fallbackUrl: string | null = null;
     let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
 
-    if (src.yocinema_movie_id) {
+    if (yocinemaMovieId) {
       const yo = await import("./yocinema.server");
       if (!yo.yocinemaConfigured()) {
         return {
@@ -91,11 +280,14 @@ export const getStream = createServerFn({ method: "POST" })
         // Non-subscribers ALWAYS stream through our server-enforced proxy ticket so
         // raw upstream URLs cannot be copied and every range request re-checks allowance.
         const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
-        const ticketTtl = Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+        const ticketTtl = Math.max(
+          25,
+          Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+        );
         const ticket = signPlaybackTicket({
-          yocinemaId: src.yocinema_movie_id,
-          season: src.yocinema_season,
-          episode: src.yocinema_episode,
+          yocinemaId: yocinemaMovieId,
+          season: yocinemaSeason,
+          episode: yocinemaEpisode,
           userId: context.userId,
           isFreePreview: true,
           exp: Math.floor(Date.now() / 1000) + ticketTtl,
@@ -109,43 +301,49 @@ export const getStream = createServerFn({ method: "POST" })
         if (!isWorkersRuntime) {
           void yo
             .resolveYocinemaPlayRedirect({
-              yocinemaId: src.yocinema_movie_id,
-              season: src.yocinema_season,
-              episode: src.yocinema_episode,
+              yocinemaId: yocinemaMovieId,
+              season: yocinemaSeason,
+              episode: yocinemaEpisode,
               audioType: "translated",
             })
             .catch(() => {});
         }
       } else {
         // Fast path for premium: resolve the direct HTTPS video CDN URL once on the server
-        // (cached 4m) so the browser streams straight from the CDN (~160ms/Range) instead of
-        // paying 1.5–9s YoCinema API redirect overhead on every MP4 Range request.
-        const resolved = await yo
-          .resolveYocinemaPlayRedirect({
-            yocinemaId: src.yocinema_movie_id,
-            season: src.yocinema_season,
-            episode: src.yocinema_episode,
-            audioType: "translated",
-          })
-          .catch(() => null);
+        // (cached 4m, typically already hot from warmStreamSource) so the browser streams straight
+        // from the CDN (~160ms/Range) with our signed proxy URL as an automatic fallback.
+        const [{ signPlaybackTicket }, resolved] = await Promise.all([
+          import("@/routes/api/yocinema/play"),
+          yo
+            .resolveYocinemaPlayRedirect({
+              yocinemaId: yocinemaMovieId,
+              season: yocinemaSeason,
+              episode: yocinemaEpisode,
+              audioType: "translated",
+            })
+            .catch(() => null),
+        ]);
+
+        const proxyTicket = signPlaybackTicket({
+          yocinemaId: yocinemaMovieId,
+          season: yocinemaSeason,
+          episode: yocinemaEpisode,
+          audioType: resolved?.audioType ?? "translated",
+          userId: context.userId,
+          isFreePreview: false,
+          exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
+        });
+        const proxyUrl = `/api/yocinema/play?ticket=${encodeURIComponent(proxyTicket)}`;
 
         if (resolved?.cdnUrl && resolved.cdnUrl.startsWith("https://")) {
           url = resolved.cdnUrl;
+          fallbackUrl = proxyUrl;
         } else {
-          const { signPlaybackTicket } = await import("@/routes/api/yocinema/play");
-          const ticket = signPlaybackTicket({
-            yocinemaId: src.yocinema_movie_id,
-            season: src.yocinema_season,
-            episode: src.yocinema_episode,
-            audioType: resolved?.audioType ?? "translated",
-            userId: context.userId,
-            isFreePreview: false,
-            exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
-          });
-          url = `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`;
+          url = proxyUrl;
+          fallbackUrl = null;
         }
       }
-    } else {
+    } else if (src) {
       const { getServerEnv } = await import("./env.server");
       const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
       if (src.bunny_video_id && cdn) {
@@ -165,17 +363,17 @@ export const getStream = createServerFn({ method: "POST" })
     if (!url) return { ok: false, reason: "not-found" };
 
     // Increment view_count asynchronously so it never delays playback startup
-    if ("movieId" in data && premium) {
-      const movieId = data.movieId;
+    if (resolvedMovieId && premium) {
+      const movieIdToBump = resolvedMovieId;
       void Promise.resolve(
-        supabaseAdmin.from("movies").select("view_count").eq("id", movieId).single(),
+        supabaseAdmin.from("movies").select("view_count").eq("id", movieIdToBump).single(),
       )
         .then(({ data: m }) => {
           if (m) {
             return supabaseAdmin
               .from("movies")
               .update({ view_count: m.view_count + 1 })
-              .eq("id", movieId);
+              .eq("id", movieIdToBump);
           }
           return null;
         })
@@ -185,9 +383,11 @@ export const getStream = createServerFn({ method: "POST" })
     return {
       ok: true,
       url,
-      subtitleUrl: src.subtitle_url,
-      subtitleLabel: src.subtitle_label,
+      fallbackUrl,
+      subtitleUrl: src?.subtitle_url ?? null,
+      subtitleLabel: src?.subtitle_label ?? null,
       previewRemaining,
+      resumePosition,
       provider,
     };
   });

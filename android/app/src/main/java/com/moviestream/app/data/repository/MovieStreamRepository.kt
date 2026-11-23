@@ -282,6 +282,13 @@ class MovieStreamRepository(
         body
     }
 
+    suspend fun loadPlans(): Result<List<com.moviestream.app.data.model.SubscriptionPlanDto>> = runCatching {
+        val res = api.getCatalog(type = "plans")
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(extractError(res))
+        body.plans
+    }
+
     suspend fun loadMovieDetail(slugOrId: String, forceRefresh: Boolean = false): Result<MovieDto> = runCatching {
         if (!forceRefresh) {
             movieDetailCache.get(slugOrId)?.let { cached ->

@@ -152,17 +152,55 @@ export function resolveMobileAssetUrl(rawUrl: string | null | undefined, request
   return `${origin}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
 }
 
+let cachedMobileAuthKey: string | null = null;
+let cachedMobileAuthClient: SupabaseClient<Database> | null = null;
+
+type CachedMobileUser = {
+  userId: string;
+  email: string | null;
+  expiresAtMs: number;
+};
+
+const MOBILE_AUTH_CACHE_TTL_MS = 30_000;
+const MOBILE_AUTH_CACHE_MAX = 500;
+const mobileAuthCache = new Map<string, CachedMobileUser>();
+
+async function hashMobileTokenKey(token: string): Promise<string> {
+  const cryptoMod = await import("node:crypto");
+  return cryptoMod.createHash("sha256").update(token).digest("base64url");
+}
+
+function readMobileJwtExpMs(token: string): number | null {
+  try {
+    const segment = token.split(".")[1];
+    if (!segment) return null;
+    const parsed = JSON.parse(Buffer.from(segment, "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    return typeof parsed.exp === "number" && Number.isFinite(parsed.exp) ? parsed.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function createServerAuthClient(): Promise<SupabaseClient<Database> | null> {
   const { resolveServerSupabaseConfig } = await import("@/lib/supabase-url.server");
   const { createDirectSupabaseFetch } = await import("@/lib/supabase-config");
   const config = resolveServerSupabaseConfig();
   if (!config.url || !config.publishableKey) return null;
 
+  const key = `${config.url}|${config.publishableKey}`;
+  if (cachedMobileAuthClient && cachedMobileAuthKey === key) {
+    return cachedMobileAuthClient;
+  }
+
   const { createClient } = await import("@supabase/supabase-js");
-  return createClient<Database>(config.url, config.publishableKey, {
+  cachedMobileAuthKey = key;
+  cachedMobileAuthClient = createClient<Database>(config.url, config.publishableKey, {
     global: { fetch: createDirectSupabaseFetch(config.publishableKey) },
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  return cachedMobileAuthClient;
 }
 
 export async function resolveMobileBearerUser(request: Request): Promise<MobileAuthUser | null> {
@@ -178,18 +216,42 @@ export async function resolveMobileBearerUser(request: Request): Promise<MobileA
     return { userId: claims.sub, email: claims.email ?? null, token };
   }
 
+  const cacheKey = await hashMobileTokenKey(token);
+  const nowMs = Date.now();
+  const cached = mobileAuthCache.get(cacheKey);
+  if (cached && nowMs < cached.expiresAtMs) {
+    return { userId: cached.userId, email: cached.email, token };
+  }
+  if (cached) mobileAuthCache.delete(cacheKey);
+
+  const storeVerified = (userId: string, email: string | null) => {
+    const expMs = readMobileJwtExpMs(token);
+    const expiresAtMs = expMs
+      ? Math.min(nowMs + MOBILE_AUTH_CACHE_TTL_MS, expMs - 1_000)
+      : nowMs + MOBILE_AUTH_CACHE_TTL_MS;
+    if (expiresAtMs <= nowMs + 1_000) return;
+    if (mobileAuthCache.size >= MOBILE_AUTH_CACHE_MAX) {
+      const oldest = mobileAuthCache.keys().next().value;
+      if (oldest !== undefined) mobileAuthCache.delete(oldest);
+    }
+    mobileAuthCache.set(cacheKey, { userId, email, expiresAtMs });
+  };
+
   const claimsRes = await sb.auth.getClaims(token);
   if (!claimsRes.error && claimsRes.data?.claims?.sub) {
     const email =
       typeof claimsRes.data.claims.email === "string" ? claimsRes.data.claims.email : null;
+    storeVerified(claimsRes.data.claims.sub, email);
     return { userId: claimsRes.data.claims.sub, email, token };
   }
 
   const userRes = await sb.auth.getUser(token);
   if (userRes.error || !userRes.data?.user?.id) return null;
+  const email = userRes.data.user.email ?? null;
+  storeVerified(userRes.data.user.id, email);
   return {
     userId: userRes.data.user.id,
-    email: userRes.data.user.email ?? null,
+    email,
     token,
   };
 }

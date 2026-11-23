@@ -132,6 +132,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         viewModel = viewModel,
                         onSearchClick = { navController.navigate(Routes.SEARCH) },
                         onProfileClick = { navController.navigate(Routes.PROFILE) },
+                        onOpenPlans = { navController.navigate(Routes.PLANS) },
+                        onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
                         onSeeAllMovies = {
                             viewModel.selectMovieGenre(null)
                             navController.navigate(Routes.MOVIES)
@@ -180,7 +182,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                                 Routes.player(item.contentId, item.isEpisode, item.title)
                             )
                         },
-                        onBrowseMovies = { navController.navigate(Routes.MOVIES) }
+                        onBrowseMovies = { navController.navigate(Routes.MOVIES) },
+                        onOpenPlans = { navController.navigate(Routes.PLANS) }
                     )
                 }
 

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
-import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
+import { checkFreePreviewPlaybackAllowed } from "@/lib/access.server";
 import { getServerEnv } from "@/lib/env.server";
 import { isAbortError } from "@/lib/error-capture";
 import {
@@ -13,16 +13,23 @@ import {
 
 let ephemeralPlaybackSecret: string | null = null;
 
-function getPlaybackTicketSecret(): string {
-  const configured =
-    getServerEnv("YOCINEMA_TICKET_SECRET") ||
+function getPlaybackTicketSecret(): Buffer {
+  const baseSecret =
     getServerEnv("YOCINEMA_API_KEY") ||
     getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
-  if (configured) return configured;
+  if (baseSecret) {
+    return crypto
+      .createHmac("sha256", baseSecret)
+      .update("moviestream:playback-ticket:v1")
+      .digest();
+  }
   if (!ephemeralPlaybackSecret) {
     ephemeralPlaybackSecret = crypto.randomBytes(32).toString("hex");
   }
-  return ephemeralPlaybackSecret;
+  return crypto
+    .createHmac("sha256", ephemeralPlaybackSecret)
+    .update("moviestream:playback-ticket:v1")
+    .digest();
 }
 
 export type PlaybackTicketPayload = {
@@ -135,11 +142,8 @@ async function handlePlay(request: Request): Promise<Response> {
       );
     }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const [access, remaining] = await Promise.all([
-      verifyActiveSubscription(supabaseAdmin, payload.userId),
-      getRemainingPreviewSeconds(supabaseAdmin, payload.userId),
-    ]);
-    if (!access.hasUnlimitedAccess && remaining <= 0) {
+    const gate = await checkFreePreviewPlaybackAllowed(supabaseAdmin, payload.userId);
+    if (!gate.allowed) {
       return new Response(
         JSON.stringify({
           error: "subscription_required",

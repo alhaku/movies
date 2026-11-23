@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, dehydrate, hydrate } from "@tanstack/react-query";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
+import { preconnectMediaOrigin, resetStreamWarmState } from "@/lib/stream-warm";
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children, to, ...rest }: { children: React.ReactNode; to: string }) => (
@@ -99,5 +100,37 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
     expect(clientQc.getQueryData(["homepage-catalog"])).toEqual({
       featured: { id: "1", title: "Demo" },
     });
+  });
+
+  it("automatically switches to fallbackUrl when the primary direct CDN stream errors", async () => {
+    const { container } = render(
+      <VideoPlayer
+        src="https://cdn.example.com/direct-expired.mp4"
+        fallbackUrl="/api/yocinema/play?ticket=fresh"
+        title="Failover Movie"
+      />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    expect(video.getAttribute("src")).toBe("https://cdn.example.com/direct-expired.mp4");
+
+    fireEvent.error(video);
+
+    await waitFor(() => {
+      expect(video.getAttribute("src")).toBe("/api/yocinema/play?ticket=fresh");
+    });
+  });
+
+  it("injects deduplicated preconnect and dns-prefetch hints for safe HTTPS media origins only", () => {
+    resetStreamWarmState();
+    document.head.querySelectorAll('link[rel="preconnect"], link[rel="dns-prefetch"]').forEach((n) => n.remove());
+
+    preconnectMediaOrigin("https://media-cdn.example.com/path/video.mp4?token=abc");
+    preconnectMediaOrigin("https://media-cdn.example.com/other/file.mp4");
+    preconnectMediaOrigin("http://insecure.example.com/video.mp4");
+
+    const preconnects = Array.from(document.head.querySelectorAll('link[rel="preconnect"]'));
+    expect(preconnects).toHaveLength(1);
+    expect(preconnects[0]?.getAttribute("href")).toBe("https://media-cdn.example.com");
   });
 });

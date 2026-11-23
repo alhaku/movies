@@ -41,7 +41,7 @@ class ApiClient(
     // Dedicated HTTP cache for poster/backdrop/thumbnail image fetches used by Coil.
     private val imageHttpCache = Cache(
         File(appContext.cacheDir, "http_image_cache"),
-        50L * 1024 * 1024 // 50 MB
+        60L * 1024 * 1024 // 60 MB
     )
 
     private val sharedConnectionPool = ConnectionPool(8, 5, TimeUnit.MINUTES)
@@ -70,6 +70,7 @@ class ApiClient(
         val original = chain.request()
         val builder = original.newBuilder()
             .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
 
         // Never attach Authorization headers to public catalog/health GET requests so HTTP caches
         // stay safe and user JWTs are only sent to authenticated endpoints.
@@ -114,7 +115,6 @@ class ApiClient(
      */
     private val tokenAuthenticator = Authenticator { _: Route?, response: Response ->
         val path = response.request.url.encodedPath
-        // Never intercept auth endpoints, public endpoints, or retry more than once per request
         if (
             path.endsWith("/api/mobile/auth") ||
             isPublicUnauthenticatedRoute(response.request) ||
@@ -127,7 +127,6 @@ class ApiClient(
 
         synchronized(refreshLock) {
             val currentToken = tokenStore.accessToken
-            // Another concurrent request already refreshed the token
             if (!currentToken.isNullOrBlank() && currentToken != failedToken) {
                 return@synchronized response.request.newBuilder()
                     .header("Authorization", "Bearer $currentToken")
@@ -158,6 +157,7 @@ class ApiClient(
             val req = Request.Builder()
                 .url("${BuildConfig.API_BASE_URL}api/mobile/auth")
                 .header("Accept", "application/json")
+                .header("User-Agent", USER_AGENT)
                 .cacheControl(CacheControl.FORCE_NETWORK)
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -201,13 +201,35 @@ class ApiClient(
 
     /**
      * Public image HTTP client for Coil (posters, backdrops, episode thumbnails).
-     * Never sends Authorization headers and caches immutable/CDN-backed images on disk.
+     * Never sends Authorization headers and caches CDN-backed images on disk.
      */
     val imageOkHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cache(imageHttpCache)
         .connectionPool(sharedConnectionPool)
+        .addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                .build()
+            chain.proceed(req)
+        }
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Streaming HTTP client used by Media3 ExoPlayer (supports HTTP Range requests,
+     * cross-protocol CDN redirects, and generous read timeouts for mobile networks).
+     */
+    val mediaOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedConnectionPool)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     val api: MovieStreamApi = Retrofit.Builder()
@@ -222,7 +244,8 @@ class ApiClient(
     }
 
     companion object {
-        private const val HEADER_AUTH_RETRY = "X-MovieStream-Auth-Retry"
+        private const val HEADER_AUTH_RETRY = "X-MovieRoom-Auth-Retry"
+        const val USER_AGENT = "MovieRoomAndroid/2.0 (Linux; Android)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

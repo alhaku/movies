@@ -51,17 +51,23 @@ export type ResolvedDownloadSource =
 
 let ephemeralDownloadSecret: string | null = null;
 
-function getDownloadTicketSecret(): string {
-  const configured =
-    getServerEnv("DOWNLOAD_TICKET_SECRET") ||
-    getServerEnv("YOCINEMA_TICKET_SECRET") ||
+function getDownloadTicketSecret(): Buffer {
+  const baseSecret =
     getServerEnv("YOCINEMA_API_KEY") ||
     getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
-  if (configured) return configured;
+  if (baseSecret) {
+    return crypto
+      .createHmac("sha256", baseSecret)
+      .update("moviestream:download-ticket:v1")
+      .digest();
+  }
   if (!ephemeralDownloadSecret) {
     ephemeralDownloadSecret = crypto.randomBytes(32).toString("hex");
   }
-  return ephemeralDownloadSecret;
+  return crypto
+    .createHmac("sha256", ephemeralDownloadSecret)
+    .update("moviestream:download-ticket:v1")
+    .digest();
 }
 
 export function signDownloadTicket(payload: DownloadTicketPayload): string {

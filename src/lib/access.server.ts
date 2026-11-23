@@ -101,30 +101,33 @@ export async function verifyActiveSubscription(
     };
   }
 
-  // Verify linked payments on the server so unconfirmed/pending/failed payments never grant access.
-  const paymentChecks = await Promise.all(
-    inWindow.map(async (sub) => {
-      if (!sub.payment_id) {
-        // Admin-granted / comped subscription without a MarzPay payment row
-        return { sub, confirmed: true };
-      }
-      const { data: payment } = await admin
-        .from("payments")
-        .select("status")
-        .eq("id", sub.payment_id)
-        .maybeSingle();
-      return { sub, confirmed: payment?.status === "successful" };
-    }),
+  // Verify linked payments on the server in a single batched query so unconfirmed/pending/failed payments never grant access.
+  const linkedPaymentIds = Array.from(
+    new Set(inWindow.map((sub) => sub.payment_id).filter((id): id is string => Boolean(id))),
   );
+  const confirmedPaymentIds = new Set<string>();
+  if (linkedPaymentIds.length > 0) {
+    const { data: payments } = await admin
+      .from("payments")
+      .select("id, status")
+      .in("id", linkedPaymentIds);
+    for (const p of payments ?? []) {
+      if (p.status === "successful") {
+        confirmedPaymentIds.add(p.id);
+      }
+    }
+  }
 
-  const valid = paymentChecks.find((entry) => entry.confirmed);
+  const valid = inWindow.find(
+    (sub) => !sub.payment_id || confirmedPaymentIds.has(sub.payment_id),
+  );
   if (valid) {
     return {
       hasUnlimitedAccess: true,
       reason: "active",
-      subscriptionId: valid.sub.id,
-      planName: valid.sub.plan_name,
-      expiresAt: valid.sub.expires_at,
+      subscriptionId: valid.id,
+      planName: valid.plan_name,
+      expiresAt: valid.expires_at,
       paymentConfirmed: true,
     };
   }
@@ -143,6 +146,79 @@ export async function verifyActiveSubscription(
 export async function hasPremiumAccess(admin: Admin, userId: string, now = new Date()): Promise<boolean> {
   const result = await verifyActiveSubscription(admin, userId, now);
   return result.hasUnlimitedAccess;
+}
+
+type PreviewGateCacheEntry = {
+  unlimited: boolean;
+  remaining: number;
+  expiresAt: number;
+};
+
+const PREVIEW_GATE_MAX_ENTRIES = 500;
+const PREVIEW_GATE_SAFE_MARGIN_SECONDS = 10;
+const previewGateCache = new Map<string, PreviewGateCacheEntry>();
+
+export function invalidatePreviewGateCache(userId: string): void {
+  previewGateCache.delete(userId);
+}
+
+export function clearPreviewGateCache(): void {
+  previewGateCache.clear();
+}
+
+/**
+ * Fast server-enforced playback gate for HTTP Range video requests (`/api/yocinema/play`).
+ *
+ * Browsers issue 2–4 rapid Range requests during MP4 startup (header, moov atom at EOF, first keyframe).
+ * This coalesces those startup bursts for at most 3 seconds ONLY when the user has > 10s of preview
+ * remaining (or active premium access). Whenever remaining <= 10s or denied, it ALWAYS checks the
+ * database directly so the 2-minute cutoff is never bypassed.
+ */
+export async function checkFreePreviewPlaybackAllowed(
+  admin: Admin,
+  userId: string,
+  now?: Date,
+): Promise<{ allowed: boolean; unlimited: boolean; remaining: number }> {
+  const useBurstCache = now === undefined;
+  const nowMs = useBurstCache ? Date.now() : now.getTime();
+
+  if (useBurstCache) {
+    const cached = previewGateCache.get(userId);
+    if (cached && nowMs < cached.expiresAt) {
+      return { allowed: true, unlimited: cached.unlimited, remaining: cached.remaining };
+    }
+    if (cached) {
+      previewGateCache.delete(userId);
+    }
+  }
+
+  const effectiveNow = now ?? new Date(nowMs);
+  const [access, remaining] = await Promise.all([
+    verifyActiveSubscription(admin, userId, effectiveNow),
+    getRemainingPreviewSeconds(admin, userId, effectiveNow),
+  ]);
+
+  const unlimited = access.hasUnlimitedAccess;
+  const allowed = unlimited || remaining > 0;
+
+  if (useBurstCache && allowed && (unlimited || remaining > PREVIEW_GATE_SAFE_MARGIN_SECONDS)) {
+    const ttlMs = unlimited
+      ? 5_000
+      : Math.min(3_000, (remaining - PREVIEW_GATE_SAFE_MARGIN_SECONDS) * 1_000);
+    if (ttlMs >= 500) {
+      if (previewGateCache.size >= PREVIEW_GATE_MAX_ENTRIES) {
+        const oldestKey = previewGateCache.keys().next().value;
+        if (oldestKey !== undefined) previewGateCache.delete(oldestKey);
+      }
+      previewGateCache.set(userId, {
+        unlimited,
+        remaining,
+        expiresAt: nowMs + ttlMs,
+      });
+    }
+  }
+
+  return { allowed, unlimited, remaining };
 }
 
 /**
@@ -213,8 +289,13 @@ export async function recordPreviewBeat(
     { onConflict: "user_id,content_key" },
   );
 
+  const remaining = Math.max(0, FREE_PREVIEW_SECONDS - used);
+  if (action === "pause" || remaining <= PREVIEW_GATE_SAFE_MARGIN_SECONDS) {
+    invalidatePreviewGateCache(userId);
+  }
+
   return {
-    remaining: Math.max(0, FREE_PREVIEW_SECONDS - used),
+    remaining,
     unlimited: false,
   };
 }

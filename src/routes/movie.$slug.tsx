@@ -1,11 +1,12 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Globe, Mic, Play, Star, User } from "lucide-react";
 import { movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
+import { warmMovieStream } from "@/lib/stream-warm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -64,6 +65,12 @@ function MovieDetails() {
     refetchOnWindowFocus: false,
     queryFn: () => fetchCast({ data: { castId: selectedCast!.castId! } }),
   });
+
+  // Pre-warm the server CDN redirect & browser TLS preconnect while the user views this page
+  // (read-only; never exposes stream URLs or starts the 2-minute free-preview timer).
+  useEffect(() => {
+    if (movie?.id) warmMovieStream(movie.id);
+  }, [movie?.id]);
 
   if (!movie) return <Spinner />;
 
@@ -200,7 +207,13 @@ function MovieDetails() {
             </dl>
             <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3 [&>*]:w-full sm:[&>*]:w-auto">
               <Button asChild variant="hero" size="xl">
-                <Link to="/watch/$slug" params={{ slug: movie.slug }}>
+                <Link
+                  to="/watch/$slug"
+                  params={{ slug: movie.slug }}
+                  onPointerEnter={() => warmMovieStream(movie.id)}
+                  onFocus={() => warmMovieStream(movie.id)}
+                  onTouchStart={() => warmMovieStream(movie.id)}
+                >
                   <Play className="fill-current" /> Watch Now
                 </Link>
               </Button>

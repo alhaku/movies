@@ -663,6 +663,35 @@ export async function invalidateYocinemaPlayRedirect(params: {
 }
 
 /**
+ * Extracts a safe public HTTPS origin (scheme + host only, zero path/query/tokens) suitable for
+ * browser `<link rel="preconnect">` hints without exposing signed media URLs or private hosts.
+ */
+export function extractSafePreconnectOrigin(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".local") ||
+      host.startsWith("169.254.") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resolves and caches the YoCinema Hop-1 video CDN redirect (`https://cdn.../m/...`) for 4 minutes.
  * Eliminates repeated 1.5–9s YoCinema API round-trips on every browser/ExoPlayer HTTP Range request.
  * Automatically falls back from `"translated"` to `"original"` (or vice versa) if the primary track is unavailable.
@@ -700,12 +729,17 @@ export async function resolveYocinemaPlayRedirect(params: {
           // Do not tie the shared cached Hop-1 resolution to a single caller's AbortSignal:
           // browsers frequently abort an initial Range probe while the next Range request is
           // immediately issued for the same movie, so letting Hop-1 finish populates the cache.
+          // Send `Range: bytes=0-0` so if an upstream route responds directly (206) instead of 302,
+          // it never starts buffering an entire video file before we read headers.
           const init: RequestInit = {
             method: "GET",
-            headers: { "X-API-Key": apiKey },
+            headers: {
+              "X-API-Key": apiKey,
+              Range: "bytes=0-0",
+            },
             redirect: "manual",
           };
-          const attemptSignal = combineTimeoutSignal(undefined, 8_000);
+          const attemptSignal = combineTimeoutSignal(undefined, 6_500);
           if (attemptSignal) init.signal = attemptSignal;
 
           const res = await fetch(targetUrl, init);

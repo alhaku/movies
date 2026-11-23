@@ -207,8 +207,6 @@ export const EXPECTED_ENV_VARS = [
   "BUNNY_STREAM_CDN_HOSTNAME",
   "PUBLIC_SITE_URL",
   "CRON_SECRET",
-  "YOCINEMA_TICKET_SECRET",
-  "DOWNLOAD_TICKET_SECRET",
 ] as const;
 
 export type ExpectedEnvVar = (typeof EXPECTED_ENV_VARS)[number];

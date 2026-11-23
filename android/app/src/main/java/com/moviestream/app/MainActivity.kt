@@ -13,9 +13,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val app = application as MovieStreamApplication
         setContent {
             MovieStreamTheme {
-                val appViewModel: AppViewModel = viewModel()
+                val appViewModel: AppViewModel = viewModel(factory = app.container.appViewModelFactory)
                 MovieStreamNavHost(viewModel = appViewModel)
             }
         }

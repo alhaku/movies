@@ -1,6 +1,7 @@
 package com.moviestream.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -50,19 +54,23 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moviestream.app.ui.components.MovieRoomGradientButton
 import com.moviestream.app.ui.components.MovieStreamPlayIcon
 import com.moviestream.app.ui.components.MovieStreamWordmark
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
 import com.moviestream.app.ui.theme.MsBorder
+import com.moviestream.app.ui.theme.MsCardBg
 import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsSuccess
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.Validators
 
 /**
- * Stage 2: Login and Registration screens connected to the MovieStream Supabase backend.
+ * Screen B: Movie Room Authentication (Sign In, Sign Up, Forgot Password).
+ * Connects directly to `/api/mobile/auth` backed by Supabase Auth.
  */
 @Composable
 fun AuthScreen(
@@ -71,7 +79,7 @@ fun AuthScreen(
 ) {
     var isRegister by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
-    var identifier by remember { mutableStateOf("") } // Email or Phone on Login
+    var identifier by remember { mutableStateOf("") } // Email or Phone on Sign In
     var email by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -84,8 +92,8 @@ fun AuthScreen(
     var showForgotDialog by remember { mutableStateOf(false) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = MsBgSecondary,
-        unfocusedContainerColor = MsBgSecondary,
+        focusedContainerColor = MsCardBg,
+        unfocusedContainerColor = MsCardBg,
         focusedBorderColor = MsRed,
         unfocusedBorderColor = MsBorder,
         focusedTextColor = MsTextPrimary,
@@ -104,6 +112,11 @@ fun AuthScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MsBgPrimary)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(MsRed.copy(alpha = 0.16f), Color.Transparent, MsBgPrimary)
+                )
+            )
             .imePadding()
     ) {
         Column(
@@ -112,232 +125,288 @@ fun AuthScreen(
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 36.dp)
+                .padding(horizontal = 24.dp, vertical = 32.dp)
         ) {
-            MovieStreamPlayIcon(size = 64.dp)
-            Spacer(Modifier.height(12.dp))
-            MovieStreamWordmark(fontSize = 32.sp)
-            Spacer(Modifier.height(8.dp))
+            MovieStreamPlayIcon(size = 72.dp)
+            Spacer(Modifier.height(10.dp))
+            MovieStreamWordmark(fontSize = 34.sp)
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = if (isRegister) "Create your MovieStream account" else "Sign in to continue",
+                text = if (isRegister) "Create your Movie Room account" else "Sign in to stream movies & series",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MsTextSecondary,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(22.dp))
 
-            if (!errorMessage.isNullOrBlank()) {
-                Text(
-                    text = errorMessage!!,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MsRed,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MsRed.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-                        .padding(12.dp)
-                )
-                Spacer(Modifier.height(14.dp))
-            }
-
-            if (!infoMessage.isNullOrBlank()) {
-                Text(
-                    text = infoMessage!!,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MsSuccess,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MsSuccess.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-                        .padding(12.dp)
-                )
-                Spacer(Modifier.height(14.dp))
-            }
-
-            if (isRegister) {
-                OutlinedTextField(
-                    value = fullName,
-                    onValueChange = { fullName = it; errorMessage = null },
-                    placeholder = { Text("Full Name") },
-                    leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it; errorMessage = null },
-                    placeholder = { Text("Email Address") },
-                    leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it; errorMessage = null },
-                    placeholder = { Text("Phone Number (e.g. 0772 123456)") },
-                    leadingIcon = { Icon(Icons.Outlined.Phone, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-            } else {
-                OutlinedTextField(
-                    value = identifier,
-                    onValueChange = { identifier = it; errorMessage = null },
-                    placeholder = { Text("Email or Phone Number") },
-                    leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-            }
-
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it; errorMessage = null },
-                placeholder = { Text("Password") },
-                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                trailingIcon = {
-                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                        Icon(
-                            imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (passwordVisible) "Hide password" else "Show password"
-                        )
+            // Mode Switcher (Sign In / Sign Up)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MsBgSecondary)
+                    .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
+                    .padding(4.dp)
+            ) {
+                AuthTabButton(
+                    label = "Sign In",
+                    selected = !isRegister,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        isRegister = false
+                        errorMessage = null
+                        infoMessage = null
                     }
-                },
-                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
+                )
+                AuthTabButton(
+                    label = "Create Account",
+                    selected = isRegister,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        isRegister = true
+                        errorMessage = null
+                        infoMessage = null
+                    }
+                )
+            }
 
-            if (isRegister) {
-                Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(20.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MsBgSecondary)
+                    .border(1.dp, MsBorder, RoundedCornerShape(18.dp))
+                    .padding(18.dp)
+            ) {
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsRed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MsRed.copy(alpha = 0.14f))
+                            .border(1.dp, MsRed.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
+
+                if (!infoMessage.isNullOrBlank()) {
+                    Text(
+                        text = infoMessage!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsSuccess,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MsSuccess.copy(alpha = 0.14f))
+                            .border(1.dp, MsSuccess.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
+
+                if (isRegister) {
+                    OutlinedTextField(
+                        value = fullName,
+                        onValueChange = { fullName = it; errorMessage = null },
+                        placeholder = { Text("Full Name") },
+                        leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it; errorMessage = null },
+                        placeholder = { Text("Email Address") },
+                        leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it; errorMessage = null },
+                        placeholder = { Text("Phone Number (e.g. 0772 123456)") },
+                        leadingIcon = { Icon(Icons.Outlined.Phone, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    OutlinedTextField(
+                        value = identifier,
+                        onValueChange = { identifier = it; errorMessage = null },
+                        placeholder = { Text("Email or Phone Number") },
+                        leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 OutlinedTextField(
-                    value = confirmPassword,
-                    onValueChange = { confirmPassword = it; errorMessage = null },
-                    placeholder = { Text("Confirm Password") },
+                    value = password,
+                    onValueChange = { password = it; errorMessage = null },
+                    placeholder = { Text("Password") },
                     leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
                     trailingIcon = {
-                        IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
                             Icon(
-                                imageVector = if (confirmPasswordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (confirmPasswordVisible) "Hide password" else "Show password"
+                                imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password"
                             )
                         }
                     },
-                    visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
 
-            Spacer(Modifier.height(22.dp))
+                if (isRegister) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it; errorMessage = null },
+                        placeholder = { Text("Confirm Password") },
+                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
+                                Icon(
+                                    imageVector = if (confirmPasswordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (confirmPasswordVisible) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
-            Button(
-                onClick = {
-                    errorMessage = null
-                    infoMessage = null
-                    if (isRegister) {
-                        when {
-                            fullName.isBlank() -> errorMessage = "Enter your full name"
-                            !email.contains("@") -> errorMessage = "Enter a valid email address"
-                            phone.isBlank() -> errorMessage = "Enter your phone number"
-                            password.length < 8 -> errorMessage = "Password must be at least 8 characters"
-                            password != confirmPassword -> errorMessage = "Passwords do not match"
-                            else -> {
-                                isLoading = true
-                                viewModel.signUp(fullName, email, phone, password) { res ->
-                                    isLoading = false
-                                    res.onSuccess { needsConfirmation ->
-                                        if (needsConfirmation) {
-                                            infoMessage = "Account created! Please check $email to confirm your email, then sign in."
-                                            isRegister = false
-                                            identifier = email
-                                        } else {
-                                            onAuthSuccess()
+                if (!isRegister) {
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                    ) {
+                        Text(
+                            text = "Forgot Password?",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MsRed,
+                            modifier = Modifier
+                                .clickable { showForgotDialog = true }
+                                .padding(4.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                MovieRoomGradientButton(
+                    onClick = {
+                        errorMessage = null
+                        infoMessage = null
+                        if (isRegister) {
+                            when {
+                                fullName.trim().length < 2 ->
+                                    errorMessage = "Enter your full name"
+                                !Validators.isValidEmail(email) ->
+                                    errorMessage = "Enter a valid email address"
+                                phone.trim().length < 9 ->
+                                    errorMessage = "Enter a valid phone number (e.g. 0772 123456)"
+                                !Validators.isValidPassword(password) ->
+                                    errorMessage = "Password must be at least 8 characters"
+                                password != confirmPassword ->
+                                    errorMessage = "Passwords do not match"
+                                else -> {
+                                    isLoading = true
+                                    viewModel.signUp(fullName, email, phone, password) { res ->
+                                        isLoading = false
+                                        res.onSuccess { needsConfirmation ->
+                                            if (needsConfirmation) {
+                                                infoMessage = "Account created! Check $email to confirm your email, then sign in."
+                                                isRegister = false
+                                                identifier = email
+                                            } else {
+                                                onAuthSuccess()
+                                            }
+                                        }.onFailure { err ->
+                                            errorMessage = err.message ?: "Registration failed"
                                         }
-                                    }.onFailure { err ->
-                                        errorMessage = err.message ?: "Registration failed"
+                                    }
+                                }
+                            }
+                        } else {
+                            when {
+                                identifier.isBlank() ->
+                                    errorMessage = "Enter your email address or phone number"
+                                password.isBlank() ->
+                                    errorMessage = "Enter your password"
+                                else -> {
+                                    isLoading = true
+                                    viewModel.login(identifier, password) { res ->
+                                        isLoading = false
+                                        res.onSuccess { onAuthSuccess() }
+                                            .onFailure { err -> errorMessage = err.message ?: "Sign in failed" }
                                     }
                                 }
                             }
                         }
+                    },
+                    enabled = !isLoading,
+                    height = 52.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            color = MsTextPrimary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
                     } else {
-                        when {
-                            identifier.isBlank() -> errorMessage = "Enter your email or phone number"
-                            password.isBlank() -> errorMessage = "Enter your password"
-                            else -> {
-                                isLoading = true
-                                viewModel.login(identifier, password) { res ->
-                                    isLoading = false
-                                    res.onSuccess { onAuthSuccess() }
-                                        .onFailure { err -> errorMessage = err.message ?: "Sign in failed" }
-                                }
-                            }
-                        }
+                        Text(
+                            text = if (isRegister) "Create Account" else "Sign In",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MsTextPrimary
+                        )
                     }
-                },
-                enabled = !isLoading,
-                colors = ButtonDefaults.buttonColors(containerColor = MsRed),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        color = MsTextPrimary,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else {
-                    Text(
-                        text = if (isRegister) "Create Account" else "Sign In",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MsTextPrimary
-                    )
                 }
             }
 
-            if (!isRegister) {
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = "Forgot Password?",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MsRed,
-                    modifier = Modifier
-                        .clickable { showForgotDialog = true }
-                        .padding(6.dp)
-                )
-            }
-
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(20.dp))
 
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isRegister) "Already have an account? " else "Don't have an account? ",
+                    text = if (isRegister) "Already have an account? " else "New to Movie Room? ",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MsTextSecondary
                 )
@@ -397,14 +466,38 @@ fun AuthScreen(
                     enabled = !busy && resetInput.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = MsRed)
                 ) {
-                    Text("Send Link", color = MsTextPrimary)
+                    Text(if (busy) "Sending…" else "Send Link", color = MsTextPrimary)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showForgotDialog = false }) {
+                TextButton(enabled = !busy, onClick = { showForgotDialog = false }) {
                     Text("Cancel", color = MsTextSecondary)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun AuthTabButton(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) MsRed else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) MsTextPrimary else MsTextSecondary
         )
     }
 }

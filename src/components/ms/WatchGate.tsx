@@ -102,10 +102,35 @@ export function Paywall({
   );
 }
 
-export function PlayerLoading() {
+export function PlayerLoading({
+  backdrop,
+  title,
+}: {
+  backdrop?: string | undefined;
+  title?: string | undefined;
+} = {}) {
   return (
-    <div className="flex h-[100dvh] items-center justify-center bg-background">
-      <div className="size-14 animate-spin rounded-full border-4 border-muted border-t-primary" />
+    <div className="relative flex h-[100dvh] flex-col items-center justify-center overflow-hidden bg-black p-6 text-center">
+      {backdrop && (
+        <img
+          src={backdrop}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 size-full scale-105 object-cover opacity-30 blur-sm"
+        />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/60 to-black/70" />
+      <div className="relative z-10 flex flex-col items-center gap-4">
+        <div className="size-14 animate-spin rounded-full border-4 border-white/20 border-t-primary" />
+        {title && (
+          <p className="max-w-md truncate font-display text-2xl tracking-wide text-white sm:text-3xl">
+            {title}
+          </p>
+        )}
+        <span className="rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white/85">
+          Starting playback…
+        </span>
+      </div>
     </div>
   );
 }

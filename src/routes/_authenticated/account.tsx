@@ -9,6 +9,7 @@ import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
 import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/subscription-rules";
 import { useServerFn } from "@tanstack/react-start";
 import { cancelSubscription } from "@/lib/subscription.functions";
+import { warmEpisodeStream, warmMovieStream } from "@/lib/stream-warm";
 import { PremiumCrown } from "@/components/ms/Premium";
 import { useSubscription } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
@@ -187,9 +188,29 @@ function Account() {
                   </>
                 );
                 return m ? (
-                  <Link key={h.id} to="/watch/$slug" params={{ slug: m.slug }} className="block rounded-xl p-2 hover:bg-surface">{inner}</Link>
+                  <Link
+                    key={h.id}
+                    to="/watch/$slug"
+                    params={{ slug: m.slug }}
+                    onPointerEnter={() => warmMovieStream(m.id)}
+                    onFocus={() => warmMovieStream(m.id)}
+                    onTouchStart={() => warmMovieStream(m.id)}
+                    className="block rounded-xl p-2 hover:bg-surface"
+                  >
+                    {inner}
+                  </Link>
                 ) : ep ? (
-                  <Link key={h.id} to="/watch/episode/$id" params={{ id: ep.id }} className="block rounded-xl p-2 hover:bg-surface">{inner}</Link>
+                  <Link
+                    key={h.id}
+                    to="/watch/episode/$id"
+                    params={{ id: ep.id }}
+                    onPointerEnter={() => warmEpisodeStream(ep.id)}
+                    onFocus={() => warmEpisodeStream(ep.id)}
+                    onTouchStart={() => warmEpisodeStream(ep.id)}
+                    className="block rounded-xl p-2 hover:bg-surface"
+                  >
+                    {inner}
+                  </Link>
                 ) : null;
               })}
             </div>

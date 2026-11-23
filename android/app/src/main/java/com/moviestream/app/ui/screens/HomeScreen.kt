@@ -28,23 +28,31 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,30 +64,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.moviestream.app.data.model.GenreSectionDto
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
 import com.moviestream.app.data.model.WatchHistoryEntryDto
 import com.moviestream.app.ui.components.MoviePosterCard
+import com.moviestream.app.ui.components.MovieRoomGradientButton
 import com.moviestream.app.ui.components.MovieRowSection
+import com.moviestream.app.ui.components.MovieStreamPlayIcon
 import com.moviestream.app.ui.components.MovieStreamWordmark
+import com.moviestream.app.ui.components.PosterSkeletonRow
+import com.moviestream.app.ui.components.ShimmerBox
+import com.moviestream.app.ui.components.formatUgx
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
 import com.moviestream.app.ui.theme.MsBorder
 import com.moviestream.app.ui.theme.MsCardBg
+import com.moviestream.app.ui.theme.MsGold
 import com.moviestream.app.ui.theme.MsRed
+import com.moviestream.app.ui.theme.MsSuccess
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.Validators
+import java.util.Locale
 
 /**
- * Stage 3: Premium MovieStream Home Screen with featured hero carousel,
- * Continue Watching, and genre/category horizontal discovery rows.
+ * Screen C: Movie Room Home Screen.
+ * Features sticky Movie Room header (Search, live Account/Downloads Notifications sheet, Profile),
+ * pull-to-refresh, Featured Movie Carousel, YoCinema Category chips, Continue Watching,
+ * Trending, Popular, Recently Added, Category/Genre rows, Top Rated, and Popular Series.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: AppViewModel,
     onSearchClick: () -> Unit,
     onProfileClick: () -> Unit,
+    onOpenPlans: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onSeeAllMovies: () -> Unit,
     onSeeAllSeries: () -> Unit,
     onSeeCategory: (String) -> Unit = { onSeeAllMovies() },
@@ -92,10 +115,18 @@ fun HomeScreen(
     val movies = state.catalog.movies
     val series = state.catalog.series
     val history = state.account.watchHistory
+    val sub = state.account.subscription
+
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+
+    val hasNotificationBadge = remember(state.downloads, sub) {
+        state.downloads.any { it.status == "downloading" || it.status == "failed" } ||
+            !sub.hasUnlimitedAccess
+    }
 
     val featured = remember(movies) {
         val picked = movies.filter { it.isFeatured }.ifEmpty { movies }
-        picked.take(5)
+        picked.take(6)
     }
     val trending = remember(movies) {
         movies.filter { m -> m.categories.any { it.slug.contains("trending", true) } }
@@ -103,10 +134,10 @@ fun HomeScreen(
             .take(15)
     }
     val popular = remember(movies) { movies.sortedByDescending { it.viewCount }.take(15) }
-    val latest = remember(movies) { movies.sortedByDescending { it.releaseYear }.take(15) }
+    val recentlyAdded = remember(movies) { movies.take(15) }
     val topRated = remember(movies) { movies.sortedByDescending { it.rating }.take(15) }
 
-    // Dynamic YoCinema API category rows (from server genreSections, with local fallback for older cache)
+    // Dynamic YoCinema API category/genre rows
     val categorySections = remember(state.catalog.genreSections, state.catalog.genres, movies) {
         if (state.catalog.genreSections.isNotEmpty()) {
             state.catalog.genreSections
@@ -116,7 +147,7 @@ fun HomeScreen(
                     m.genres.any { it.slug.equals(g.slug, ignoreCase = true) }
                 }.take(15)
                 if (list.isEmpty()) null
-                else com.moviestream.app.data.model.GenreSectionDto(
+                else GenreSectionDto(
                     id = g.id,
                     name = g.name,
                     slug = g.slug,
@@ -132,7 +163,7 @@ fun HomeScreen(
             .fillMaxSize()
             .background(MsBgPrimary)
     ) {
-        // Top Navigation Bar
+        // Movie Room Top Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -141,21 +172,32 @@ fun HomeScreen(
                 .background(MsBgPrimary)
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            MovieStreamWordmark(fontSize = 23.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MovieStreamPlayIcon(size = 30.dp)
+                Spacer(Modifier.width(8.dp))
+                MovieStreamWordmark(fontSize = 22.sp)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onSearchClick) {
                     Icon(Icons.Outlined.Search, contentDescription = "Search", tint = MsTextPrimary)
                 }
-                IconButton(onClick = {
-                    val sub = state.account.subscription
-                    val msg = if (sub.hasUnlimitedAccess) {
-                        "Active ${sub.planName ?: "Premium"} plan"
-                    } else {
-                        "Free preview: ${sub.previewRemaining ?: 120}s remaining"
+                IconButton(onClick = { showNotificationsSheet = true }) {
+                    Box {
+                        Icon(
+                            Icons.Outlined.Notifications,
+                            contentDescription = "Notifications",
+                            tint = MsTextPrimary
+                        )
+                        if (hasNotificationBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MsRed)
+                            )
+                        }
                     }
-                    viewModel.showMessage(msg)
-                }) {
-                    Icon(Icons.Outlined.Notifications, contentDescription = "Notifications", tint = MsTextPrimary)
                 }
                 IconButton(onClick = onProfileClick) {
                     Icon(Icons.Outlined.Person, contentDescription = "Profile", tint = MsTextPrimary)
@@ -164,8 +206,22 @@ fun HomeScreen(
         }
 
         if (state.isLoadingCatalog && movies.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MsRed)
+            LazyColumn(
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item {
+                    ShimmerBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(340.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                }
+                item { PosterSkeletonRow() }
+                item { PosterSkeletonRow() }
             }
             return
         }
@@ -181,7 +237,7 @@ fun HomeScreen(
                 Text(state.catalogError!!, color = MsTextSecondary)
                 Spacer(Modifier.height(14.dp))
                 Button(
-                    onClick = { viewModel.refreshCatalog() },
+                    onClick = { viewModel.refreshCatalog(forceRefresh = true) },
                     colors = ButtonDefaults.buttonColors(containerColor = MsRed)
                 ) {
                     Text("Retry", color = MsTextPrimary)
@@ -190,88 +246,231 @@ fun HomeScreen(
             return
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = { viewModel.pullToRefreshHome() },
             modifier = Modifier.fillMaxSize()
         ) {
-            if (featured.isNotEmpty()) {
-                item(key = "hero") {
-                    HeroBannerCarousel(
-                        movies = featured,
-                        watchlistIds = state.watchlistIds,
-                        onWatchNow = onWatchMovie,
-                        onToggleList = { viewModel.toggleWatchlist(it) },
-                        onOpenDetails = onMovieClick
-                    )
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (featured.isNotEmpty()) {
+                    item(key = "hero") {
+                        HeroBannerCarousel(
+                            movies = featured,
+                            watchlistIds = state.watchlistIds,
+                            onWatchNow = onWatchMovie,
+                            onToggleList = { viewModel.toggleWatchlist(it) },
+                            onOpenDetails = onMovieClick
+                        )
+                    }
+                }
+
+                if (categorySections.isNotEmpty()) {
+                    item(key = "yocinema_categories_bar") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(categorySections, key = { "chip-${it.id}" }) { sec ->
+                                val label = if (sec.count > 0) "${sec.name} (${sec.count})" else sec.name
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MsTextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MsCardBg)
+                                        .border(1.dp, MsBorder, RoundedCornerShape(10.dp))
+                                        .clickable { onSeeCategory(sec.slug) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (history.isNotEmpty()) {
+                    item(key = "continue") {
+                        ContinueWatchingRow(
+                            items = history,
+                            onClick = onResumeHistory
+                        )
+                    }
+                }
+
+                item(key = "trending") {
+                    MovieRowSection("Trending Now", trending, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
+                }
+                item(key = "popular") {
+                    MovieRowSection("Popular Movies", popular, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
+                }
+                item(key = "recent") {
+                    MovieRowSection("Recently Added", recentlyAdded, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
+                }
+
+                items(categorySections, key = { "cat-${it.id}" }) { section ->
+                    if (section.movies.isNotEmpty()) {
+                        MovieRowSection(
+                            title = section.name,
+                            movies = section.movies,
+                            onSeeAll = { onSeeCategory(section.slug) },
+                            onMovieClick = onMovieClick
+                        )
+                    }
+                }
+
+                item(key = "top_rated") {
+                    MovieRowSection("Top Rated", topRated, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
+                }
+
+                if (series.isNotEmpty()) {
+                    item(key = "series") {
+                        PopularSeriesRow(
+                            seriesList = series.take(15),
+                            onSeeAll = onSeeAllSeries,
+                            onSeriesClick = onSeriesClick
+                        )
+                    }
                 }
             }
+        }
+    }
 
-            if (categorySections.isNotEmpty()) {
-                item(key = "yocinema_categories_bar") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    if (showNotificationsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showNotificationsSheet = false },
+            containerColor = MsBgSecondary
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Activity & Status",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MsTextPrimary
+                )
+
+                // Subscription Status Notice
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MsCardBg)
+                        .border(1.dp, if (sub.hasUnlimitedAccess) MsSuccess.copy(alpha = 0.5f) else MsRed.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            showNotificationsSheet = false
+                            onOpenPlans()
+                        }
+                        .padding(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WorkspacePremium,
+                        contentDescription = null,
+                        tint = if (sub.hasUnlimitedAccess) MsGold else MsRed,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (sub.hasUnlimitedAccess) {
+                                "${sub.planName ?: "Premium"} Plan Active"
+                            } else {
+                                "Free 2-Minute Preview"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MsTextPrimary
+                        )
+                        Text(
+                            text = if (sub.hasUnlimitedAccess) {
+                                sub.expiresAt?.let { "Valid until ${it.take(10)}" } ?: "Unlimited streaming & offline downloads enabled."
+                            } else {
+                                "${sub.previewRemaining ?: 0}s preview remaining. Tap to unlock unlimited streaming."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MsTextSecondary
+                        )
+                    }
+                }
+
+                // Active / Recent Downloads Notice
+                if (state.downloads.isNotEmpty()) {
+                    val activeCount = state.downloads.count { it.status == "downloading" || it.status == "paused" }
+                    val completedCount = state.downloads.count { it.status == "completed" }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MsCardBg)
+                            .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
+                            .clickable {
+                                showNotificationsSheet = false
+                                onOpenDownloads()
+                            }
+                            .padding(14.dp)
                     ) {
-                        items(categorySections, key = { "chip-${it.id}" }) { sec ->
-                            val label = if (sec.count > 0) "${sec.name} (${sec.count})" else sec.name
+                        Icon(
+                            imageVector = Icons.Outlined.DownloadDone,
+                            contentDescription = null,
+                            tint = MsSuccess,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Offline Downloads", style = MaterialTheme.typography.titleMedium, color = MsTextPrimary)
                             Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MsTextPrimary,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MsCardBg)
-                                    .border(1.dp, MsBorder, RoundedCornerShape(8.dp))
-                                    .clickable { onSeeCategory(sec.slug) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                "$completedCount ready offline" + if (activeCount > 0) " · $activeCount in progress" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MsTextSecondary
                             )
                         }
                     }
                 }
-            }
 
-            if (history.isNotEmpty()) {
-                item(key = "continue") {
-                    ContinueWatchingRow(
-                        items = history,
-                        onClick = onResumeHistory
-                    )
-                }
-            }
-
-            item(key = "trending") {
-                MovieRowSection("Trending Now", trending, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-            }
-            item(key = "popular") {
-                MovieRowSection("Popular Movies", popular, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-            }
-            item(key = "latest") {
-                MovieRowSection("Latest Releases", latest, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-            }
-
-            items(categorySections, key = { "cat-${it.id}" }) { section ->
-                if (section.movies.isNotEmpty()) {
-                    MovieRowSection(
-                        title = section.name,
-                        movies = section.movies,
-                        onSeeAll = { onSeeCategory(section.slug) },
-                        onMovieClick = onMovieClick
-                    )
-                }
-            }
-
-            item(key = "top_rated") {
-                MovieRowSection("Top Rated", topRated, onSeeAll = onSeeAllMovies, onMovieClick = onMovieClick)
-            }
-            if (series.isNotEmpty()) {
-                item(key = "series") {
-                    PopularSeriesRow(
-                        seriesList = series.take(15),
-                        onSeeAll = onSeeAllSeries,
-                        onSeriesClick = onSeriesClick
-                    )
+                // Latest Payment Confirmation
+                state.account.payments.firstOrNull()?.let { latestPay ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MsCardBg)
+                            .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
+                            .clickable {
+                                showNotificationsSheet = false
+                                onOpenPlans()
+                            }
+                            .padding(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ReceiptLong,
+                            contentDescription = null,
+                            tint = MsTextPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Latest Payment · ${latestPay.planName}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MsTextPrimary
+                            )
+                            Text(
+                                "${formatUgx(latestPay.amountUgx)} · ${latestPay.status.uppercase()} (${latestPay.createdAt.take(10)})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MsTextSecondary
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -301,10 +500,10 @@ private fun HeroBannerCarousel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(340.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .height(356.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(MsCardBg)
-                    .border(1.dp, MsBorder, RoundedCornerShape(14.dp))
+                    .border(1.dp, MsBorder, RoundedCornerShape(16.dp))
                     .clickable { onOpenDetails(movie) }
             ) {
                 AsyncImage(
@@ -313,7 +512,6 @@ private fun HeroBannerCarousel(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-                // Clean dark bottom readability scrim over artwork
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -321,12 +519,51 @@ private fun HeroBannerCarousel(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    MsBgPrimary.copy(alpha = 0.55f),
+                                    MsBgPrimary.copy(alpha = 0.52f),
                                     MsBgPrimary.copy(alpha = 0.96f)
                                 )
                             )
                         )
                 )
+
+                // Top metadata pills
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(14.dp)
+                ) {
+                    if (movie.rating > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MsBgPrimary.copy(alpha = 0.85f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Icon(Icons.Filled.Star, contentDescription = null, tint = MsGold, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = String.format(Locale.US, "%.1f", movie.rating),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (movie.vjName.isNotBlank()) {
+                        Text(
+                            text = movie.vjName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MsTextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MsRed)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
 
                 Column(
                     modifier = Modifier
@@ -342,8 +579,11 @@ private fun HeroBannerCarousel(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(4.dp))
-                    val genresLine = movie.genres.take(3).joinToString(" · ") { it.name }
-                        .ifBlank { "${movie.releaseYear}" }
+                    val genresLine = buildList {
+                        add("${movie.releaseYear}")
+                        if (movie.durationMinutes > 0) add("${movie.durationMinutes}m")
+                        addAll(movie.genres.take(2).map { it.name })
+                    }.joinToString(" · ")
                     Text(
                         text = genresLine,
                         style = MaterialTheme.typography.labelMedium,
@@ -366,13 +606,11 @@ private fun HeroBannerCarousel(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
+                        MovieRoomGradientButton(
                             onClick = { onWatchNow(movie) },
-                            colors = ButtonDefaults.buttonColors(containerColor = MsRed),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
+                            height = 44.dp,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MsTextPrimary)
                             Spacer(Modifier.width(4.dp))
@@ -381,7 +619,7 @@ private fun HeroBannerCarousel(
                         OutlinedButton(
                             onClick = { onToggleList(movie) },
                             border = BorderStroke(1.dp, MsBorder),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
@@ -408,6 +646,7 @@ private fun HeroBannerCarousel(
             Spacer(Modifier.height(10.dp))
             Row(
                 horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 repeat(movies.size) { index ->
@@ -415,7 +654,8 @@ private fun HeroBannerCarousel(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 3.dp)
-                            .size(if (selected) 8.dp else 6.dp)
+                            .width(if (selected) 20.dp else 6.dp)
+                            .height(6.dp)
                             .clip(CircleShape)
                             .background(if (selected) MsRed else MsBorder)
                     )
@@ -450,7 +690,7 @@ private fun ContinueWatchingRow(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .width(268.dp)
+                        .width(276.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MsBgSecondary)
                         .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
@@ -462,7 +702,7 @@ private fun ContinueWatchingRow(
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(90.dp)
+                            .width(92.dp)
                             .aspectRatio(16f / 10f)
                             .clip(RoundedCornerShape(8.dp))
                             .background(MsCardBg)
@@ -476,15 +716,14 @@ private fun ContinueWatchingRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!item.subtitle.isNullOrBlank()) {
-                            Text(
-                                text = item.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MsTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = item.subtitle?.takeIf { it.isNotBlank() }
+                                ?: "Resume at ${Validators.formatTimeMs(item.progressSeconds * 1000L)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MsTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { progress },
@@ -500,7 +739,7 @@ private fun ContinueWatchingRow(
                     Icon(
                         imageVector = Icons.Outlined.PlayCircle,
                         contentDescription = "Resume",
-                        tint = MsTextPrimary,
+                        tint = MsRed,
                         modifier = Modifier.size(30.dp)
                     )
                 }

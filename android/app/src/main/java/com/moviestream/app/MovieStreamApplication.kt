@@ -6,47 +6,26 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
-import com.moviestream.app.data.downloads.DownloadRepository
-import com.moviestream.app.data.local.MovieStreamLocalDb
-import com.moviestream.app.data.local.TokenStore
-import com.moviestream.app.data.remote.ApiClient
-import com.moviestream.app.data.repository.MovieStreamRepository
+import com.moviestream.app.di.AppContainer
 
 class MovieStreamApplication : Application(), ImageLoaderFactory {
 
-    lateinit var tokenStore: TokenStore
-        private set
-    lateinit var localDb: MovieStreamLocalDb
-        private set
-    lateinit var apiClient: ApiClient
-        private set
-    lateinit var repository: MovieStreamRepository
-        private set
-    lateinit var downloadRepository: DownloadRepository
+    lateinit var container: AppContainer
         private set
 
     override fun onCreate() {
         super.onCreate()
-        tokenStore = TokenStore(this)
-        localDb = MovieStreamLocalDb(this)
-        apiClient = ApiClient(this, tokenStore)
-        repository = MovieStreamRepository(
-            api = apiClient.api,
-            tokenStore = tokenStore,
-            localDb = localDb,
-            clearHttpCache = { apiClient.clearHttpCache() }
-        )
-        downloadRepository = DownloadRepository(this, tokenStore)
+        container = AppContainer(this)
     }
 
     /**
-     * Global Coil ImageLoader configured with a 25% RAM memory cache, 100 MB disk cache,
-     * and the shared public image OkHttpClient so movie posters and backdrops load instantaneously
-     * and survive app restarts without re-downloading.
+     * Global Coil ImageLoader configured with a 25% RAM memory cache, 120 MB disk cache,
+     * and the shared public image OkHttpClient so movie posters and backdrops load fast
+     * and survive app restarts without redundant re-downloading.
      */
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
-            .okHttpClient { apiClient.imageOkHttpClient }
+            .okHttpClient { container.apiClient.imageOkHttpClient }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -55,13 +34,13 @@ class MovieStreamApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_image_cache"))
-                    .maxSizeBytes(100L * 1024 * 1024) // 100 MB poster & backdrop cache
+                    .maxSizeBytes(120L * 1024 * 1024)
                     .build()
             }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
-            .respectCacheHeaders(true)
-            .crossfade(200)
+            .respectCacheHeaders(false)
+            .crossfade(220)
             .build()
     }
 }

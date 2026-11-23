@@ -29,12 +29,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,20 +67,23 @@ import com.moviestream.app.data.model.EpisodeDto
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
 import com.moviestream.app.ui.components.MoviePosterCard
+import com.moviestream.app.ui.components.MovieRoomGradientButton
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
 import com.moviestream.app.ui.theme.MsBorder
 import com.moviestream.app.ui.theme.MsCardBg
 import com.moviestream.app.ui.theme.MsGold
 import com.moviestream.app.ui.theme.MsRed
+import com.moviestream.app.ui.theme.MsSuccess
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
 import java.util.Locale
 
 /**
- * Stage 4: Cinematic Movie Details screen with backdrop, poster, IMDb rating,
- * Play, My List, Download, and About / Trailers / Similar tabs.
+ * Screen D: Movie Details screen with backdrop, poster, IMDb rating, release year,
+ * genres, description, gradient Play CTA, My List toggle, live Download status,
+ * About metadata, Trailers, and Similar Movies.
  */
 @Composable
 fun MovieDetailScreen(
@@ -93,7 +95,7 @@ fun MovieDetailScreen(
     onOpenPlans: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    val localMovie = remember(state.catalog.movies, state.searchMovies, slug) {
+    val localMovie = remember(state.catalog.movies, state.searchMovies, state.browseMovies, slug) {
         viewModel.findMovieBySlug(slug)
     }
     var remoteMovie by remember(slug) { mutableStateOf<MovieDto?>(null) }
@@ -135,6 +137,9 @@ fun MovieDetailScreen(
     }
 
     val inList = state.watchlistIds.contains(movie.id)
+    val existingDownload = remember(state.downloads, movie.id) {
+        state.downloads.firstOrNull { it.contentId == movie.id }
+    }
     val similar = remember(state.catalog.movies, movie) {
         val genreIds = movie.genres.map { it.id }.toSet()
         state.catalog.movies
@@ -156,7 +161,7 @@ fun MovieDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(330.dp)
+                    .height(340.dp)
                     .background(MsCardBg)
             ) {
                 AsyncImage(
@@ -185,7 +190,7 @@ fun MovieDetailScreen(
                         .align(Alignment.TopStart)
                         .padding(12.dp)
                         .clip(CircleShape)
-                        .background(MsBgPrimary.copy(alpha = 0.7f))
+                        .background(MsBgPrimary.copy(alpha = 0.72f))
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -207,13 +212,26 @@ fun MovieDetailScreen(
                         contentDescription = movie.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(96.dp)
+                            .width(100.dp)
                             .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, MsBorder, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        if (movie.vjName.isNotBlank()) {
+                            Text(
+                                text = movie.vjName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(MsRed)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
                         Text(
                             text = movie.title,
                             style = MaterialTheme.typography.headlineLarge,
@@ -255,7 +273,7 @@ fun MovieDetailScreen(
                                 )
                             }
                         }
-                        val genres = movie.genres.joinToString(", ") { it.name }
+                        val genres = movie.genres.joinToString(" · ") { it.name }
                         if (genres.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -282,18 +300,19 @@ fun MovieDetailScreen(
                     Spacer(Modifier.height(16.dp))
                 }
 
-                // Primary Play Button
-                Button(
+                MovieRoomGradientButton(
                     onClick = { onPlayMovie(movie) },
-                    colors = ButtonDefaults.buttonColors(containerColor = MsRed),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
+                    height = 50.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MsTextPrimary)
                     Spacer(Modifier.width(6.dp))
-                    Text("Play", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MsTextPrimary)
+                    Text(
+                        text = "Play Now",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MsTextPrimary
+                    )
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -304,8 +323,8 @@ fun MovieDetailScreen(
                 ) {
                     OutlinedButton(
                         onClick = { viewModel.toggleWatchlist(movie) },
-                        border = BorderStroke(1.dp, MsBorder),
-                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (inList) MsRed else MsBorder),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp)
@@ -313,23 +332,42 @@ fun MovieDetailScreen(
                         Icon(
                             imageVector = if (inList) Icons.Filled.Check else Icons.Filled.Add,
                             contentDescription = null,
-                            tint = MsTextPrimary
+                            tint = if (inList) MsRed else MsTextPrimary
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(if (inList) "In My List" else "My List", color = MsTextPrimary)
                     }
 
+                    val dlLabel = when (existingDownload?.status) {
+                        "completed" -> "Downloaded"
+                        "downloading" -> "${existingDownload.progressPercent}%"
+                        "paused" -> "Paused"
+                        else -> "Download"
+                    }
                     OutlinedButton(
-                        onClick = { viewModel.startDownloadForMovie(movie, onRequireSubscription = onOpenPlans) },
-                        border = BorderStroke(1.dp, MsBorder),
-                        shape = RoundedCornerShape(10.dp),
+                        onClick = {
+                            if (existingDownload?.status == "completed") {
+                                onPlayMovie(movie)
+                            } else {
+                                viewModel.startDownloadForMovie(movie, onRequireSubscription = onOpenPlans)
+                            }
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (existingDownload?.status == "completed") MsSuccess else MsBorder
+                        ),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp)
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, tint = MsTextPrimary)
+                        Icon(
+                            imageVector = if (existingDownload?.status == "completed") Icons.Filled.DownloadDone else Icons.Filled.Download,
+                            contentDescription = null,
+                            tint = if (existingDownload?.status == "completed") MsSuccess else MsTextPrimary
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("Download", color = MsTextPrimary)
+                        Text(dlLabel, color = MsTextPrimary)
                     }
                 }
             }
@@ -373,25 +411,19 @@ fun MovieDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(horizontal = 16.dp)
                     ) {
-                        if (movie.vjName.isNotBlank()) {
-                            MetaInfoRow("Translated By", movie.vjName)
-                        }
-                        if (movie.director.isNotBlank()) {
-                            MetaInfoRow("Director", movie.director)
-                        }
+                        if (movie.vjName.isNotBlank()) MetaInfoRow("Translated By", movie.vjName)
+                        if (movie.director.isNotBlank()) MetaInfoRow("Director", movie.director)
                         if (movie.castMembers.isNotEmpty()) {
-                            MetaInfoRow("Cast", movie.castMembers.take(8).joinToString(", "))
+                            MetaInfoRow("Cast", movie.castMembers.take(10).joinToString(", "))
                         }
-                        if (movie.country.isNotBlank()) {
-                            MetaInfoRow("Country", movie.country)
-                        }
+                        if (movie.country.isNotBlank()) MetaInfoRow("Country", movie.country)
                         MetaInfoRow("Age Rating", movie.ageRating.ifBlank { "PG-13" })
                         if (movie.qualities.isNotEmpty()) {
                             MetaInfoRow("Available Quality", movie.qualities.joinToString(" · "))
                         }
                         if (similar.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
-                            Text("More Like This", style = MaterialTheme.typography.titleLarge, color = MsTextPrimary)
+                            Text("Similar Movies", style = MaterialTheme.typography.titleLarge, color = MsTextPrimary)
                             Spacer(Modifier.height(4.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(similar, key = { it.id }) { m ->
@@ -399,6 +431,7 @@ fun MovieDetailScreen(
                                         title = m.title,
                                         posterUrl = m.posterUrl,
                                         rating = m.rating,
+                                        badge = m.vjName.ifBlank { null },
                                         onClick = { onMovieClick(m) }
                                     )
                                 }
@@ -413,12 +446,16 @@ fun MovieDetailScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(MsCardBg)
-                                    .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
+                                    .border(1.dp, MsBorder, RoundedCornerShape(14.dp))
                                     .clickable {
                                         runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(movie.trailerUrl)))
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(movie.trailerUrl))
+                                            )
+                                        }.onFailure {
+                                            viewModel.showMessage("Could not open trailer link")
                                         }
                                     }
                             ) {
@@ -431,7 +468,7 @@ fun MovieDetailScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(MsBgPrimary.copy(alpha = 0.45f))
+                                        .background(MsBgPrimary.copy(alpha = 0.48f))
                                 )
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -441,7 +478,7 @@ fun MovieDetailScreen(
                                         imageVector = Icons.Outlined.PlayCircle,
                                         contentDescription = "Play Trailer",
                                         tint = MsRed,
-                                        modifier = Modifier.size(56.dp)
+                                        modifier = Modifier.size(60.dp)
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     Text("Watch Official Trailer", color = MsTextPrimary, fontWeight = FontWeight.Bold)
@@ -449,7 +486,7 @@ fun MovieDetailScreen(
                             }
                         } else {
                             Text(
-                                "No separate trailer video is attached to this title. Tap Play above to watch a free 2-minute preview.",
+                                "No separate trailer is attached to this title. Tap Play Now above to watch the 2-minute free preview.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MsTextSecondary
                             )
@@ -457,17 +494,26 @@ fun MovieDetailScreen(
                     }
                 }
                 2 -> {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(similar, key = { it.id }) { m ->
-                            MoviePosterCard(
-                                title = m.title,
-                                posterUrl = m.posterUrl,
-                                rating = m.rating,
-                                onClick = { onMovieClick(m) }
-                            )
+                    if (similar.isEmpty()) {
+                        Text(
+                            "No similar titles found yet.",
+                            color = MsTextSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(similar, key = { it.id }) { m ->
+                                MoviePosterCard(
+                                    title = m.title,
+                                    posterUrl = m.posterUrl,
+                                    rating = m.rating,
+                                    badge = m.vjName.ifBlank { null },
+                                    onClick = { onMovieClick(m) }
+                                )
+                            }
                         }
                     }
                 }
@@ -477,7 +523,7 @@ fun MovieDetailScreen(
 }
 
 /**
- * Stage 4: TV Series Details screen with Season switcher and Episode list.
+ * TV Series Details screen with Season switcher, Episode list, and per-episode Download actions.
  */
 @Composable
 fun SeriesDetailScreen(
@@ -488,7 +534,7 @@ fun SeriesDetailScreen(
     onOpenPlans: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
-    val localSeries = remember(state.catalog.series, state.searchSeries, slug) {
+    val localSeries = remember(state.catalog.series, state.searchSeries, state.browseSeries, slug) {
         viewModel.findSeriesBySlug(slug)
     }
     var remoteSeries by remember(slug) { mutableStateOf<SeriesDto?>(null) }
@@ -571,7 +617,7 @@ fun SeriesDetailScreen(
                         .align(Alignment.TopStart)
                         .padding(12.dp)
                         .clip(CircleShape)
-                        .background(MsBgPrimary.copy(alpha = 0.7f))
+                        .background(MsBgPrimary.copy(alpha = 0.72f))
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MsTextPrimary)
                 }
@@ -599,13 +645,10 @@ fun SeriesDetailScreen(
                     Spacer(Modifier.height(14.dp))
                 }
                 seasonEpisodes.firstOrNull()?.let { firstEp ->
-                    Button(
+                    MovieRoomGradientButton(
                         onClick = { onPlayEpisode(series, firstEp) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MsRed),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
+                        height = 48.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MsTextPrimary)
                         Spacer(Modifier.width(6.dp))
@@ -626,9 +669,9 @@ fun SeriesDetailScreen(
                             color = MsTextPrimary,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) MsRed else MsCardBg)
-                                .border(1.dp, if (active) MsRed else MsBorder, RoundedCornerShape(8.dp))
+                                .border(1.dp, if (active) MsRed else MsBorder, RoundedCornerShape(10.dp))
                                 .clickable { selectedSeason = sNum }
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         )
@@ -639,6 +682,7 @@ fun SeriesDetailScreen(
         }
 
         items(seasonEpisodes, key = { it.id }) { ep ->
+            val epDl = state.downloads.firstOrNull { it.contentId == ep.id }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -701,7 +745,11 @@ fun SeriesDetailScreen(
                 IconButton(
                     onClick = { viewModel.startDownloadForEpisode(series, ep, onRequireSubscription = onOpenPlans) }
                 ) {
-                    Icon(Icons.Outlined.Download, contentDescription = "Download episode", tint = MsTextSecondary)
+                    Icon(
+                        imageVector = if (epDl?.status == "completed") Icons.Filled.DownloadDone else Icons.Outlined.Download,
+                        contentDescription = "Download episode",
+                        tint = if (epDl?.status == "completed") MsSuccess else MsTextSecondary
+                    )
                 }
             }
         }
@@ -713,9 +761,9 @@ private fun MetaInfoRow(label: String, value: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MsBgSecondary)
-            .border(1.dp, MsBorder, RoundedCornerShape(10.dp))
+            .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
             .padding(12.dp)
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MsTextSecondary)

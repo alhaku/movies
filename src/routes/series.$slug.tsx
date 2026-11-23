@@ -1,8 +1,9 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Globe, Mic, Play, Star } from "lucide-react";
 import { seriesQuery } from "@/lib/catalog";
+import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,13 @@ function SeriesDetails() {
     },
   });
 
+  const lastWatched = history[0] ? s?.episodes.find((e) => e.id === history[0]!.episode_id) : undefined;
+  const primaryEpisode = lastWatched ?? s?.episodes[0];
+
+  useEffect(() => {
+    if (primaryEpisode?.id) warmEpisodeStream(primaryEpisode.id);
+  }, [primaryEpisode?.id]);
+
   if (!s) return <Spinner />;
 
   const seasons = [...new Set(s.episodes.map((e) => e.season_number))].sort((a, b) => a - b);
@@ -60,8 +68,6 @@ function SeriesDetails() {
   const visibleEpisodes = s.episodes.filter((e) => e.season_number === activeSeason);
 
   const progressMap = new Map(history.map((h) => [h.episode_id, h]));
-  const lastWatched = history[0] ? s.episodes.find((e) => e.id === history[0]!.episode_id) : undefined;
-  const primaryEpisode = lastWatched ?? s.episodes[0];
 
   return (
     <div>
@@ -119,7 +125,13 @@ function SeriesDetails() {
           {primaryEpisode && (
             <div className="pt-1">
               <Button asChild variant="hero" size="xl" className="w-full sm:w-auto">
-                <Link to="/watch/episode/$id" params={{ id: primaryEpisode.id }}>
+                <Link
+                  to="/watch/episode/$id"
+                  params={{ id: primaryEpisode.id }}
+                  onPointerEnter={() => warmEpisodeStream(primaryEpisode.id)}
+                  onFocus={() => warmEpisodeStream(primaryEpisode.id)}
+                  onTouchStart={() => warmEpisodeStream(primaryEpisode.id)}
+                >
                   <Play className="fill-current" />{" "}
                   {lastWatched ? "Resume" : "Play"} S{primaryEpisode.season_number} E{primaryEpisode.episode_number}
                 </Link>
@@ -166,6 +178,9 @@ function SeriesDetails() {
                 <Link
                   to="/watch/episode/$id"
                   params={{ id: e.id }}
+                  onPointerEnter={() => warmEpisodeStream(e.id)}
+                  onFocus={() => warmEpisodeStream(e.id)}
+                  onTouchStart={() => warmEpisodeStream(e.id)}
                   className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-4"
                 >
                   <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44 md:w-56">

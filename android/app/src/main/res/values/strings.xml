@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">MovieStream</string>
-    <string name="tagline">Watch More. Feel More.</string>
+    <string name="app_name">Movie Room</string>
+    <string name="tagline">Cinema in Your Pocket.</string>
 </resources>
