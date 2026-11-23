@@ -82,14 +82,30 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         const q = supabaseAdmin.from("media_sources").select("*");
-        const [verification, rawPreviewRemaining, srcRes] = await Promise.all([
+        const historyQuery = supabaseAdmin
+          .from("watch_history")
+          .select("position_seconds, duration_seconds")
+          .eq("user_id", authUser.userId);
+        const [verification, rawPreviewRemaining, srcRes, historyRes] = await Promise.all([
           accessPromise,
           previewPromise,
           (resolvedMovieId ? q.eq("movie_id", resolvedMovieId) : q.eq("episode_id", body.episodeId!)).maybeSingle(),
+          (resolvedMovieId
+            ? historyQuery.eq("movie_id", resolvedMovieId)
+            : historyQuery.eq("episode_id", body.episodeId!)
+          ).maybeSingle(),
         ]);
 
         const premium = verification.hasUnlimitedAccess;
         const previewRemaining = premium ? null : rawPreviewRemaining;
+        const historyRow = historyRes.data;
+        const resumePosition =
+          historyRow &&
+          typeof historyRow.position_seconds === "number" &&
+          historyRow.position_seconds > 0 &&
+          !(historyRow.duration_seconds && historyRow.position_seconds > historyRow.duration_seconds - 30)
+            ? Math.floor(historyRow.position_seconds)
+            : 0;
         if (!premium && (previewRemaining ?? 0) <= 0) {
           return mobileJson(
             {
@@ -103,36 +119,47 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         const src = srcRes.data;
+        const {
+          buildBunnyEmbedPlaybackUrl,
+          buildBunnySignedCdnUrl,
+          getBunnyServerConfig,
+          resolveBunnySourceFromMediaRow,
+        } = await import("@/lib/bunny-stream.server");
+        const bunnyCfg = getBunnyServerConfig();
+        const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
 
-        // Fallback to yocinema_id on movies or episodes/series when media_sources row is not yet populated
-        let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? movieRowFallback?.yocinema_id ?? null;
+        // Fallback to yocinema_id on movies or episodes/series only when Bunny Stream is not explicitly configured on media_sources
+        let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
         let yocinemaSeason: number | null = src?.yocinema_season ?? null;
         let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-        if (!yocinemaMovieId && resolvedMovieId) {
-          const { data: movieRow } = await supabaseAdmin
-            .from("movies")
-            .select("yocinema_id")
-            .eq("id", resolvedMovieId)
-            .maybeSingle();
-          if (movieRow?.yocinema_id) {
-            yocinemaMovieId = movieRow.yocinema_id;
-          }
-        } else if (!yocinemaMovieId && body.episodeId) {
-          const { data: epRow } = await supabaseAdmin
-            .from("episodes")
-            .select("season_number, episode_number, series(yocinema_id)")
-            .eq("id", body.episodeId)
-            .maybeSingle();
-          const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
-          if (seriesMeta?.yocinema_id) {
-            yocinemaMovieId = seriesMeta.yocinema_id;
-            yocinemaSeason = epRow?.season_number ?? 1;
-            yocinemaEpisode = epRow?.episode_number ?? 1;
+        if (!bunnyRef && !yocinemaMovieId) {
+          yocinemaMovieId = movieRowFallback?.yocinema_id ?? null;
+          if (!yocinemaMovieId && resolvedMovieId) {
+            const { data: movieRow } = await supabaseAdmin
+              .from("movies")
+              .select("yocinema_id")
+              .eq("id", resolvedMovieId)
+              .maybeSingle();
+            if (movieRow?.yocinema_id) {
+              yocinemaMovieId = movieRow.yocinema_id;
+            }
+          } else if (!yocinemaMovieId && body.episodeId) {
+            const { data: epRow } = await supabaseAdmin
+              .from("episodes")
+              .select("season_number, episode_number, series(yocinema_id)")
+              .eq("id", body.episodeId)
+              .maybeSingle();
+            const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
+            if (seriesMeta?.yocinema_id) {
+              yocinemaMovieId = seriesMeta.yocinema_id;
+              yocinemaSeason = epRow?.season_number ?? 1;
+              yocinemaEpisode = epRow?.episode_number ?? 1;
+            }
           }
         }
 
-        if (!src && !yocinemaMovieId) {
+        if (!src && !bunnyRef && !yocinemaMovieId) {
           return mobileJson(
             { ok: false, reason: "not-found", message: "No playable stream found for this title." },
             404,
@@ -141,10 +168,42 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         let url = src?.video_url ?? "";
+        let embedUrl: string | null = null;
+        let bunnyLibraryId: string | null = null;
+        let bunnyVideoId: string | null = null;
         let fallbackUrl: string | null = null;
         let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
 
-        if (yocinemaMovieId) {
+        if (bunnyRef) {
+          provider = "bunny";
+          bunnyLibraryId = bunnyRef.libraryId;
+          bunnyVideoId = bunnyRef.videoId;
+          const ttlSeconds = premium
+            ? 60 * 60 * 4
+            : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+          const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
+          embedUrl = buildBunnyEmbedPlaybackUrl({
+            libraryId: bunnyRef.libraryId,
+            videoId: bunnyRef.videoId,
+            tokenAuthKey: bunnyCfg.tokenAuthKey,
+            expiresUnixSec,
+            resumeSeconds: resumePosition,
+            autoplay: true,
+            preload: true,
+            responsive: true,
+          });
+          const signedHls = bunnyCfg.cdnHostname
+            ? buildBunnySignedCdnUrl({
+                cdnHostname: bunnyCfg.cdnHostname,
+                videoId: bunnyRef.videoId,
+                fileName: "playlist.m3u8",
+                tokenAuthKey: bunnyCfg.tokenAuthKey,
+                expiresUnixSec,
+              })
+            : null;
+          url = signedHls ?? embedUrl;
+          fallbackUrl = signedHls ? embedUrl : null;
+        } else if (yocinemaMovieId) {
           const yo = await import("@/lib/yocinema.server");
           if (!yo.yocinemaConfigured()) {
             return mobileJson(
@@ -252,7 +311,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
         }
 
-        if (!url) {
+        if (!url && !embedUrl) {
           return mobileJson(
             { ok: false, reason: "not-found", message: "No playable stream found for this title." },
             404,
@@ -287,10 +346,14 @@ export const Route = createFileRoute("/api/mobile/stream")({
           {
             ok: true,
             url: resolveMobileAssetUrl(url, request),
+            embedUrl,
+            bunnyLibraryId,
+            bunnyVideoId,
             fallbackUrl: fallbackUrl ? resolveMobileAssetUrl(fallbackUrl, request) : null,
             subtitleUrl: src?.subtitle_url ? resolveMobileAssetUrl(src.subtitle_url, request) : null,
             subtitleLabel: src?.subtitle_label ?? null,
             previewRemaining,
+            resumePosition,
             provider,
           },
           200,

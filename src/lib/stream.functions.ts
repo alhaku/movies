@@ -7,6 +7,10 @@ export type StreamResult =
   | {
       ok: true;
       url: string;
+      /** Official Bunny Stream Media Player embed URL (signed when BUNNY_STREAM_TOKEN_AUTH_KEY is set). */
+      embedUrl?: string | null;
+      bunnyLibraryId?: string | null;
+      bunnyVideoId?: string | null;
       /** Signed server-proxy fallback URL (when `url` is a direct HTTPS CDN link) for automatic failover. */
       fallbackUrl?: string | null;
       subtitleUrl: string | null;
@@ -96,6 +100,20 @@ export const warmStreamSource = createServerFn({ method: "POST" })
       ]);
 
       const src = srcRes.data;
+      const { BUNNY_EMBED_ORIGIN, getBunnyServerConfig, resolveBunnySourceFromMediaRow } = await import(
+        "./bunny-stream.server"
+      );
+      const bunnyCfg = getBunnyServerConfig();
+      const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
+
+      if (bunnyRef) {
+        return {
+          ok: true,
+          preconnectOrigin: BUNNY_EMBED_ORIGIN,
+          isHls: false,
+        };
+      }
+
       let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
       let yocinemaSeason: number | null = src?.yocinema_season ?? null;
       let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
@@ -232,40 +250,84 @@ export const getStream = createServerFn({ method: "POST" })
     }
 
     const src = srcRes.data;
-    let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? movieYocinemaFallback ?? null;
+    const {
+      buildBunnyEmbedPlaybackUrl,
+      buildBunnySignedCdnUrl,
+      getBunnyServerConfig,
+      resolveBunnySourceFromMediaRow,
+    } = await import("./bunny-stream.server");
+    const bunnyCfg = getBunnyServerConfig();
+    const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
+
+    let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
     let yocinemaSeason: number | null = src?.yocinema_season ?? null;
     let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-    if (!yocinemaMovieId && resolvedMovieId) {
-      const { data: movieRow } = await supabaseAdmin
-        .from("movies")
-        .select("yocinema_id")
-        .eq("id", resolvedMovieId)
-        .maybeSingle();
-      if (movieRow?.yocinema_id) {
-        yocinemaMovieId = movieRow.yocinema_id;
-      }
-    } else if (!yocinemaMovieId && episodeId) {
-      const { data: epRow } = await supabaseAdmin
-        .from("episodes")
-        .select("season_number, episode_number, series(yocinema_id)")
-        .eq("id", episodeId)
-        .maybeSingle();
-      const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
-      if (seriesMeta?.yocinema_id) {
-        yocinemaMovieId = seriesMeta.yocinema_id;
-        yocinemaSeason = epRow?.season_number ?? 1;
-        yocinemaEpisode = epRow?.episode_number ?? 1;
+    if (!bunnyRef && !yocinemaMovieId) {
+      yocinemaMovieId = movieYocinemaFallback ?? null;
+      if (!yocinemaMovieId && resolvedMovieId) {
+        const { data: movieRow } = await supabaseAdmin
+          .from("movies")
+          .select("yocinema_id")
+          .eq("id", resolvedMovieId)
+          .maybeSingle();
+        if (movieRow?.yocinema_id) {
+          yocinemaMovieId = movieRow.yocinema_id;
+        }
+      } else if (!yocinemaMovieId && episodeId) {
+        const { data: epRow } = await supabaseAdmin
+          .from("episodes")
+          .select("season_number, episode_number, series(yocinema_id)")
+          .eq("id", episodeId)
+          .maybeSingle();
+        const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
+        if (seriesMeta?.yocinema_id) {
+          yocinemaMovieId = seriesMeta.yocinema_id;
+          yocinemaSeason = epRow?.season_number ?? 1;
+          yocinemaEpisode = epRow?.episode_number ?? 1;
+        }
       }
     }
 
-    if (!src && !yocinemaMovieId) return { ok: false, reason: "not-found" };
+    if (!src && !bunnyRef && !yocinemaMovieId) return { ok: false, reason: "not-found" };
 
     let url = src?.video_url ?? "";
+    let embedUrl: string | null = null;
+    let bunnyLibraryId: string | null = null;
+    let bunnyVideoId: string | null = null;
     let fallbackUrl: string | null = null;
     let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
 
-    if (yocinemaMovieId) {
+    if (bunnyRef) {
+      provider = "bunny";
+      bunnyLibraryId = bunnyRef.libraryId;
+      bunnyVideoId = bunnyRef.videoId;
+      const ttlSeconds = premium
+        ? 60 * 60 * 4
+        : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+      const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
+      embedUrl = buildBunnyEmbedPlaybackUrl({
+        libraryId: bunnyRef.libraryId,
+        videoId: bunnyRef.videoId,
+        tokenAuthKey: bunnyCfg.tokenAuthKey,
+        expiresUnixSec,
+        resumeSeconds: resumePosition,
+        autoplay: true,
+        preload: true,
+        responsive: true,
+      });
+      const signedHls = bunnyCfg.cdnHostname
+        ? buildBunnySignedCdnUrl({
+            cdnHostname: bunnyCfg.cdnHostname,
+            videoId: bunnyRef.videoId,
+            fileName: "playlist.m3u8",
+            tokenAuthKey: bunnyCfg.tokenAuthKey,
+            expiresUnixSec,
+          })
+        : null;
+      url = signedHls ?? embedUrl;
+      fallbackUrl = signedHls ? embedUrl : null;
+    } else if (yocinemaMovieId) {
       const yo = await import("./yocinema.server");
       if (!yo.yocinemaConfigured()) {
         return {
@@ -360,7 +422,7 @@ export const getStream = createServerFn({ method: "POST" })
       }
     }
 
-    if (!url) return { ok: false, reason: "not-found" };
+    if (!url && !embedUrl) return { ok: false, reason: "not-found" };
 
     // Increment view_count asynchronously so it never delays playback startup
     if (resolvedMovieId && premium) {
@@ -383,6 +445,9 @@ export const getStream = createServerFn({ method: "POST" })
     return {
       ok: true,
       url,
+      embedUrl,
+      bunnyLibraryId,
+      bunnyVideoId,
       fallbackUrl,
       subtitleUrl: src?.subtitle_url ?? null,
       subtitleLabel: src?.subtitle_label ?? null,

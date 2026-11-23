@@ -413,21 +413,36 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 3. Bunny Stream MP4 fallback
-  const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  if (src?.bunny_video_id && cdn) {
-    const bunnyCandidates = [
-      `https://${cdn}/${src.bunny_video_id}/play_720p.mp4`,
-      `https://${cdn}/${src.bunny_video_id}/play_480p.mp4`,
-      `https://${cdn}/${src.bunny_video_id}/play_360p.mp4`,
-    ];
-    if (!probeUpstream) {
+  // 3. Bunny Stream MP4 fallback (supports optional token signing when BUNNY_STREAM_TOKEN_AUTH_KEY is set)
+  const {
+    buildBunnySignedCdnUrl,
+    getBunnyServerConfig,
+    parseBunnyEmbedUrl,
+    resolveBunnySourceFromMediaRow,
+  } = await import("./bunny-stream.server");
+  const bunnyCfg = getBunnyServerConfig();
+  const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
+  const bunnyVideoIdForDownload = bunnyRef?.videoId ?? src?.bunny_video_id ?? null;
+  if (bunnyVideoIdForDownload && bunnyCfg.cdnHostname) {
+    const expiresUnixSec = Math.floor(Date.now() / 1000) + 60 * 60;
+    const bunnyCandidates = ["play_720p.mp4", "play_480p.mp4", "play_360p.mp4"]
+      .map((fileName) =>
+        buildBunnySignedCdnUrl({
+          cdnHostname: bunnyCfg.cdnHostname!,
+          videoId: bunnyVideoIdForDownload,
+          fileName,
+          tokenAuthKey: bunnyCfg.tokenAuthKey,
+          expiresUnixSec,
+        }),
+      )
+      .filter((u): u is string => Boolean(u));
+    if (!probeUpstream && bunnyCandidates[0]) {
       return {
         ok: true,
         provider: "bunny",
         filename,
         sizeBytes: null,
-        upstreamUrl: bunnyCandidates[0]!,
+        upstreamUrl: bunnyCandidates[0],
         requiresYocinemaKey: false,
         contentType: "video/mp4",
       };
@@ -459,8 +474,8 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 4. Direct MP4 URL (exclude HLS playlists)
-  if (src?.video_url && !/\.m3u8($|\?)/i.test(src.video_url)) {
+  // 4. Direct MP4 URL (exclude HLS playlists and Bunny embed HTML pages)
+  if (src?.video_url && !/\.m3u8($|\?)/i.test(src.video_url) && !parseBunnyEmbedUrl(src.video_url)) {
     return {
       ok: true,
       provider: "direct",

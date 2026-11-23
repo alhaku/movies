@@ -5,6 +5,7 @@ import { movieQuery } from "@/lib/catalog";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
+import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
 
@@ -52,6 +53,30 @@ function WatchMovie() {
   if (!s.ok && s.reason === "provider-error") return <div className="p-20 text-center text-muted-foreground">{s.message || "Streaming provider error."}</div>;
   if (!s.ok) return <div className="p-20 text-center">This title isn't available to stream yet.</div>;
 
+  const previewConfig =
+    s.previewRemaining === null
+      ? undefined
+      : {
+          remaining: s.previewRemaining,
+          beat: (action: "start" | "tick" | "pause") => beat({ data: { movieId: movie.id, action } }),
+        };
+
+  if (s.provider === "bunny" && s.embedUrl) {
+    return (
+      <BunnyStreamPlayer
+        embedUrl={s.embedUrl}
+        title={movie.title}
+        subtitle={`${movie.release_year} · ${movie.age_rating}`}
+        poster={toCdnAssetUrl(movie.backdrop_url)}
+        startAt={s.resumePosition ?? 0}
+        onProgress={save}
+        backTo={`/movie/${movie.slug}`}
+        downloadTarget={{ movieId: movie.id }}
+        preview={previewConfig}
+      />
+    );
+  }
+
   return (
     <VideoPlayer
       src={s.url}
@@ -65,14 +90,7 @@ function WatchMovie() {
       onProgress={save}
       backTo={`/movie/${movie.slug}`}
       downloadTarget={{ movieId: movie.id }}
-      preview={
-        s.previewRemaining === null
-          ? undefined
-          : {
-              remaining: s.previewRemaining,
-              beat: (action) => beat({ data: { movieId: movie!.id, action } }),
-            }
-      }
+      preview={previewConfig}
     />
   );
 }

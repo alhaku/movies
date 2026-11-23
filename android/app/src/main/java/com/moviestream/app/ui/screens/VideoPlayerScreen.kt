@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,11 +17,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -100,6 +104,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.remote.ApiClient
+import com.moviestream.app.ui.components.BunnyStreamWebPlayer
 import com.moviestream.app.ui.components.SubscriptionRequiredDialog
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -155,6 +160,8 @@ fun VideoPlayerScreen(
     var isLoading by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
+    var bunnyEmbedUrl by remember { mutableStateOf<String?>(null) }
+    var effectiveResumeSec by remember(contentId, startPositionSec) { mutableIntStateOf(startPositionSec) }
     var streamUrl by remember { mutableStateOf<String?>(null) }
     var primaryRemoteUrl by remember { mutableStateOf<String?>(null) }
     var fallbackRemoteUrl by remember { mutableStateOf<String?>(null) }
@@ -235,6 +242,7 @@ fun VideoPlayerScreen(
         isLoading = true
         isBuffering = false
         streamError = null
+        bunnyEmbedUrl = null
         streamUrl = null
         primaryRemoteUrl = null
         fallbackRemoteUrl = null
@@ -260,10 +268,26 @@ fun VideoPlayerScreen(
                 return@onSuccess
             }
 
+            // Use server resume position when caller did not pass an explicit position
+            val serverResume = (auth.resumePosition ?: 0).coerceAtLeast(0)
+            if (effectiveResumeSec <= 0 && serverResume > 0) {
+                effectiveResumeSec = serverResume
+                currentPosMs = serverResume * 1000L
+            }
+
             // Use verified completed offline file only if user has unlimited access (verified above)
             val localOffline = if (auth.previewRemaining == null) {
                 viewModel.downloadRepository.findCompletedLocalUri(contentId)
             } else null
+
+            previewRemaining = auth.previewRemaining
+
+            // Official Bunny Stream Media Player integration (when online & provider is Bunny Stream)
+            if (localOffline == null && auth.provider == "bunny" && !auth.embedUrl.isNullOrBlank()) {
+                bunnyEmbedUrl = auth.embedUrl
+                isLoading = false
+                return@onSuccess
+            }
 
             val resolvedPrimary = Validators.resolveAbsoluteUrl(auth.url, BuildConfig.API_BASE_URL)
             val resolvedFallback = Validators.resolveAbsoluteUrl(auth.fallbackUrl, BuildConfig.API_BASE_URL)
@@ -273,7 +297,6 @@ fun VideoPlayerScreen(
             fallbackRemoteUrl = resolvedFallback
             subtitleUrl = resolvedSub
             subtitleLabel = auth.subtitleLabel
-            previewRemaining = auth.previewRemaining
 
             val initial = localOffline ?: resolvedPrimary ?: resolvedFallback
             if (initial.isNullOrBlank()) {
@@ -529,6 +552,74 @@ fun VideoPlayerScreen(
         }
     }
 
+    // Render official Bunny Stream Media Player when backend authorizes a Bunny Stream title
+    val activeBunnyEmbed = bunnyEmbedUrl
+    if (!activeBunnyEmbed.isNullOrBlank()) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            BunnyStreamWebPlayer(
+                embedUrl = activeBunnyEmbed,
+                title = title,
+                startPositionSec = effectiveResumeSec,
+                previewRemaining = previewRemaining,
+                isLocked = showSubscriptionModal,
+                nextEpisodeId = nextEpisodeId,
+                nextEpisodeTitle = nextEpisodeTitle,
+                autoPlayNextEpisode = uiState.autoPlayNextEpisode,
+                onBack = onBack,
+                onProgressSave = { posSec, durSec ->
+                    scope.launch {
+                        viewModel.repository.saveProgress(
+                            movieId = if (!isEpisode) contentId else null,
+                            episodeId = if (isEpisode) contentId else null,
+                            progressSeconds = posSec,
+                            durationSeconds = durSec
+                        )
+                        viewModel.refreshAccount()
+                    }
+                },
+                onPreviewBeat = { action ->
+                    viewModel.repository.sendPreviewBeat(action).getOrNull()?.let { beat ->
+                        beat.remaining to beat.unlimited
+                    }
+                },
+                onPreviewLimitReached = {
+                    previewRemaining = 0
+                    showSubscriptionModal = true
+                },
+                onPlayNextEpisode = onPlayNextEpisode
+            )
+
+            if (showSubscriptionModal) {
+                SubscriptionRequiredDialog(
+                    title = title,
+                    onViewPlans = {
+                        showSubscriptionModal = false
+                        onOpenPlans()
+                    },
+                    onMaybeLater = {
+                        showSubscriptionModal = false
+                        onBack()
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    // Handle Android back button cleanly in ExoPlayer mode (exit landscape first, restore system bars)
+    BackHandler {
+        if (isLandscape) {
+            isLandscape = false
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.window?.let { window ->
+                WindowCompat.getInsetsController(window, window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+            onBack()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -616,6 +707,10 @@ fun VideoPlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.44f))
+                    .let { mod ->
+                        if (isLandscape) mod.displayCutoutPadding()
+                        else mod.statusBarsPadding().navigationBarsPadding()
+                    }
                     .padding(horizontal = 14.dp, vertical = 14.dp)
             ) {
                 // Top Bar

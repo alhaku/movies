@@ -99,7 +99,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
             }
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
+        val isPlayerRoute = currentRoute == Routes.PLAYER
+        Box(modifier = if (isPlayerRoute) Modifier else Modifier.padding(innerPadding)) {
             NavHost(
                 navController = navController,
                 startDestination = Routes.SPLASH

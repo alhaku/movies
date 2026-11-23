@@ -87,6 +87,27 @@ class ModelsDeserializationTest {
         assertFalse(blocked.ok)
         assertEquals("preview-used", blocked.reason)
         assertNull(blocked.url)
+
+        val bunnyJson = """
+            {
+              "ok": true,
+              "provider": "bunny",
+              "url": "https://vz-12345.b-cdn.net/vid-abc-123/playlist.m3u8",
+              "embedUrl": "https://player.mediadelivery.net/embed/312456/vid-abc-123?autoplay=true&responsive=true&t=95",
+              "bunnyLibraryId": "312456",
+              "bunnyVideoId": "vid-abc-123",
+              "resumePosition": 95,
+              "previewRemaining": null
+            }
+        """.trimIndent()
+        val bunny = gson.fromJson(bunnyJson, StreamResponse::class.java)
+        assertTrue(bunny.ok)
+        assertEquals("bunny", bunny.provider)
+        assertEquals("312456", bunny.bunnyLibraryId)
+        assertEquals("vid-abc-123", bunny.bunnyVideoId)
+        assertEquals(95, bunny.resumePosition)
+        assertTrue(bunny.embedUrl!!.startsWith("https://player.mediadelivery.net/embed/312456/vid-abc-123"))
+        assertNull(bunny.previewRemaining)
     }
 
     @Test

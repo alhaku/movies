@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
+import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
@@ -73,6 +74,32 @@ function WatchEpisode() {
   const idx = list.findIndex((x) => x.id === e.id);
   const nextEp = idx >= 0 ? list[idx + 1] : undefined;
 
+  const previewConfig =
+    s.previewRemaining === null
+      ? undefined
+      : {
+          remaining: s.previewRemaining,
+          beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
+        };
+
+  if (s.provider === "bunny" && s.embedUrl) {
+    return (
+      <BunnyStreamPlayer
+        key={id}
+        embedUrl={s.embedUrl}
+        title={e.series.title}
+        subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
+        poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
+        startAt={s.resumePosition ?? 0}
+        onProgress={save}
+        backTo={`/series/${e.series.slug}`}
+        downloadTarget={{ episodeId: id }}
+        preview={previewConfig}
+        next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
+      />
+    );
+  }
+
   return (
     <VideoPlayer
       key={id}
@@ -87,14 +114,7 @@ function WatchEpisode() {
       onProgress={save}
       backTo={`/series/${e.series.slug}`}
       downloadTarget={{ episodeId: id }}
-      preview={
-        s.previewRemaining === null
-          ? undefined
-          : {
-              remaining: s.previewRemaining,
-              beat: (action) => beat({ data: { episodeId: id, action } }),
-            }
-      }
+      preview={previewConfig}
       next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
     />
   );
