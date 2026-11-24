@@ -6,6 +6,7 @@ import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.model.AccountActionRequest
 import com.moviestream.app.data.model.AccountActionResponse
 import com.moviestream.app.data.model.AccountResponse
+import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
 import com.moviestream.app.data.model.CatalogResponse
@@ -85,6 +86,19 @@ class MovieStreamRepository(
 
     suspend fun checkHealth(): Result<HealthResponse> = runCatching {
         val res = api.getHealth()
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(extractError(res))
+        body
+    }
+
+    suspend fun checkForAppUpdate(
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): Result<AppUpdateResponse> = runCatching {
+        val res = api.checkAppUpdate(
+            versionCode = currentVersionCode,
+            versionName = currentVersionName
+        )
         val body = res.body()
         if (!res.isSuccessful || body == null) error(extractError(res))
         body

@@ -1,6 +1,6 @@
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import { useState } from "react";
-import { BarChart3, Clapperboard, CreditCard, FolderTree, Home, ListVideo, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Tags, Users } from "lucide-react";
+import { BarChart3, Clapperboard, CreditCard, FolderTree, Home, ListVideo, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Smartphone, Tags, Users } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
@@ -24,6 +24,7 @@ const NAV = [
   { to: "/admin/payments", label: "Payments", icon: CreditCard },
   { to: "/admin/plans", label: "Plans", icon: Tags },
   { to: "/admin/yocinema", label: "YOCINEMA API", icon: RefreshCw },
+  { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 
 function NavLinks({ collapsed = false, onPick }: { collapsed?: boolean; onPick?: () => void }) {

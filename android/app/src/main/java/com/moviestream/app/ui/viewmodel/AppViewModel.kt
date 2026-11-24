@@ -3,10 +3,12 @@ package com.moviestream.app.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.downloads.DownloadRepository
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.local.UserPreferencesStore
 import com.moviestream.app.data.model.AccountResponse
+import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.CatalogResponse
 import com.moviestream.app.data.model.EpisodeDto
 import com.moviestream.app.data.model.LocalDownloadItem
@@ -60,7 +62,10 @@ data class AppUiState(
     val wifiOnlyDownloads: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
     val videoQuality: String = "Auto (HD)",
-    val downloadNotificationsEnabled: Boolean = true
+    val downloadNotificationsEnabled: Boolean = true,
+    val appUpdate: AppUpdateResponse? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateBannerDismissed: Boolean = false
 )
 
 class AppViewModel(
@@ -148,11 +153,48 @@ class AppViewModel(
                 }
             }
             refreshDownloads()
+            launch { checkForAppUpdate(manual = false) }
             catalogJob.join()
             delay(450)
             _uiState.update { it.copy(isBooting = false, isAuthenticated = loggedIn) }
             onComplete(loggedIn)
         }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        viewModelScope.launch {
+            if (manual) {
+                _uiState.update { it.copy(isCheckingUpdate = true) }
+            }
+            repository.checkForAppUpdate(
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                currentVersionName = BuildConfig.VERSION_NAME
+            ).onSuccess { info ->
+                val hasNewer = info.available &&
+                    info.updateAvailable &&
+                    info.versionCode > BuildConfig.VERSION_CODE &&
+                    !info.downloadUrl.isNullOrBlank()
+                _uiState.update {
+                    it.copy(
+                        appUpdate = info.copy(updateAvailable = hasNewer),
+                        isCheckingUpdate = false,
+                        updateBannerDismissed = if (manual) false else it.updateBannerDismissed
+                    )
+                }
+                if (manual && !hasNewer) {
+                    showMessage("Movie Room v${BuildConfig.VERSION_NAME} is up to date.")
+                }
+            }.onFailure {
+                _uiState.update { it.copy(isCheckingUpdate = false) }
+                if (manual) {
+                    showMessage("Could not check for updates right now. Please try again.")
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(updateBannerDismissed = true) }
     }
 
     fun pullToRefreshHome() {

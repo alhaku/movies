@@ -20,8 +20,8 @@ class MovieStreamApplication : Application(), ImageLoaderFactory {
 
     /**
      * Global Coil ImageLoader configured with a 25% RAM memory cache, 120 MB disk cache,
-     * and the shared public image OkHttpClient so movie posters and backdrops load fast
-     * and survive app restarts without redundant re-downloading.
+     * and the shared public image OkHttpClient so Bunny CDN-backed posters and backdrops
+     * load fast, honor CDN Cache-Control / ETag headers, and survive app restarts.
      */
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
@@ -39,7 +39,7 @@ class MovieStreamApplication : Application(), ImageLoaderFactory {
             }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
-            .respectCacheHeaders(false)
+            .respectCacheHeaders(true)
             .crossfade(220)
             .build()
     }

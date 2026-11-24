@@ -3,6 +3,7 @@ package com.moviestream.app.data.remote
 import com.moviestream.app.data.model.AccountActionRequest
 import com.moviestream.app.data.model.AccountActionResponse
 import com.moviestream.app.data.model.AccountResponse
+import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
 import com.moviestream.app.data.model.CatalogResponse
@@ -27,6 +28,12 @@ interface MovieStreamApi {
 
     @GET("api/mobile/health")
     suspend fun getHealth(): Response<HealthResponse>
+
+    @GET("api/mobile/app-update")
+    suspend fun checkAppUpdate(
+        @Query("versionCode") versionCode: Int,
+        @Query("versionName") versionName: String
+    ): Response<AppUpdateResponse>
 
     @POST("api/mobile/auth")
     suspend fun auth(@Body request: AuthRequest): Response<AuthResponse>

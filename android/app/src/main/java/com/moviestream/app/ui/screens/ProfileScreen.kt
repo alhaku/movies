@@ -1,5 +1,7 @@
 package com.moviestream.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CreditCard
@@ -57,10 +60,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.WatchHistoryEntryDto
 import com.moviestream.app.ui.components.formatUgx
@@ -93,8 +98,14 @@ fun ProfileScreen(
     val state by viewModel.uiState.collectAsState()
     val profile = state.account.profile
     val sub = state.account.subscription
+    val context = LocalContext.current
+    val appUpdate = state.appUpdate
+    val hasAppUpdate = appUpdate != null &&
+        appUpdate.updateAvailable &&
+        appUpdate.versionCode > BuildConfig.VERSION_CODE &&
+        !appUpdate.downloadUrl.isNullOrBlank()
 
-    // history | mylist | payments | settings | help | edit | password | logout
+    // history | mylist | payments | settings | updates | help | edit | password | logout
     var activeModal by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -259,6 +270,21 @@ fun ProfileScreen(
                 ProfileMenuRow(Icons.Outlined.Settings, "Settings", state.videoQuality) {
                     activeModal = "settings"
                 }
+                HorizontalDivider(color = MsBorder)
+                ProfileMenuRow(
+                    icon = Icons.Filled.SystemUpdate,
+                    title = "App Updates",
+                    trailingText = if (hasAppUpdate) {
+                        "v${appUpdate?.versionName ?: ""} available"
+                    } else {
+                        "v${BuildConfig.VERSION_NAME}"
+                    },
+                    tint = if (hasAppUpdate) MsRed else MsTextPrimary,
+                    onClick = {
+                        viewModel.checkForAppUpdate(manual = true)
+                        activeModal = "updates"
+                    }
+                )
                 HorizontalDivider(color = MsBorder)
                 ProfileMenuRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help & Support", null) {
                     activeModal = "help"
@@ -617,6 +643,91 @@ fun ProfileScreen(
             )
         }
 
+        "updates" -> {
+            AlertDialog(
+                onDismissRequest = { activeModal = null },
+                containerColor = MsBgSecondary,
+                title = {
+                    Text(
+                        text = if (hasAppUpdate) {
+                            "Update Available · v${appUpdate?.versionName}"
+                        } else {
+                            "Movie Room App Version"
+                        },
+                        color = MsTextPrimary
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MsTextSecondary
+                        )
+                        if (state.isCheckingUpdate) {
+                            Text("Checking Movie Room for the latest Android release…", color = MsTextSecondary)
+                        } else if (hasAppUpdate && appUpdate != null) {
+                            Text(
+                                text = "Latest: v${appUpdate.versionName} (Build ${appUpdate.versionCode})" +
+                                    (appUpdate.apkFileSizeFormatted?.let { " · $it" } ?: ""),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MsTextPrimary
+                            )
+                            if (appUpdate.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = appUpdate.releaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MsTextSecondary
+                                )
+                            }
+                            Text(
+                                text = "Tapping Update Now downloads the official APK. Android will ask you to confirm installation — your account and offline downloads remain intact.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MsTextSecondary
+                            )
+                        } else {
+                            Text(
+                                text = "You are running the latest available version of Movie Room.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MsSuccess
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (hasAppUpdate && appUpdate?.downloadUrl != null) {
+                        Button(
+                            onClick = {
+                                val targetUrl = appUpdate.downloadUrl
+                                activeModal = null
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                }.onFailure {
+                                    viewModel.showMessage("Open moviestream.uk/app in your browser to download the update.")
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MsRed)
+                        ) {
+                            Text("Update Now", color = MsTextPrimary)
+                        }
+                    } else {
+                        TextButton(onClick = { activeModal = null }) { Text("OK", color = MsRed) }
+                    }
+                },
+                dismissButton = {
+                    if (hasAppUpdate) {
+                        TextButton(onClick = { activeModal = null }) {
+                            Text("Later", color = MsTextSecondary)
+                        }
+                    }
+                }
+            )
+        }
+
         "help" -> {
             AlertDialog(
                 onDismissRequest = { activeModal = null },
@@ -625,7 +736,7 @@ fun ProfileScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Movie Room Customer Support (Uganda)", color = MsTextPrimary, fontWeight = FontWeight.Bold)
-                        Text("Website: https://movie-room-2.vercel.app", color = MsTextSecondary)
+                        Text("Official App Page: https://moviestream.uk/app", color = MsTextSecondary)
                         Text("Email: support@moviestream.ug", color = MsTextSecondary)
                         Text("Hours: Mon–Sat, 8:00 AM – 8:00 PM EAT", color = MsTextSecondary)
                     }

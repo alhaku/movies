@@ -10,6 +10,7 @@ import {
   Menu,
   Search,
   Shield,
+  Smartphone,
   Tags,
   User,
 } from "lucide-react";
@@ -31,6 +32,7 @@ const NAV = [
   { to: "/series", label: "Series", icon: ListVideo },
   { to: "/categories", label: "Categories", icon: FolderTree },
   { to: "/plans", label: "Plans", icon: Tags },
+  { to: "/app", label: "Android App", icon: Smartphone },
 ] as const;
 
 export function SiteHeader() {

@@ -1,5 +1,7 @@
 package com.moviestream.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,8 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.Notifications
@@ -59,11 +63,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.GenreSectionDto
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
@@ -246,6 +253,14 @@ fun HomeScreen(
             return
         }
 
+        val context = LocalContext.current
+        val availableUpdate = state.appUpdate?.takeIf {
+            it.updateAvailable &&
+                it.versionCode > BuildConfig.VERSION_CODE &&
+                !it.downloadUrl.isNullOrBlank() &&
+                !state.updateBannerDismissed
+        }
+
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
             onRefresh = { viewModel.pullToRefreshHome() },
@@ -256,6 +271,28 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(22.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (availableUpdate != null) {
+                    item(key = "app_update_banner") {
+                        UpdateAvailableBanner(
+                            update = availableUpdate,
+                            onUpdateNow = {
+                                val targetUrl = availableUpdate.downloadUrl ?: availableUpdate.downloadPageUrl
+                                if (!targetUrl.isNullOrBlank()) {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        viewModel.showMessage("Visit moviestream.uk/app in your browser to download the update.")
+                                    }
+                                }
+                            },
+                            onDismiss = { viewModel.dismissUpdateBanner() }
+                        )
+                    }
+                }
+
                 if (featured.isNotEmpty()) {
                     item(key = "hero") {
                         HeroBannerCarousel(
@@ -791,6 +828,102 @@ private fun PopularSeriesRow(
                     onClick = { onSeriesClick(s) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    update: AppUpdateResponse,
+    onUpdateNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MsBgSecondary)
+            .border(1.dp, MsRed.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MsRed.copy(alpha = 0.18f))
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SystemUpdate,
+                    contentDescription = null,
+                    tint = MsRed,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Update Available · v${update.versionName ?: update.versionCode}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MsTextPrimary
+                )
+                val meta = buildList {
+                    update.apkFileSizeFormatted?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    add("Keep your account & downloads")
+                }.joinToString(" · ")
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MsTextSecondary
+                )
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Dismiss update notice",
+                    tint = MsTextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        if (update.releaseNotes.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = update.releaseNotes,
+                style = MaterialTheme.typography.bodySmall,
+                color = MsTextSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Button(
+                onClick = onUpdateNow,
+                colors = ButtonDefaults.buttonColors(containerColor = MsRed),
+                shape = RoundedCornerShape(9.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text("Update Now", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                text = "Downloads official APK; Android will ask you to confirm installation.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MsTextSecondary,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

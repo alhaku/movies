@@ -2,6 +2,7 @@ package com.moviestream.app
 
 import com.google.gson.Gson
 import com.moviestream.app.data.model.AccountResponse
+import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.CatalogResponse
 import com.moviestream.app.data.model.DownloadAuthResponse
 import com.moviestream.app.data.model.PaymentActionResponse
@@ -161,5 +162,34 @@ class ModelsDeserializationTest {
         assertTrue(account.subscription.hasUnlimitedAccess)
         assertEquals(1, account.watchHistory.size)
         assertEquals(640, account.watchHistory[0].progressSeconds)
+    }
+
+    @Test
+    fun appUpdateResponse_parsesPublishedReleaseMetadata() {
+        val json = """
+            {
+              "available": true,
+              "updateAvailable": true,
+              "packageName": "com.moviestream.app",
+              "appName": "Movie Room",
+              "versionName": "2.1.0",
+              "versionCode": 3,
+              "releaseDate": "2026-11-23",
+              "apkFileSize": 28412928,
+              "apkFileSizeFormatted": "27.1 MB",
+              "releaseNotes": "Faster Bunny Stream playback and bug fixes",
+              "downloadUrl": "https://moviestream.uk/api/app/download",
+              "downloadPageUrl": "https://moviestream.uk/app"
+            }
+        """.trimIndent()
+
+        val update = gson.fromJson(json, AppUpdateResponse::class.java)
+        assertTrue(update.available)
+        assertTrue(update.updateAvailable)
+        assertEquals("com.moviestream.app", update.packageName)
+        assertEquals("2.1.0", update.versionName)
+        assertEquals(3, update.versionCode)
+        assertEquals("27.1 MB", update.apkFileSizeFormatted)
+        assertEquals("https://moviestream.uk/api/app/download", update.downloadUrl)
     }
 }

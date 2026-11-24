@@ -54,16 +54,18 @@ class ApiClient(
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private fun isPublicCatalogRequest(request: Request): Boolean {
+    private fun isPublicCacheableApiRequest(request: Request): Boolean {
         if (!request.method.equals("GET", ignoreCase = true)) return false
         val path = request.url.encodedPath
-        return path.endsWith("/api/mobile/catalog")
+        return path.endsWith("/api/mobile/catalog") || path.endsWith("/api/mobile/app-update")
     }
 
     private fun isPublicUnauthenticatedRoute(request: Request): Boolean {
         if (!request.method.equals("GET", ignoreCase = true)) return false
         val path = request.url.encodedPath
-        return path.endsWith("/api/mobile/catalog") || path.endsWith("/api/mobile/health")
+        return path.endsWith("/api/mobile/catalog") ||
+            path.endsWith("/api/mobile/app-update") ||
+            path.endsWith("/api/mobile/health")
     }
 
     private val authInterceptor = Interceptor { chain ->
@@ -72,8 +74,8 @@ class ApiClient(
             .header("Accept", "application/json")
             .header("User-Agent", USER_AGENT)
 
-        // Never attach Authorization headers to public catalog/health GET requests so HTTP caches
-        // stay safe and user JWTs are only sent to authenticated endpoints.
+        // Never attach Authorization headers to public catalog/update/health GET requests so
+        // Bunny CDN and local HTTP caches stay safe and user JWTs only hit private endpoints.
         if (!isPublicUnauthenticatedRoute(original)) {
             val token = tokenStore.accessToken
             if (!token.isNullOrBlank() && original.header("Authorization").isNullOrBlank()) {
@@ -83,7 +85,7 @@ class ApiClient(
 
         // Enforce strict no-cache on all non-public/authenticated requests (auth, account,
         // subscription status, payments, stream tickets, download links, preview heartbeats).
-        if (!isPublicCatalogRequest(original)) {
+        if (!isPublicCacheableApiRequest(original)) {
             builder.cacheControl(CacheControl.FORCE_NETWORK)
         }
 
@@ -92,21 +94,34 @@ class ApiClient(
 
     /**
      * Network interceptor guaranteeing private/auth/payment/streaming responses are NEVER persisted
-     * in OkHttp's HTTP disk cache, while allowing public GET /api/mobile/catalog responses to
-     * leverage server Cache-Control + ETag / 304 Not Modified revalidation.
+     * in OkHttp's HTTP disk cache, while allowing public GET /api/mobile/catalog and
+     * /api/mobile/app-update responses to leverage Bunny CDN Cache-Control + ETag / 304 revalidation.
      */
     private val cachePolicyNetworkInterceptor = Interceptor { chain ->
         val request = chain.request()
         val response = chain.proceed(request)
 
-        if (!isPublicCatalogRequest(request)) {
+        if (!isPublicCacheableApiRequest(request)) {
             return@Interceptor response.newBuilder()
                 .header("Cache-Control", "private, no-store, no-cache, must-revalidate")
+                .header("CDN-Cache-Control", "no-store")
                 .removeHeader("Pragma")
                 .build()
         }
 
-        response
+        // Preserve Bunny CDN / origin Cache-Control & ETag headers for public cacheable routes;
+        // remove legacy Pragma header so OkHttp honors Cache-Control cleanly.
+        val existingCc = response.header("Cache-Control")
+        if (existingCc.isNullOrBlank() && response.isSuccessful) {
+            return@Interceptor response.newBuilder()
+                .header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+                .removeHeader("Pragma")
+                .build()
+        }
+
+        response.newBuilder()
+            .removeHeader("Pragma")
+            .build()
     }
 
     /**
@@ -200,19 +215,43 @@ class ApiClient(
         .build()
 
     /**
+     * Network interceptor for public poster/backdrop/thumbnail image fetches.
+     * Respects Bunny CDN Cache-Control and ETag headers and applies a safe 7-day cache fallback
+     * only when an upstream image omits Cache-Control. Never caches error responses.
+     */
+    private val cdnImageCacheNetworkInterceptor = Interceptor { chain ->
+        val response = chain.proceed(chain.request())
+        if (!response.isSuccessful) {
+            return@Interceptor response.newBuilder()
+                .header("Cache-Control", "no-store")
+                .build()
+        }
+
+        val existingCc = response.header("Cache-Control")
+        val builder = response.newBuilder().removeHeader("Pragma")
+        if (existingCc.isNullOrBlank() || existingCc.contains("no-cache", ignoreCase = true)) {
+            builder.header("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+        }
+        builder.build()
+    }
+
+    /**
      * Public image HTTP client for Coil (posters, backdrops, episode thumbnails).
-     * Never sends Authorization headers and caches CDN-backed images on disk.
+     * Never sends Authorization or Cookie headers and caches Bunny CDN-backed images on disk.
      */
     val imageOkHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cache(imageHttpCache)
         .connectionPool(sharedConnectionPool)
         .addInterceptor { chain ->
             val req = chain.request().newBuilder()
+                .removeHeader("Authorization")
+                .removeHeader("Cookie")
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                 .build()
             chain.proceed(req)
         }
+        .addNetworkInterceptor(cdnImageCacheNetworkInterceptor)
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)

@@ -8,6 +8,23 @@ data class HealthResponse(
     val timestamp: String? = null
 )
 
+data class AppUpdateResponse(
+    val available: Boolean = false,
+    val updateAvailable: Boolean = false,
+    val packageName: String = "com.moviestream.app",
+    val appName: String = "Movie Room",
+    val versionName: String? = null,
+    val versionCode: Int = 0,
+    val releaseDate: String? = null,
+    val apkFileSize: Long = 0L,
+    val apkFileSizeFormatted: String? = null,
+    val releaseNotes: String = "",
+    val installationInstructions: String = "",
+    val downloadUrl: String? = null,
+    val downloadPageUrl: String? = null,
+    val updatedAt: String? = null
+)
+
 data class AuthRequest(
     val action: String,
     val identifier: String? = null,

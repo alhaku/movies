@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Logo } from "./Logo";
 
 const LINKS = [
+  { to: "/app", label: "Download Android App" },
   { to: "/about", label: "About Us" },
   { to: "/contact", label: "Contact Us" },
   { to: "/plans", label: "Subscription Plans" },

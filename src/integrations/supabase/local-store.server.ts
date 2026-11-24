@@ -35,6 +35,8 @@ interface LocalDbState {
   yocinema_sync_logs: Row[];
   yocinema_error_logs: Row[];
   yocinema_api_config: Row[];
+  android_app_releases: Row[];
+  android_apk_downloads: Row[];
 }
 
 function getDbFile() {
@@ -186,6 +188,8 @@ function createInitialState(): LocalDbState {
         updated_at: new Date().toISOString(),
       },
     ],
+    android_app_releases: [],
+    android_apk_downloads: [],
   };
 }
 
