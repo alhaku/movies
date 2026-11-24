@@ -224,6 +224,7 @@ export async function deleteR2Object(objectKey: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 let _pgClient: ReturnType<typeof postgres> | undefined;
+let _pgDisabled = false;
 let _schemaReadyPromise: Promise<boolean> | null = null;
 let _bucketChecked = false;
 
@@ -237,6 +238,7 @@ function isLocalDbHost(connectionString: string): boolean {
 }
 
 function getDirectPgClient(): ReturnType<typeof postgres> | null {
+  if (_pgDisabled) return null;
   const url = getDatabaseUrl();
   if (!url) return null;
   if (!_pgClient) {
@@ -244,34 +246,77 @@ function getDirectPgClient(): ReturnType<typeof postgres> | null {
       prepare: false,
       max: 4,
       idle_timeout: 20,
-      connect_timeout: 10,
+      connect_timeout: 6,
       ssl: isLocalDbHost(url) ? false : "require",
     });
   }
   return _pgClient;
 }
 
+async function disableDirectPgClient(): Promise<void> {
+  _pgDisabled = true;
+  const client = _pgClient;
+  _pgClient = undefined;
+  if (client) {
+    await client.end({ timeout: 2 }).catch(() => {});
+  }
+}
+
 /**
- * Ensures the `android_app_releases` and `android_apk_downloads` tables exist when
- * direct PostgreSQL (`DATABASE_URL`) is available. Cached once per process.
+ * Checks whether the Android release tables are already reachable via Supabase REST (`supabaseAdmin`).
+ * Only falls back to direct PostgreSQL (`DATABASE_URL`) once if the tables are missing in Supabase.
+ * If `DATABASE_URL` fails authentication or cannot connect, direct PG is disabled for the process
+ * without throwing or logging uncaught database errors, letting Supabase REST handle all requests.
  */
 export async function ensureAndroidAppSchema(): Promise<boolean> {
-  const sql = getDirectPgClient();
-  if (!sql) return false;
+  if (_pgDisabled) return false;
 
   if (!_schemaReadyPromise) {
     _schemaReadyPromise = (async () => {
+      // 1. Prefer Supabase HTTPS REST API whenever tables already exist (avoids dialing DATABASE_URL)
+      try {
+        const sb = await getUntypedSupabaseAdmin();
+        const probe = await sb.from("android_app_releases").select("id").limit(1);
+        if (!probe.error) {
+          return false;
+        }
+        if (!isMissingRelationError(probe.error)) {
+          return false;
+        }
+      } catch {
+        // Fall through to optional DATABASE_URL bootstrap attempt
+      }
+
+      // 2. Tables are missing in Supabase — try a one-time direct PG bootstrap if DATABASE_URL is valid
+      const sql = getDirectPgClient();
+      if (!sql) return false;
+
       try {
         await sql.unsafe(ANDROID_APP_SETUP_SQL);
+        // Trigger PostgREST schema cache reload so Supabase REST sees the new tables immediately
+        await sql.unsafe("NOTIFY pgrst, 'reload schema'").catch(() => {});
         return true;
-      } catch (err) {
-        console.warn("[AndroidApp] Could not auto-bootstrap PostgreSQL schema:", err);
-        _schemaReadyPromise = null;
+      } catch {
+        // DATABASE_URL credentials may be unset, expired, or mismatched (e.g. pooler auth_failed).
+        // Disable direct PG cleanly and fall back to Supabase REST + Admin SQL setup guidance.
+        await disableDirectPgClient();
         return false;
       }
     })();
   }
   return _schemaReadyPromise;
+}
+
+/** Test-only helper to reset cached schema bootstrap state. */
+export function _resetAndroidAppSchemaStateForTests(): void {
+  _pgDisabled = false;
+  _schemaReadyPromise = null;
+  _bucketChecked = false;
+  const client = _pgClient;
+  _pgClient = undefined;
+  if (client) {
+    void client.end({ timeout: 1 }).catch(() => {});
+  }
 }
 
 function mapReleaseRow(row: Record<string, unknown>): AndroidAppRelease {
@@ -330,6 +375,11 @@ function mapDownloadRow(row: Record<string, unknown>): AndroidApkDownloadRecord 
 }
 
 function isMissingRelationError(err: unknown): boolean {
+  const code =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  if (code === "PGRST205" || code === "42P01") return true;
   const msg =
     err && typeof err === "object" && "message" in err
       ? String((err as { message?: unknown }).message ?? "")
@@ -337,8 +387,10 @@ function isMissingRelationError(err: unknown): boolean {
   return (
     msg.includes("does not exist") ||
     msg.includes("Could not find the table") ||
+    msg.includes("schema cache") ||
     msg.includes("relation") ||
-    msg.includes("42P01")
+    msg.includes("42P01") ||
+    msg.includes("PGRST205")
   );
 }
 

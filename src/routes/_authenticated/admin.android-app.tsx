@@ -548,10 +548,10 @@ function AdminAndroidAppPage() {
               </h2>
               <p className="text-sm text-muted-foreground">
                 The <code className="text-foreground">android_app_releases</code> and{" "}
-                <code className="text-foreground">android_apk_downloads</code> tables do not exist
-                in Supabase yet, and <code className="text-foreground">DATABASE_URL</code> is not
-                configured for automatic setup. Run the SQL below once in your Supabase SQL Editor,
-                then click Refresh.
+                <code className="text-foreground">android_apk_downloads</code> tables have not been
+                created in Supabase yet (and automatic setup via{" "}
+                <code className="text-foreground">DATABASE_URL</code> is unavailable). Run the SQL
+                below once in your Supabase SQL Editor, then click Refresh.
               </p>
             </div>
           </div>

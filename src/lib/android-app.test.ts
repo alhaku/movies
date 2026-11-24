@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APK_ZIP_MAGIC_BYTES,
   buildApkDownloadFilename,
@@ -16,7 +16,12 @@ import {
   type AndroidApkDownloadRecord,
   type AndroidAppRelease,
 } from "./android-app-helpers";
-import { createR2PresignedUrl, getR2Config } from "./android-app.server";
+import {
+  _resetAndroidAppSchemaStateForTests,
+  createR2PresignedUrl,
+  ensureAndroidAppSchema,
+  getR2Config,
+} from "./android-app.server";
 import { applyResponseCachePolicy } from "@/server";
 
 describe("Android APK validation & sanitization", () => {
@@ -232,5 +237,35 @@ describe("Cloudflare R2 SigV4 signing & Bunny CDN cache headers", () => {
     const hbRes = applyResponseCachePolicy(hbReq, new Response("{}", { status: 200 }));
     expect(hbRes.headers.get("cache-control")).toContain("no-store");
     expect(hbRes.headers.get("cdn-cache-control")).toBe("no-store");
+  });
+});
+
+describe("Android App schema bootstrap resilience", () => {
+  const originalDatabaseUrl = process.env["DATABASE_URL"];
+
+  afterEach(() => {
+    _resetAndroidAppSchemaStateForTests();
+    vi.restoreAllMocks();
+    if (originalDatabaseUrl === undefined) {
+      delete process.env["DATABASE_URL"];
+    } else {
+      process.env["DATABASE_URL"] = originalDatabaseUrl;
+    }
+  });
+
+  it("prefers Supabase REST without throwing or logging PostgresError when DATABASE_URL is invalid", async () => {
+    _resetAndroidAppSchemaStateForTests();
+    // Point DATABASE_URL to a closed local port so any PG attempt would fail immediately
+    process.env["DATABASE_URL"] = "postgresql://postgres:wrongpass@127.0.0.1:1/postgres";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const first = await ensureAndroidAppSchema();
+    const second = await ensureAndroidAppSchema();
+
+    expect(first).toBe(false);
+    expect(second).toBe(false);
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });
