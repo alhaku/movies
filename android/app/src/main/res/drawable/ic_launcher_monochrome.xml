@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Material You monochrome silhouette (M ribbon frame + centered play triangle) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.94"
+        android:scaleY="0.94">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.88"
+            android:pathData="M28,36.2 C28,31.2 33.4,28.1 37.8,30.6 L54,40.2 L70.2,30.6 C74.6,28.1 80,31.2 80,36.2 L80,71.8 C80,76.8 74.6,79.9 70.2,77.4 L54,67.8 L37.8,77.4 C33.4,79.9 28,76.8 28,71.8 Z M37.6,39.4 L37.6,68.6 L47.2,62.9 L47.2,45.1 Z M70.4,39.4 L60.8,45.1 L60.8,62.9 L70.4,68.6 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M47.4,42.8 L64.8,52.4 C66.1,53.1 66.1,54.9 64.8,55.6 L47.4,65.2 C46.1,65.9 44.6,65.0 44.6,63.5 L44.6,44.5 C44.6,43.0 46.1,42.1 47.4,42.8 Z" />
+    </group>
+</vector>

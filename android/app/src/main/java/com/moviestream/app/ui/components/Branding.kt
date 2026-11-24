@@ -7,7 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,18 +59,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +80,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.moviestream.app.R
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -93,8 +88,6 @@ import com.moviestream.app.ui.theme.MsBorder
 import com.moviestream.app.ui.theme.MsCardBg
 import com.moviestream.app.ui.theme.MsGold
 import com.moviestream.app.ui.theme.MsRed
-import com.moviestream.app.ui.theme.MsRedBright
-import com.moviestream.app.ui.theme.MsRedDark
 import com.moviestream.app.ui.theme.MsRedGradient
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
@@ -104,60 +97,20 @@ import java.util.Locale
 fun formatUgx(amount: Int): String = Validators.formatUgx(amount)
 
 /**
- * Movie Room cinema emblem: rounded crimson frame with luminous play prism.
+ * Movie Room cinema emblem: vector obsidian dark-glass badge with crimson M film-ribbon
+ * and luminous play triangle (matching the native splash screen & adaptive launcher icon).
  */
 @Composable
 fun MovieStreamPlayIcon(
     modifier: Modifier = Modifier,
     size: Dp = 64.dp
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-
-        // Subtle crimson cinema halo behind emblem
-        drawRoundRect(
-            brush = Brush.radialGradient(
-                colors = listOf(MsRed.copy(alpha = 0.28f), Color.Transparent),
-                center = Offset(w / 2f, h / 2f),
-                radius = w * 0.65f
-            ),
-            size = Size(w, h)
-        )
-
-        // Rounded cinema screen border
-        drawRoundRect(
-            color = MsRed.copy(alpha = 0.32f),
-            topLeft = Offset(w * 0.08f, h * 0.12f),
-            size = Size(w * 0.84f, h * 0.76f),
-            cornerRadius = CornerRadius(w * 0.18f, w * 0.18f),
-            style = Stroke(width = w * 0.055f)
-        )
-
-        val path = Path().apply {
-            moveTo(w * 0.34f, h * 0.27f)
-            lineTo(w * 0.74f, h * 0.50f)
-            lineTo(w * 0.34f, h * 0.73f)
-            close()
-        }
-        drawPath(
-            path = path,
-            brush = Brush.linearGradient(
-                colors = listOf(MsRedBright, MsRed, MsRedDark),
-                start = Offset(w * 0.3f, h * 0.25f),
-                end = Offset(w * 0.75f, h * 0.75f)
-            )
-        )
-        drawPath(
-            path = path,
-            color = MsRedBright,
-            style = Stroke(
-                width = w * 0.05f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-    }
+    Image(
+        painter = painterResource(id = R.drawable.ic_brand_logo),
+        contentDescription = "Movie Room logo",
+        contentScale = ContentScale.Fit,
+        modifier = modifier.size(size)
+    )
 }
 
 /**

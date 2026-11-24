@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base Movie Room dark obsidian theme -->
+    <style name="Theme.MovieStream" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ms_bg_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <!-- Android 12+ & backward-compatible custom SplashScreen theme using the vector brand logo -->
+    <style name="Theme.MovieStream.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/ms_bg_primary</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/ms_bg_primary</item>
+        <item name="postSplashScreenTheme">@style/Theme.MovieStream</item>
+    </style>
+</resources>
