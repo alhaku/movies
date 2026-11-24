@@ -32,9 +32,13 @@ data class AuthRequest(
     val phone: String? = null,
     val password: String? = null,
     val fullName: String? = null,
+    val referralCode: String? = null,
     val refreshToken: String? = null,
     val currentPassword: String? = null,
-    val newPassword: String? = null
+    val newPassword: String? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val deviceType: String? = null
 )
 
 data class AuthResponse(
@@ -43,7 +47,8 @@ data class AuthResponse(
     val refreshToken: String = "",
     val needsEmailConfirmation: Boolean = false,
     val message: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val code: String? = null
 )
 
 data class GenreDto(
@@ -293,5 +298,125 @@ data class LocalDownloadItem(
     val progressPercent: Int = 0,
     val totalBytes: Long = 0L,
     val localUri: String? = null,
-    val failureReason: String? = null
+    val failureReason: String? = null,
+    val storageLocationLabel: String? = "Downloads/MovieRoom",
+    val destinationMode: String? = "DOWNLOADS_PUBLIC",
+    val customFolderTreeUri: String? = null,
+    val exportedToCustomFolder: Boolean = false
+) {
+    val safeLocationLabel: String
+        get() = storageLocationLabel?.takeIf { it.isNotBlank() } ?: "Downloads/MovieRoom"
+}
+
+// -----------------------------------------------------------------------------
+// Refer & Earn Rewards DTOs
+// -----------------------------------------------------------------------------
+
+data class ReferralStatsDto(
+    val totalReferrals: Int = 0,
+    val successfulSubscriptions: Int = 0,
+    val totalEarned: Int = 0,
+    val pendingRewards: Int = 0,
+    val reservedWithdrawals: Int = 0,
+    val totalWithdrawn: Int = 0,
+    val availableBalance: Int = 0
 )
+
+data class ReferralHistoryItemDto(
+    val id: String = "",
+    val referredUserLabel: String = "",
+    val registrationDate: String = "",
+    val subscriptionStatus: String = "registered",
+    val rewardAmount: Int = 0,
+    val currency: String = "UGX",
+    val rewardStatus: String = "awaiting_subscription",
+    val paymentDate: String? = null
+)
+
+data class ReferralWithdrawalDto(
+    val id: String = "",
+    @SerializedName("user_id") val userId: String = "",
+    val amount: Int = 0,
+    @SerializedName("payment_network") val paymentNetwork: String = "",
+    @SerializedName("phone_number") val phoneNumber: String = "",
+    val status: String = "pending",
+    @SerializedName("transaction_reference") val transactionReference: String? = null,
+    @SerializedName("admin_notes") val adminNotes: String? = null,
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("processed_at") val processedAt: String? = null
+)
+
+data class ReferralDashboardResponse(
+    val programEnabled: Boolean = true,
+    val withdrawalsEnabled: Boolean = true,
+    val rewardPerReferral: Int = 500,
+    val minimumWithdrawal: Int = 2000,
+    val currency: String = "UGX",
+    val referralCode: String = "",
+    val referralLink: String = "",
+    val whatsAppShareUrl: String = "",
+    val stats: ReferralStatsDto = ReferralStatsDto(),
+    val history: List<ReferralHistoryItemDto> = emptyList(),
+    val withdrawals: List<ReferralWithdrawalDto> = emptyList(),
+    val error: String? = null
+)
+
+data class ReferralActionRequest(
+    val action: String,
+    val amount: Int? = null,
+    val paymentNetwork: String? = null,
+    val phoneNumber: String? = null,
+    val code: String? = null
+)
+
+data class ReferralWithdrawResponse(
+    val ok: Boolean = false,
+    val withdrawal: ReferralWithdrawalDto? = null,
+    val availableBalance: Int = 0,
+    val error: String? = null
+)
+
+// -----------------------------------------------------------------------------
+// Maximum 3 Devices Per User & Device Management DTOs
+// -----------------------------------------------------------------------------
+
+data class DeviceItemDto(
+    val id: String = "",
+    val deviceName: String = "",
+    val deviceType: String = "Android",
+    val platform: String = "android",
+    val status: String = "active",
+    val registeredAt: String = "",
+    val lastActiveAt: String = "",
+    val isCurrentDevice: Boolean = false,
+    val blockedUntil: String? = null
+)
+
+data class DevicesListResponse(
+    val ok: Boolean = true,
+    val devices: List<DeviceItemDto> = emptyList(),
+    val activeCount: Int = 0,
+    val maxDevices: Int = 3,
+    val remainingSlots: Int = 3,
+    val summary: String = "",
+    val error: String? = null
+)
+
+data class DeviceActionRequest(
+    val action: String,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val deviceType: String? = null,
+    val deviceRecordId: String? = null,
+    val deviceSwapToken: String? = null
+)
+
+data class DeviceLimitBlockedError(
+    val error: String = "You have reached your 3-device limit. Remove an existing device to continue.",
+    val code: String = "DEVICE_LIMIT_REACHED",
+    val maxDevices: Int = 3,
+    val activeCount: Int = 3,
+    val devices: List<DeviceItemDto> = emptyList(),
+    val deviceSwapToken: String? = null
+)
+

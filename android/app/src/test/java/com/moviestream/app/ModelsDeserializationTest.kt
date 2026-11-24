@@ -1,11 +1,17 @@
 package com.moviestream.app
 
 import com.google.gson.Gson
+import com.moviestream.app.data.downloads.DownloadDestination
+import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.model.AccountResponse
 import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.CatalogResponse
+import com.moviestream.app.data.model.DeviceLimitBlockedError
+import com.moviestream.app.data.model.DevicesListResponse
 import com.moviestream.app.data.model.DownloadAuthResponse
+import com.moviestream.app.data.model.LocalDownloadItem
 import com.moviestream.app.data.model.PaymentActionResponse
+import com.moviestream.app.data.model.ReferralDashboardResponse
 import com.moviestream.app.data.model.StreamResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -191,5 +197,133 @@ class ModelsDeserializationTest {
         assertEquals(3, update.versionCode)
         assertEquals("27.1 MB", update.apkFileSizeFormatted)
         assertEquals("https://moviestream.uk/api/app/download", update.downloadUrl)
+    }
+
+    @Test
+    fun localDownloadItem_backwardsCompatibleWithLegacyJsonAndDownloadLocations() {
+        val legacyJson = """
+            {
+              "id": "dl-1",
+              "contentId": "mov-42",
+              "isEpisode": false,
+              "title": "Big Buck Bunny",
+              "subtitle": "2008 · 10 min",
+              "filename": "big-buck-bunny.mp4",
+              "downloadManagerId": 12,
+              "status": "completed",
+              "progressPercent": 100,
+              "totalBytes": 52428800
+            }
+        """.trimIndent()
+
+        val item = gson.fromJson(legacyJson, LocalDownloadItem::class.java)
+        assertEquals("Downloads/MovieRoom", item.safeLocationLabel)
+        assertFalse(item.exportedToCustomFolder)
+
+        assertEquals(DownloadLocationMode.DOWNLOADS_PUBLIC, DownloadLocationMode.fromStored(null))
+        assertEquals(DownloadLocationMode.MOVIES_PUBLIC, DownloadLocationMode.fromStored("MOVIES_PUBLIC"))
+        assertEquals(DownloadLocationMode.CUSTOM_FOLDER, DownloadLocationMode.fromStored("custom_folder"))
+
+        val customDest = DownloadDestination(
+            mode = DownloadLocationMode.CUSTOM_FOLDER,
+            customFolderUri = "content://com.android.externalstorage.documents/tree/primary%3AVideos",
+            customFolderLabel = "Internal Storage/Videos"
+        )
+        assertEquals("Internal Storage/Videos", customDest.displayLabel)
+    }
+
+    @Test
+    fun referralDashboardAndDevicesResponses_parseRealBackendContracts() {
+        val referralJson = """
+            {
+              "programEnabled": true,
+              "withdrawalsEnabled": true,
+              "rewardPerReferral": 500,
+              "minimumWithdrawal": 2000,
+              "currency": "UGX",
+              "referralCode": "YUSY2026",
+              "referralLink": "https://moviestream.uk/register?ref=YUSY2026",
+              "stats": {
+                "totalReferrals": 5,
+                "successfulSubscriptions": 4,
+                "totalEarned": 2000,
+                "pendingRewards": 0,
+                "availableBalance": 2000
+              },
+              "history": [
+                {
+                  "id": "ref-1",
+                  "referredUserLabel": "Sarah K***",
+                  "registrationDate": "2026-11-20T10:00:00Z",
+                  "subscriptionStatus": "subscribed",
+                  "rewardAmount": 500,
+                  "currency": "UGX",
+                  "rewardStatus": "approved",
+                  "paymentDate": "2026-11-20T10:15:00Z"
+                }
+              ],
+              "withdrawals": [
+                {
+                  "id": "wd-1",
+                  "user_id": "u-1",
+                  "amount": 2000,
+                  "payment_network": "MTN Mobile Money",
+                  "phone_number": "+256772123456",
+                  "status": "paid",
+                  "transaction_reference": "MOMO-998877",
+                  "created_at": "2026-11-21T12:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val dashboard = gson.fromJson(referralJson, ReferralDashboardResponse::class.java)
+        assertEquals("YUSY2026", dashboard.referralCode)
+        assertEquals(500, dashboard.rewardPerReferral)
+        assertEquals(2000, dashboard.stats.availableBalance)
+        assertEquals(1, dashboard.history.size)
+        assertEquals("Sarah K***", dashboard.history[0].referredUserLabel)
+        assertEquals("MOMO-998877", dashboard.withdrawals[0].transactionReference)
+
+        val devicesJson = """
+            {
+              "ok": true,
+              "activeCount": 2,
+              "maxDevices": 3,
+              "remainingSlots": 1,
+              "summary": "Your account is currently connected to 2 of 3 devices.",
+              "devices": [
+                {
+                  "id": "dev-1",
+                  "deviceName": "Samsung SM-S918B (Android 14)",
+                  "deviceType": "Android",
+                  "platform": "android",
+                  "status": "active",
+                  "registeredAt": "2026-11-20T09:00:00Z",
+                  "lastActiveAt": "2026-11-23T12:00:00Z",
+                  "isCurrentDevice": true
+                }
+              ]
+            }
+        """.trimIndent()
+        val devices = gson.fromJson(devicesJson, DevicesListResponse::class.java)
+        assertEquals(2, devices.activeCount)
+        assertEquals(3, devices.maxDevices)
+        assertEquals(1, devices.remainingSlots)
+        assertTrue(devices.devices[0].isCurrentDevice)
+
+        val blockedJson = """
+            {
+              "error": "You have reached your 3-device limit. Remove an existing device to continue.",
+              "code": "DEVICE_LIMIT_REACHED",
+              "maxDevices": 3,
+              "activeCount": 3,
+              "deviceSwapToken": "tok-123.sig-456",
+              "devices": []
+            }
+        """.trimIndent()
+        val blocked = gson.fromJson(blockedJson, DeviceLimitBlockedError::class.java)
+        assertEquals("DEVICE_LIMIT_REACHED", blocked.code)
+        assertEquals("tok-123.sig-456", blocked.deviceSwapToken)
     }
 }

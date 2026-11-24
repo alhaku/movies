@@ -6,6 +6,7 @@ import {
   mobileOptions,
   resolveMobileAssetUrl,
   resolveMobileBearerUser,
+  verifyMobileDeviceHeader,
 } from "@/lib/mobile-auth.server";
 
 type AccountActionBody = {
@@ -27,8 +28,10 @@ export const Route = createFileRoute("/api/mobile/account")({
       GET: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
-          return mobileJson({ error: "Authentication required" }, 401);
+          return mobileJson({ error: "Authentication required" }, 401, request);
         }
+        const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
+        if (deviceDenied) return deviceDenied;
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
@@ -179,8 +182,10 @@ export const Route = createFileRoute("/api/mobile/account")({
       POST: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
-          return mobileJson({ error: "Authentication required" }, 401);
+          return mobileJson({ error: "Authentication required" }, 401, request);
         }
+        const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
+        if (deviceDenied) return deviceDenied;
 
         let body: AccountActionBody = {};
         try {

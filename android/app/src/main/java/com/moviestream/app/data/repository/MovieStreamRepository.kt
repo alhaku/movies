@@ -1,6 +1,7 @@
 package com.moviestream.app.data.repository
 
 import com.google.gson.Gson
+import com.moviestream.app.data.local.DeviceIdentityProvider
 import com.moviestream.app.data.local.MovieStreamLocalDb
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.model.AccountActionRequest
@@ -10,6 +11,9 @@ import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
 import com.moviestream.app.data.model.CatalogResponse
+import com.moviestream.app.data.model.DeviceActionRequest
+import com.moviestream.app.data.model.DeviceLimitBlockedError
+import com.moviestream.app.data.model.DevicesListResponse
 import com.moviestream.app.data.model.DownloadAuthResponse
 import com.moviestream.app.data.model.HealthResponse
 import com.moviestream.app.data.model.MovieDto
@@ -17,6 +21,9 @@ import com.moviestream.app.data.model.PaymentActionRequest
 import com.moviestream.app.data.model.PaymentActionResponse
 import com.moviestream.app.data.model.PreviewBeatRequest
 import com.moviestream.app.data.model.PreviewBeatResponse
+import com.moviestream.app.data.model.ReferralActionRequest
+import com.moviestream.app.data.model.ReferralDashboardResponse
+import com.moviestream.app.data.model.ReferralWithdrawResponse
 import com.moviestream.app.data.model.SeriesDto
 import com.moviestream.app.data.model.StreamRequest
 import com.moviestream.app.data.model.StreamResponse
@@ -59,10 +66,15 @@ private class TtlLruCache<V>(
     }
 }
 
+class DeviceLimitException(
+    val blockInfo: DeviceLimitBlockedError
+) : IllegalStateException(blockInfo.error)
+
 class MovieStreamRepository(
     private val api: MovieStreamApi,
     private val tokenStore: TokenStore,
     private val localDb: MovieStreamLocalDb,
+    private val deviceIdentityProvider: DeviceIdentityProvider,
     private val clearHttpCache: () -> Unit = {}
 ) {
     private val gson = Gson()
@@ -105,7 +117,28 @@ class MovieStreamRepository(
     }
 
     suspend fun login(identifier: String, password: String): Result<AuthResponse> = runCatching {
-        val res = api.auth(AuthRequest(action = "login", identifier = identifier.trim(), password = password))
+        val res = api.auth(
+            AuthRequest(
+                action = "login",
+                identifier = identifier.trim(),
+                password = password,
+                deviceId = deviceIdentityProvider.getDeviceId(),
+                deviceName = deviceIdentityProvider.getDeviceName(),
+                deviceType = deviceIdentityProvider.getDeviceType()
+            )
+        )
+        if (res.code() == 403) {
+            val raw = runCatching { res.errorBody()?.string() }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val blocked = runCatching { gson.fromJson(raw, DeviceLimitBlockedError::class.java) }.getOrNull()
+                if (blocked != null && blocked.code == "DEVICE_LIMIT_REACHED") {
+                    throw DeviceLimitException(blocked)
+                }
+                val map = runCatching { gson.fromJson(raw, Map::class.java) }.getOrNull()
+                val err = map?.get("error") as? String
+                if (!err.isNullOrBlank()) error(err)
+            }
+        }
         val body = res.body()
         if (!res.isSuccessful || body == null || body.accessToken.isBlank()) {
             error(body?.error ?: extractError(res))
@@ -118,15 +151,21 @@ class MovieStreamRepository(
         fullName: String,
         email: String,
         phone: String,
-        password: String
+        password: String,
+        referralCode: String? = null
     ): Result<AuthResponse> = runCatching {
+        val cleanRef = referralCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val res = api.auth(
             AuthRequest(
                 action = "signup",
                 fullName = fullName.trim(),
                 email = email.trim(),
                 phone = phone.trim(),
-                password = password
+                password = password,
+                referralCode = cleanRef,
+                deviceId = deviceIdentityProvider.getDeviceId(),
+                deviceName = deviceIdentityProvider.getDeviceName(),
+                deviceType = deviceIdentityProvider.getDeviceType()
             )
         )
         val body = res.body()
@@ -163,7 +202,14 @@ class MovieStreamRepository(
         }
 
     suspend fun logout() {
-        runCatching { api.auth(AuthRequest(action = "logout")) }
+        runCatching {
+            api.auth(
+                AuthRequest(
+                    action = "logout",
+                    deviceId = deviceIdentityProvider.getDeviceId()
+                )
+            )
+        }
         tokenStore.clearSession()
         withContext(Dispatchers.IO) {
             runCatching { localDb.clearAccountCache() }
@@ -466,5 +512,70 @@ class MovieStreamRepository(
     suspend fun cancelSubscription(): Result<Unit> = runCatching {
         val res = api.paymentAction(PaymentActionRequest(action = "cancel"))
         if (!res.isSuccessful) error(extractError(res))
+    }
+
+    suspend fun getReferralDashboard(): Result<ReferralDashboardResponse> = runCatching {
+        val res = api.getReferralDashboard()
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(body?.error ?: extractError(res))
+        body
+    }
+
+    suspend fun requestReferralWithdrawal(
+        amountUgx: Int,
+        paymentNetwork: String,
+        phoneNumber: String
+    ): Result<ReferralWithdrawResponse> = runCatching {
+        val res = api.referralAction(
+            ReferralActionRequest(
+                action = "withdraw",
+                amount = amountUgx,
+                paymentNetwork = paymentNetwork,
+                phoneNumber = phoneNumber.trim()
+            )
+        )
+        val body = res.body()
+        if (!res.isSuccessful || body == null || !body.ok) {
+            error(body?.error ?: extractError(res))
+        }
+        body
+    }
+
+    suspend fun getMyDevices(): Result<DevicesListResponse> = runCatching {
+        val res = api.getDevices()
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(body?.error ?: extractError(res))
+        body
+    }
+
+    suspend fun removeOrRevokeDevice(
+        deviceRecordId: String,
+        action: String // "remove" | "revoke"
+    ): Result<DevicesListResponse> = runCatching {
+        val res = api.deviceAction(
+            DeviceActionRequest(
+                action = action,
+                deviceRecordId = deviceRecordId
+            )
+        )
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(body?.error ?: extractError(res))
+        body
+    }
+
+    suspend fun swapBlockedDeviceOnLogin(
+        deviceSwapToken: String,
+        deviceRecordId: String
+    ): Result<DevicesListResponse> = runCatching {
+        val res = api.deviceAction(
+            DeviceActionRequest(
+                action = "swap-device",
+                deviceSwapToken = deviceSwapToken,
+                deviceRecordId = deviceRecordId
+            )
+        )
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(body?.error ?: extractError(res))
+        body
     }
 }

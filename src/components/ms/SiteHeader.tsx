@@ -3,11 +3,13 @@ import { useEffect, useState } from "react";
 import {
   Clapperboard,
   FolderTree,
+  Gift,
   Home,
   LayoutDashboard,
   ListVideo,
   LogOut,
   Menu,
+  MonitorSmartphone,
   Search,
   Shield,
   Smartphone,
@@ -15,6 +17,7 @@ import {
   User,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { Logo } from "./Logo";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
@@ -24,6 +27,8 @@ import {
 import { useAuth } from "@/hooks/use-auth";
 import { PremiumCrown, usePremium } from "./Premium";
 import { supabase } from "@/integrations/supabase/client";
+import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
+import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -43,6 +48,7 @@ export function SiteHeader() {
   const close = () => setMenuOpen(false);
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
 
   useEffect(() => {
     const on = () => setScrolled(window.scrollY > 20);
@@ -52,6 +58,12 @@ export function SiteHeader() {
   }, []);
 
   async function signOut() {
+    try {
+      const deviceId = await getOrCreateWebDeviceId();
+      await revokeDeviceFn({ data: { deviceId } }).catch(() => {});
+    } catch {
+      // ignore
+    }
     await qc.cancelQueries();
     qc.clear();
     await supabase.auth.signOut();
@@ -102,6 +114,12 @@ export function SiteHeader() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => navigate({ to: "/account" })}>
                   <LayoutDashboard className="mr-2 size-4" /> My account
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => navigate({ to: "/account", search: { tab: "referrals" } })}>
+                  <Gift className="mr-2 size-4 text-primary" /> Refer &amp; Earn
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => navigate({ to: "/account", search: { tab: "devices" } })}>
+                  <MonitorSmartphone className="mr-2 size-4" /> My Devices
                 </DropdownMenuItem>
                 {isAdmin && (
                   <DropdownMenuItem onClick={() => navigate({ to: "/admin" })}>
@@ -171,6 +189,24 @@ export function SiteHeader() {
                     >
                       <LayoutDashboard className="size-4 shrink-0" />
                       My account
+                    </Link>
+                    <Link
+                      onClick={close}
+                      to="/account"
+                      search={{ tab: "referrals" }}
+                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <Gift className="size-4 shrink-0 text-primary" />
+                      Refer &amp; Earn
+                    </Link>
+                    <Link
+                      onClick={close}
+                      to="/account"
+                      search={{ tab: "devices" }}
+                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <MonitorSmartphone className="size-4 shrink-0" />
+                      My Devices
                     </Link>
                     {isAdmin && (
                       <Link

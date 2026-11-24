@@ -1,6 +1,6 @@
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import { useState } from "react";
-import { BarChart3, Clapperboard, CreditCard, FolderTree, Home, ListVideo, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Smartphone, Tags, Users } from "lucide-react";
+import { BarChart3, Clapperboard, CreditCard, FolderTree, Gift, Home, ListVideo, Menu, MonitorSmartphone, PanelLeftClose, PanelLeftOpen, RefreshCw, Smartphone, Tags, Users } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
@@ -23,6 +23,8 @@ const NAV = [
   { to: "/admin/users", label: "Users", icon: Users },
   { to: "/admin/payments", label: "Payments", icon: CreditCard },
   { to: "/admin/plans", label: "Plans", icon: Tags },
+  { to: "/admin/referrals", label: "Referral Management", icon: Gift },
+  { to: "/admin/devices", label: "Device Management", icon: MonitorSmartphone },
   { to: "/admin/yocinema", label: "YOCINEMA API", icon: RefreshCw },
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;

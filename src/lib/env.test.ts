@@ -6,6 +6,11 @@ import {
   getServerEnv,
   hydrateRuntimeEnv,
 } from "./env.server";
+import {
+  formatDrizzleConnectionError,
+  getDatabaseUrl,
+  normalizeDatabaseUrl,
+} from "./db.server";
 
 describe("Server environment configuration helpers", () => {
   it("reads trimmed server environment variables, strips accidental outer quotes, and ignores blank strings", () => {
@@ -90,5 +95,47 @@ describe("Server environment configuration helpers", () => {
     expect(summary.SUPABASE_SERVICE_ROLE_KEY).toBe(true);
     expect(summary.MARZPAY_API_KEY).toBe(false);
     expect(JSON.stringify(summary)).not.toContain("super-secret-value");
+  });
+
+  it("normalizes DATABASE_URL quotes, special password chars, and Supavisor pooler usernames", () => {
+    expect(
+      normalizeDatabaseUrl(
+        '"postgresql://postgres:p@ss#word?1@aws-0-eu-west-2.pooler.supabase.com:6543/postgres"',
+        "cbeqcxecafbuzupjoppj",
+      ),
+    ).toBe(
+      "postgresql://postgres.cbeqcxecafbuzupjoppj:p%40ss%23word%3F1@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+    );
+
+    expect(
+      getDatabaseUrl({
+        SUPABASE_URL: "https://cbeqcxecafbuzupjoppj.supabase.co",
+        DATABASE_URL: "copy postgresql://postgres:mysecret@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+      }),
+    ).toBe("postgresql://postgres.cbeqcxecafbuzupjoppj:mysecret@aws-0-eu-west-2.pooler.supabase.com:6543/postgres");
+  });
+
+  it("formats actionable, secret-free Drizzle connection diagnostics", () => {
+    const placeholderErr = formatDrizzleConnectionError(
+      new Error("password authentication failed"),
+      "postgresql://postgres:[YOUR-PASSWORD]@db.projref.supabase.co:5432/postgres",
+    );
+    expect(placeholderErr).toContain("[YOUR-PASSWORD]");
+
+    const authErr = formatDrizzleConnectionError(
+      new Error('password authentication failed for user "postgres"'),
+      "postgresql://postgres:topsecret999@db.projref.supabase.co:5432/postgres",
+    );
+    expect(authErr).toContain("Password authentication failed");
+    expect(authErr).toContain("Transaction Pooler URI");
+    expect(authErr).not.toContain("topsecret999");
+
+    const ipv6Err = formatDrizzleConnectionError(
+      new Error("getaddrinfo ENOTFOUND db.projref.supabase.co"),
+      "postgresql://postgres:topsecret999@db.projref.supabase.co:5432/postgres",
+    );
+    expect(ipv6Err).toContain("IPv6-only");
+    expect(ipv6Err).toContain("pooler.supabase.com:6543");
+    expect(ipv6Err).not.toContain("topsecret999");
   });
 });

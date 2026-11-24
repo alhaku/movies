@@ -29,8 +29,11 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
@@ -68,6 +71,7 @@ import coil.compose.AsyncImage
 import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.WatchHistoryEntryDto
+import com.moviestream.app.ui.components.DownloadLocationDialog
 import com.moviestream.app.ui.components.formatUgx
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -91,6 +95,8 @@ fun ProfileScreen(
     viewModel: AppViewModel,
     onOpenDownloads: () -> Unit,
     onOpenPlans: () -> Unit,
+    onOpenReferAndEarn: () -> Unit,
+    onOpenMyDevices: () -> Unit,
     onResumeHistory: (WatchHistoryEntryDto) -> Unit,
     onOpenMovie: (MovieDto) -> Unit,
     onLoggedOut: () -> Unit
@@ -261,6 +267,21 @@ fun ProfileScreen(
                     title = "Subscription Details",
                     trailingText = if (sub.hasUnlimitedAccess) (sub.planName ?: "Active") else "Free",
                     onClick = onOpenPlans
+                )
+                HorizontalDivider(color = MsBorder)
+                ProfileMenuRow(
+                    icon = Icons.Outlined.CardGiftcard,
+                    title = "Refer & Earn",
+                    trailingText = state.referralDashboard?.let { formatUgx(it.stats.availableBalance) } ?: "Earn UGX",
+                    tint = MsGold,
+                    onClick = onOpenReferAndEarn
+                )
+                HorizontalDivider(color = MsBorder)
+                ProfileMenuRow(
+                    icon = Icons.Outlined.Devices,
+                    title = "My Devices",
+                    trailingText = state.myDevices?.let { "${it.activeCount}/${it.maxDevices}" } ?: "Max 3",
+                    onClick = onOpenMyDevices
                 )
                 HorizontalDivider(color = MsBorder)
                 ProfileMenuRow(Icons.Outlined.ReceiptLong, "Payment History", "${state.account.payments.size}") {
@@ -453,6 +474,38 @@ fun ProfileScreen(
                             checked = state.downloadNotificationsEnabled,
                             onCheckedChange = { viewModel.setDownloadNotificationsEnabled(it) }
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MsCardBg)
+                                .border(1.dp, MsBorder, RoundedCornerShape(10.dp))
+                                .clickable { activeModal = "download_location" }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MsRed,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Download File Location", color = MsTextPrimary, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = state.activeDownloadLocationLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MsTextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = MsTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Preferred Streaming Quality", style = MaterialTheme.typography.labelMedium, color = MsTextSecondary)
                             Row(
@@ -494,6 +547,18 @@ fun ProfileScreen(
                 confirmButton = {
                     TextButton(onClick = { activeModal = null }) { Text("Done", color = MsRed) }
                 }
+            )
+        }
+
+        "download_location" -> {
+            DownloadLocationDialog(
+                currentMode = state.downloadLocationMode,
+                customFolderUri = state.customDownloadFolderUri,
+                customFolderLabel = state.customDownloadFolderLabel,
+                onSelectPreset = { mode -> viewModel.setDownloadLocationMode(mode) },
+                onSelectCustomFolder = { uri, label -> viewModel.setCustomDownloadFolder(uri, label) },
+                onError = { msg -> viewModel.showMessage(msg) },
+                onDismiss = { activeModal = "settings" }
             )
         }
 

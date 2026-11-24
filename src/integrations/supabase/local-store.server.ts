@@ -37,6 +37,15 @@ interface LocalDbState {
   yocinema_api_config: Row[];
   android_app_releases: Row[];
   android_apk_downloads: Row[];
+  referral_codes: Row[];
+  referrals: Row[];
+  referral_rewards: Row[];
+  referral_withdrawals: Row[];
+  referral_settings: Row[];
+  referral_audit_logs: Row[];
+  user_devices: Row[];
+  device_settings: Row[];
+  device_events: Row[];
 }
 
 function getDbFile() {
@@ -190,6 +199,36 @@ function createInitialState(): LocalDbState {
     ],
     android_app_releases: [],
     android_apk_downloads: [],
+    referral_codes: [],
+    referrals: [],
+    referral_rewards: [],
+    referral_withdrawals: [],
+    referral_settings: [
+      {
+        id: "default",
+        is_enabled: true,
+        reward_amount: 500,
+        currency: "UGX",
+        minimum_withdrawal: 2000,
+        withdrawals_enabled: true,
+        qualifying_subscription_plans: [],
+        first_subscription_only: true,
+        manual_review_required: false,
+        campaign_start_date: null,
+        campaign_end_date: null,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    referral_audit_logs: [],
+    user_devices: [],
+    device_settings: [
+      {
+        id: "default",
+        max_devices_per_user: 3,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    device_events: [],
   };
 }
 

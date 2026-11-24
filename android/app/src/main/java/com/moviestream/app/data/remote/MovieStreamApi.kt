@@ -17,6 +17,11 @@ import com.moviestream.app.data.model.PreviewBeatResponse
 import com.moviestream.app.data.model.SeriesDetailResponse
 import com.moviestream.app.data.model.StreamRequest
 import com.moviestream.app.data.model.StreamResponse
+import com.moviestream.app.data.model.DeviceActionRequest
+import com.moviestream.app.data.model.DevicesListResponse
+import com.moviestream.app.data.model.ReferralActionRequest
+import com.moviestream.app.data.model.ReferralDashboardResponse
+import com.moviestream.app.data.model.ReferralWithdrawResponse
 import com.moviestream.app.data.model.ViewingAccessStatusDto
 import retrofit2.Response
 import retrofit2.http.Body
@@ -81,4 +86,16 @@ interface MovieStreamApi {
 
     @POST("api/mobile/payments")
     suspend fun paymentAction(@Body request: PaymentActionRequest): Response<PaymentActionResponse>
+
+    @GET("api/mobile/referrals")
+    suspend fun getReferralDashboard(): Response<ReferralDashboardResponse>
+
+    @POST("api/mobile/referrals")
+    suspend fun referralAction(@Body request: ReferralActionRequest): Response<ReferralWithdrawResponse>
+
+    @GET("api/mobile/devices")
+    suspend fun getDevices(): Response<DevicesListResponse>
+
+    @POST("api/mobile/devices")
+    suspend fun deviceAction(@Body request: DeviceActionRequest): Response<DevicesListResponse>
 }

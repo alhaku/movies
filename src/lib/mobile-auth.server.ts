@@ -38,7 +38,7 @@ export function buildPhoneLookupCandidates(raw: string): string[] {
 
 function buildCorsHeaders(request?: Request): Record<string, string> {
   const headers: Record<string, string> = {
-    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-headers": "authorization, content-type, x-device-id",
     "access-control-allow-methods": "GET, POST, OPTIONS",
   };
   const reqOrigin = request?.headers.get("origin");
@@ -284,4 +284,27 @@ export async function resolveMobileBearerUser(request: Request): Promise<MobileA
     email,
     token,
   };
+}
+
+/**
+ * If the client sent an `X-Device-Id` header, verifies on the backend that the device
+ * has not been remotely logged out or blocked by the user or an admin.
+ */
+export async function verifyMobileDeviceHeader(
+  request: Request,
+  userId: string,
+): Promise<Response | null> {
+  const deviceId = request.headers.get("x-device-id")?.trim();
+  if (!deviceId) return null;
+  const { verifyActiveDeviceSessionServer } = await import("@/lib/devices.server");
+  const check = await verifyActiveDeviceSessionServer({ userId, deviceId });
+  if (check.valid) return null;
+  return mobileJson(
+    {
+      error: check.message ?? "This device session was revoked. Please sign in again.",
+      code: check.reason === "blocked" ? "DEVICE_BLOCKED" : "DEVICE_REVOKED",
+    },
+    403,
+    request,
+  );
 }

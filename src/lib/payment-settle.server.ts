@@ -6,7 +6,7 @@ export async function settlePayment(paymentId: string) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: payment, error } = await supabaseAdmin
     .from("payments")
-    .select("*, subscription_plans(duration_days, name)")
+    .select("*, subscription_plans(duration_days, name, code)")
     .eq("id", paymentId)
     .single();
   if (error || !payment) throw new Error("Payment not found");
@@ -43,19 +43,23 @@ export async function settlePayment(paymentId: string) {
     .order("expires_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  const planRow = payment.subscription_plans as { duration_days: number; name: string } | null;
+  const planRow = payment.subscription_plans as { duration_days: number; name: string; code?: string } | null;
   const days = planRow?.duration_days ?? 30;
   const { startsAt, expiresAt } = computeSubscriptionPeriod(latest ? new Date(latest.expires_at) : null, new Date(), days);
-  const { error: subError } = await supabaseAdmin.from("subscriptions").insert({
-    user_id: payment.user_id,
-    plan_id: payment.plan_id,
-    payment_id: payment.id,
-    plan_name: planRow?.name ?? "",
-    price_ugx: payment.amount_ugx,
-    duration_days: days,
-    starts_at: startsAt.toISOString(),
-    expires_at: expiresAt.toISOString(),
-  });
+  const { data: insertedSub, error: subError } = await supabaseAdmin
+    .from("subscriptions")
+    .insert({
+      user_id: payment.user_id,
+      plan_id: payment.plan_id,
+      payment_id: payment.id,
+      plan_name: planRow?.name ?? "",
+      price_ugx: payment.amount_ugx,
+      duration_days: days,
+      starts_at: startsAt.toISOString(),
+      expires_at: expiresAt.toISOString(),
+    })
+    .select("id")
+    .maybeSingle();
   if (subError && subError.code !== "23505") {
     console.error("[MarzPay] Failed to activate subscription after confirmed payment", {
       paymentId: payment.id,
@@ -63,5 +67,26 @@ export async function settlePayment(paymentId: string) {
     });
     throw new Error("Payment confirmed but subscription activation failed; retrying.");
   }
+
+  // Issue referral reward ONLY after MarzPay confirms payment and subscription is activated.
+  if (insertedSub?.id) {
+    try {
+      const { processReferralRewardForSubscription } = await import("./referrals.server");
+      await processReferralRewardForSubscription({
+        referredUserId: payment.user_id,
+        subscriptionId: insertedSub.id,
+        paymentId: payment.id,
+        planId: payment.plan_id,
+        planCode: planRow?.code ?? null,
+        paymentStatus: "successful",
+      });
+    } catch (refErr) {
+      console.error("[Referrals] Non-fatal referral reward processing error after settlement", {
+        paymentId: payment.id,
+        message: refErr instanceof Error ? refErr.message : String(refErr),
+      });
+    }
+  }
+
   return "successful";
 }

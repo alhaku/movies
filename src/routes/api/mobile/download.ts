@@ -9,6 +9,7 @@ import {
   mobileOptions,
   resolveMobileAssetUrl,
   resolveMobileBearerUser,
+  verifyMobileDeviceHeader,
 } from "@/lib/mobile-auth.server";
 
 export const Route = createFileRoute("/api/mobile/download")({
@@ -20,6 +21,8 @@ export const Route = createFileRoute("/api/mobile/download")({
         if (!authUser) {
           return mobileJson({ ok: false, error: "Authentication required" }, 401, request);
         }
+        const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
+        if (deviceDenied) return deviceDenied;
 
         let body: { movieId?: string; episodeId?: string } = {};
         try {

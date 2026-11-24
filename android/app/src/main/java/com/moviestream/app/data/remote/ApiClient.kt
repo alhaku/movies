@@ -3,6 +3,7 @@ package com.moviestream.app.data.remote
 import android.content.Context
 import com.google.gson.Gson
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.local.DeviceIdentityProvider
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
@@ -25,7 +26,9 @@ import java.util.concurrent.TimeUnit
 
 class ApiClient(
     context: Context,
-    private val tokenStore: TokenStore
+    private val tokenStore: TokenStore,
+    private val deviceIdentityProvider: DeviceIdentityProvider,
+    private val onDeviceRevoked: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val gson = Gson()
@@ -74,22 +77,42 @@ class ApiClient(
             .header("Accept", "application/json")
             .header("User-Agent", USER_AGENT)
 
-        // Never attach Authorization headers to public catalog/update/health GET requests so
-        // Bunny CDN and local HTTP caches stay safe and user JWTs only hit private endpoints.
+        // Never attach Authorization or X-Device-Id headers to public catalog/update/health GET requests
+        // so Bunny CDN and local HTTP caches stay safe and user JWTs only hit private endpoints.
         if (!isPublicUnauthenticatedRoute(original)) {
             val token = tokenStore.accessToken
             if (!token.isNullOrBlank() && original.header("Authorization").isNullOrBlank()) {
                 builder.header("Authorization", "Bearer $token")
             }
+            if (original.header("X-Device-Id").isNullOrBlank()) {
+                builder.header("X-Device-Id", deviceIdentityProvider.getDeviceId())
+            }
         }
 
         // Enforce strict no-cache on all non-public/authenticated requests (auth, account,
-        // subscription status, payments, stream tickets, download links, preview heartbeats).
+        // subscription status, payments, stream tickets, download links, preview heartbeats,
+        // referrals, and device management).
         if (!isPublicCacheableApiRequest(original)) {
             builder.cacheControl(CacheControl.FORCE_NETWORK)
         }
 
-        chain.proceed(builder.build())
+        val response = chain.proceed(builder.build())
+
+        // If the backend rejects this device because it was remotely logged out or blocked,
+        // immediately clear the local session and notify the ViewModel.
+        if (response.code == 403 && !isPublicUnauthenticatedRoute(original)) {
+            val peeked = runCatching { response.peekBody(8192).string() }.getOrNull().orEmpty()
+            if (peeked.contains("DEVICE_REVOKED") || peeked.contains("DEVICE_BLOCKED")) {
+                tokenStore.clearSession()
+                val errMsg = runCatching {
+                    val map = gson.fromJson(peeked, Map::class.java)
+                    (map?.get("error") as? String) ?: "This device was logged out remotely."
+                }.getOrDefault("This device was logged out remotely.")
+                onDeviceRevoked(errMsg)
+            }
+        }
+
+        response
     }
 
     /**
@@ -126,7 +149,7 @@ class ApiClient(
 
     /**
      * Automatically refreshes expired Supabase JWTs on HTTP 401 across every authenticated endpoint
-     * (account, stream, preview beat, downloads, watchlist, progress, and MarzPay payments).
+     * (account, stream, preview beat, downloads, watchlist, progress, referrals, devices, and MarzPay payments).
      */
     private val tokenAuthenticator = Authenticator { _: Route?, response: Response ->
         val path = response.request.url.encodedPath
@@ -168,18 +191,27 @@ class ApiClient(
 
     private fun performTokenRefresh(refreshToken: String): String? {
         return runCatching {
-            val payload = gson.toJson(AuthRequest(action = "refresh", refreshToken = refreshToken))
+            val payload = gson.toJson(
+                AuthRequest(
+                    action = "refresh",
+                    refreshToken = refreshToken,
+                    deviceId = deviceIdentityProvider.getDeviceId(),
+                    deviceName = deviceIdentityProvider.getDeviceName(),
+                    deviceType = deviceIdentityProvider.getDeviceType()
+                )
+            )
             val req = Request.Builder()
                 .url("${BuildConfig.API_BASE_URL}api/mobile/auth")
                 .header("Accept", "application/json")
                 .header("User-Agent", USER_AGENT)
+                .header("X-Device-Id", deviceIdentityProvider.getDeviceId())
                 .cacheControl(CacheControl.FORCE_NETWORK)
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
             refreshClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
-                    if (res.code == 401) {
+                    if (res.code == 401 || res.code == 403) {
                         tokenStore.clearSession()
                     }
                     return null

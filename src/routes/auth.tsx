@@ -1,8 +1,11 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
+import { CheckCircle2, Gift } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AuthShell } from "@/components/ms/AuthShell";
+import { DeviceLimitBlockedCard } from "@/components/ms/MyDevicesPanel";
 import { PasswordInput } from "@/components/ms/PasswordInput";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +13,16 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/use-auth";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
+import { normalizeReferralCode } from "@/lib/referral-rules";
+import { claimReferralAtSignupFn, validateReferralCodeFn } from "@/lib/referrals.functions";
+import { registerOrVerifyDeviceFn, removeMyDeviceFn } from "@/lib/devices.functions";
+import type { PublicDeviceItem } from "@/lib/devices.server";
+import {
+  getOrCreateWebDeviceId,
+  getWebDeviceInfo,
+  readPendingReferralCode,
+  savePendingReferralCode,
+} from "@/lib/web-device-id";
 
 function safeRedirect(r: unknown) {
   if (typeof r !== "string") return undefined;
@@ -23,10 +36,16 @@ function safeRedirect(r: unknown) {
 }
 
 export const Route = createFileRoute("/auth")({
-  validateSearch: (s: Record<string, unknown>): { redirect?: string | undefined; mode?: string | undefined } => ({
-    redirect: safeRedirect(s["redirect"]),
-    mode: s["mode"] === "register" ? "register" : undefined,
-  }),
+  validateSearch: (
+    s: Record<string, unknown>,
+  ): { redirect?: string | undefined; mode?: string | undefined; ref?: string | undefined } => {
+    const ref = typeof s["ref"] === "string" ? normalizeReferralCode(s["ref"]) : "";
+    return {
+      redirect: safeRedirect(s["redirect"]),
+      mode: s["mode"] === "register" || Boolean(ref) ? "register" : undefined,
+      ref: ref || undefined,
+    };
+  },
   head: () => ({
     meta: [
       { title: "Login or Register — MovieStream" },
@@ -47,11 +66,131 @@ function AuthPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
+
+  // Referral code state
+  const [referralCodeInput, setReferralCodeInput] = useState<string>(
+    () => search.ref || readPendingReferralCode(),
+  );
+  const [referralHint, setReferralHint] = useState<string | null>(null);
+
+  // 3-Device limit state when a 4th device is blocked on login
+  const [deviceBlocked, setDeviceBlocked] = useState<{
+    message: string;
+    maxDevices: number;
+    devices: PublicDeviceItem[];
+  } | null>(null);
+  const [removingDeviceId, setRemovingDeviceId] = useState<string | null>(null);
+  const [checkingDeviceGate, setCheckingDeviceGate] = useState(false);
+
+  const validateRefFn = useServerFn(validateReferralCodeFn);
+  const claimRefFn = useServerFn(claimReferralAtSignupFn);
+  const registerDeviceFn = useServerFn(registerOrVerifyDeviceFn);
+  const removeDeviceFn = useServerFn(removeMyDeviceFn);
+
   const dest = search.redirect ?? "/";
 
   useEffect(() => {
-    if (!loading && user) navigate({ to: dest, replace: true });
-  }, [user, loading, dest, navigate]);
+    if (search.ref) {
+      setReferralCodeInput(search.ref);
+      savePendingReferralCode(search.ref);
+    }
+  }, [search.ref]);
+
+  useEffect(() => {
+    const clean = normalizeReferralCode(referralCodeInput);
+    if (clean.length < 4) {
+      setReferralHint(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      validateRefFn({ data: { code: clean } })
+        .then((res) => {
+          if (cancelled) return;
+          if (res.valid) {
+            setReferralHint(
+              res.referrerHint
+                ? `Valid invite code from ${res.referrerHint}`
+                : "Valid Movie Room referral code",
+            );
+          } else {
+            setReferralHint(null);
+          }
+        })
+        .catch(() => {});
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [referralCodeInput, validateRefFn]);
+
+  useEffect(() => {
+    if (!loading && user && !deviceBlocked && !checkingDeviceGate && !busy) {
+      navigate({ to: dest, replace: true });
+    }
+  }, [user, loading, dest, navigate, deviceBlocked, checkingDeviceGate, busy]);
+
+  async function enforceWebDeviceRegistration(): Promise<boolean> {
+    setCheckingDeviceGate(true);
+    try {
+      const deviceId = await getOrCreateWebDeviceId();
+      const info = getWebDeviceInfo();
+      const res = await registerDeviceFn({
+        data: {
+          deviceId,
+          deviceName: info.deviceName,
+          deviceType: info.deviceType,
+          platform: "web",
+        },
+      });
+      if (res.allowed) {
+        setDeviceBlocked(null);
+        return true;
+      }
+      if (res.code === "DEVICE_BLOCKED") {
+        await supabase.auth.signOut().catch(() => {});
+        setFormError(res.message);
+        toast.error(res.message);
+        return false;
+      }
+      setDeviceBlocked({
+        message: res.message,
+        maxDevices: res.maxDevices,
+        devices: res.devices,
+      });
+      return false;
+    } catch {
+      // Do not lock out users on transient network errors
+      return true;
+    } finally {
+      setCheckingDeviceGate(false);
+    }
+  }
+
+  async function onRemoveBlockedDevice(deviceRecordId: string) {
+    setRemovingDeviceId(deviceRecordId);
+    try {
+      await removeDeviceFn({
+        data: { deviceRecordId, action: "remove" },
+      });
+      toast.success("Device removed. Connecting this device…");
+      const allowed = await enforceWebDeviceRegistration();
+      if (allowed) {
+        toast.success("Welcome back!");
+        navigate({ to: dest, replace: true });
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not remove device.");
+    } finally {
+      setRemovingDeviceId(null);
+    }
+  }
+
+  async function onCancelDeviceLimit() {
+    setDeviceBlocked(null);
+    await supabase.auth.signOut().catch(() => {});
+  }
 
   async function onResendConfirmation(email: string) {
     setResending(true);
@@ -78,6 +217,7 @@ function AuthPage() {
     const email = String(f.get("email")).trim();
     const password = String(f.get("password"));
     setBusy(true);
+    setCheckingDeviceGate(true);
     try {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
@@ -92,12 +232,17 @@ function AuthPage() {
         toast.error(msg);
         return;
       }
-      toast.success("Welcome back!");
+      const allowed = await enforceWebDeviceRegistration();
+      if (allowed) {
+        toast.success("Welcome back!");
+        navigate({ to: dest, replace: true });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not reach authentication server.";
       setFormError(msg);
       toast.error(msg);
     } finally {
+      setCheckingDeviceGate(false);
       setBusy(false);
     }
   }
@@ -111,6 +256,7 @@ function AuthPage() {
     const email = String(f.get("email")).trim();
     const phone = normaliseUgPhone(String(f.get("phone")));
     const password = String(f.get("password"));
+    const cleanRef = normalizeReferralCode(referralCodeInput);
     const fail = (m: string) => {
       setFormError(m);
       toast.error(m);
@@ -121,26 +267,55 @@ function AuthPage() {
     if (password !== String(f.get("confirm"))) return fail("Passwords don't match");
 
     setBusy(true);
+    setCheckingDeviceGate(true);
     try {
+      if (cleanRef) savePendingReferralCode(cleanRef);
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
-        options: { emailRedirectTo: window.location.origin + dest, data: { full_name, phone } },
+        options: {
+          emailRedirectTo: window.location.origin + dest,
+          data: { full_name, phone, ...(cleanRef ? { referral_code: cleanRef } : {}) },
+        },
       });
       if (error) {
         fail(error.message);
         return;
       }
       if (data.session) {
-        toast.success("Account created! Welcome to MovieStream.");
+        if (cleanRef) {
+          await claimRefFn({ data: { referralCode: cleanRef, phone } }).catch(() => {});
+          savePendingReferralCode(null);
+        }
+        const allowed = await enforceWebDeviceRegistration();
+        if (allowed) {
+          toast.success("Account created! Welcome to MovieStream.");
+          navigate({ to: dest, replace: true });
+        }
       } else {
         setSentTo(email);
       }
     } catch (err) {
       fail(err instanceof Error ? err.message : "Could not reach authentication server.");
     } finally {
+      setCheckingDeviceGate(false);
       setBusy(false);
     }
+  }
+
+  if (deviceBlocked) {
+    return (
+      <AuthShell>
+        <DeviceLimitBlockedCard
+          message={deviceBlocked.message}
+          devices={deviceBlocked.devices}
+          maxDevices={deviceBlocked.maxDevices}
+          busyDeviceId={removingDeviceId}
+          onRemoveDevice={onRemoveBlockedDevice}
+          onCancel={onCancelDeviceLimit}
+        />
+      </AuthShell>
+    );
   }
 
   if (sentTo)
@@ -238,6 +413,25 @@ function AuthPage() {
                 autoComplete="tel"
                 className="h-11 bg-background"
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="r-ref" className="flex items-center gap-1.5">
+                <Gift className="size-3.5 text-primary" /> Referral code (optional)
+              </Label>
+              <Input
+                id="r-ref"
+                name="referral_code"
+                value={referralCodeInput}
+                onChange={(e) => setReferralCodeInput(normalizeReferralCode(e.target.value))}
+                placeholder="e.g. YUSY2026"
+                maxLength={16}
+                className="h-11 bg-background font-mono uppercase tracking-wider"
+              />
+              {referralHint && (
+                <p className="flex items-center gap-1.5 text-xs text-success">
+                  <CheckCircle2 className="size-3.5" /> {referralHint}
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="r-pass">Password</Label>

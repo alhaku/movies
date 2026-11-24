@@ -1,20 +1,45 @@
 package com.moviestream.app.data.downloads
 
+import android.Manifest
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
+import androidx.core.content.ContextCompat
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.model.LocalDownloadItem
 import com.moviestream.app.data.remote.ApiClient
 import com.moviestream.app.util.Validators
 import java.io.File
+import java.io.FileInputStream
 import java.util.UUID
 
+data class DownloadDestination(
+    val mode: DownloadLocationMode = DownloadLocationMode.DOWNLOADS_PUBLIC,
+    val customFolderUri: String? = null,
+    val customFolderLabel: String? = null
+) {
+    val displayLabel: String
+        get() = when (mode) {
+            DownloadLocationMode.DOWNLOADS_PUBLIC -> DownloadLocationMode.DOWNLOADS_PUBLIC.defaultPathLabel
+            DownloadLocationMode.MOVIES_PUBLIC -> DownloadLocationMode.MOVIES_PUBLIC.defaultPathLabel
+            DownloadLocationMode.CUSTOM_FOLDER -> customFolderLabel
+                ?.takeIf { it.isNotBlank() }
+                ?: DownloadLocationMode.DOWNLOADS_PUBLIC.defaultPathLabel
+        }
+}
+
 /**
- * Manages licensed offline downloads via Android's system DownloadManager.
+ * Manages licensed offline downloads into user-visible device files via Android's DownloadManager
+ * and Storage Access Framework (SAF) for custom folders (Internal Storage or SD Card).
+ *
  * Every download URL must first be authorized on the Movie Room backend (active premium required).
  */
 class DownloadRepository(
@@ -24,6 +49,44 @@ class DownloadRepository(
     private val appContext = context.applicationContext
     private val dm: DownloadManager? =
         appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+    private val downloadLock = Any()
+
+    fun canWritePublicDirectoryDirectly(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasValidCustomFolderPermission(treeUriString: String?): Boolean {
+        if (treeUriString.isNullOrBlank()) return false
+        val target = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return false
+        return appContext.contentResolver.persistedUriPermissions.any { perm ->
+            perm.uri == target && perm.isReadPermission && perm.isWritePermission
+        }
+    }
+
+    private fun mimeTypeForFilename(filename: String): String {
+        return if (filename.endsWith(".mkv", ignoreCase = true)) {
+            "video/x-matroska"
+        } else {
+            "video/mp4"
+        }
+    }
+
+    private fun stagingFileFor(filename: String): File {
+        val dir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), STAGING_SUBDIR)
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, filename)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun publicDeviceFileFor(dirType: String, filename: String): File {
+        val base = Environment.getExternalStoragePublicDirectory(dirType)
+        val folder = File(base, PUBLIC_SUBDIR)
+        return File(folder, filename)
+    }
 
     fun enqueueDownload(
         contentId: String,
@@ -35,8 +98,9 @@ class DownloadRepository(
         filename: String,
         expectedSizeBytes: Long = 0L,
         wifiOnly: Boolean = false,
-        showCompletionNotification: Boolean = true
-    ): LocalDownloadItem {
+        showCompletionNotification: Boolean = true,
+        destination: DownloadDestination = DownloadDestination()
+    ): LocalDownloadItem = synchronized(downloadLock) {
         val resolvedUrl = Validators.resolveAbsoluteUrl(downloadUrl, BuildConfig.API_BASE_URL)
             ?: downloadUrl.trim()
         val baseSafe = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -49,25 +113,42 @@ class DownloadRepository(
         } else {
             "$baseSafe.mp4"
         }
+        val mimeType = mimeTypeForFilename(safeName)
+
+        // Resolve effective destination mode (fall back cleanly if custom folder permission was revoked)
+        val useCustomFolder = destination.mode == DownloadLocationMode.CUSTOM_FOLDER &&
+            hasValidCustomFolderPermission(destination.customFolderUri)
+        val effectiveMode = when {
+            useCustomFolder -> DownloadLocationMode.CUSTOM_FOLDER
+            destination.mode == DownloadLocationMode.MOVIES_PUBLIC -> DownloadLocationMode.MOVIES_PUBLIC
+            else -> DownloadLocationMode.DOWNLOADS_PUBLIC
+        }
 
         // Remove any existing download entry and stale partial file for the same contentId
         val previous = tokenStore.getDownloads().filter { it.contentId == contentId }
-        previous.forEach { old ->
-            if (old.downloadManagerId > 0L) {
-                runCatching { dm?.remove(old.downloadManagerId) }
+        previous.forEach { old -> deleteDownloadFilesAndManagerEntry(old) }
+
+        val publicDirReady = canWritePublicDirectoryDirectly()
+        val effectiveLocationLabel = when (effectiveMode) {
+            DownloadLocationMode.CUSTOM_FOLDER -> destination.displayLabel
+            DownloadLocationMode.MOVIES_PUBLIC -> if (publicDirReady) {
+                DownloadLocationMode.MOVIES_PUBLIC.defaultPathLabel
+            } else {
+                APP_FALLBACK_LABEL
             }
-        }
-        runCatching {
-            val existingFile = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), safeName)
-            if (existingFile.exists()) existingFile.delete()
+            DownloadLocationMode.DOWNLOADS_PUBLIC -> if (publicDirReady) {
+                DownloadLocationMode.DOWNLOADS_PUBLIC.defaultPathLabel
+            } else {
+                APP_FALLBACK_LABEL
+            }
         }
 
         var enqueueError: String? = null
         val dmId = runCatching {
             val request = DownloadManager.Request(Uri.parse(resolvedUrl)).apply {
                 setTitle(title)
-                setDescription("Movie Room offline download")
-                setMimeType("video/mp4")
+                setDescription("Movie Room · Saving to $effectiveLocationLabel")
+                setMimeType(mimeType)
                 setNotificationVisibility(
                     if (showCompletionNotification) {
                         DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
@@ -75,7 +156,40 @@ class DownloadRepository(
                         DownloadManager.Request.VISIBILITY_VISIBLE
                     }
                 )
-                setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_MOVIES, safeName)
+                when {
+                    effectiveMode == DownloadLocationMode.CUSTOM_FOLDER -> {
+                        // Download via DownloadManager to staging first, then export into user's SAF folder on completion
+                        val staged = stagingFileFor(safeName)
+                        if (staged.exists()) staged.delete()
+                        setDestinationInExternalFilesDir(
+                            appContext,
+                            Environment.DIRECTORY_MOVIES,
+                            "$STAGING_SUBDIR/$safeName"
+                        )
+                    }
+                    effectiveMode == DownloadLocationMode.MOVIES_PUBLIC && publicDirReady -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            publicDeviceFileFor(Environment.DIRECTORY_MOVIES, safeName).parentFile?.mkdirs()
+                        }
+                        setDestinationInExternalPublicDir(
+                            Environment.DIRECTORY_MOVIES,
+                            "$PUBLIC_SUBDIR/$safeName"
+                        )
+                    }
+                    publicDirReady -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            publicDeviceFileFor(Environment.DIRECTORY_DOWNLOADS, safeName).parentFile?.mkdirs()
+                        }
+                        setDestinationInExternalPublicDir(
+                            Environment.DIRECTORY_DOWNLOADS,
+                            "$PUBLIC_SUBDIR/$safeName"
+                        )
+                    }
+                    else -> {
+                        // API 24-28 without WRITE_EXTERNAL_STORAGE granted yet: fall back cleanly without crashing
+                        setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_MOVIES, safeName)
+                    }
+                }
                 setAllowedOverMetered(!wifiOnly)
                 setAllowedOverRoaming(true)
                 addRequestHeader("User-Agent", ApiClient.USER_AGENT)
@@ -104,12 +218,20 @@ class DownloadRepository(
             status = if (dmId > 0L) "downloading" else "failed",
             progressPercent = 0,
             totalBytes = expectedSizeBytes.coerceAtLeast(0L),
-            failureReason = enqueueError
+            failureReason = enqueueError,
+            storageLocationLabel = effectiveLocationLabel,
+            destinationMode = effectiveMode.name,
+            customFolderTreeUri = if (effectiveMode == DownloadLocationMode.CUSTOM_FOLDER) {
+                destination.customFolderUri
+            } else {
+                null
+            },
+            exportedToCustomFolder = false
         )
 
         val current = tokenStore.getDownloads().filterNot { it.contentId == contentId }
         tokenStore.saveDownloads(listOf(item) + current)
-        return item
+        return@synchronized item
     }
 
     private fun describeReason(statusCode: Int, reasonCode: Int): String? {
@@ -147,10 +269,101 @@ class DownloadRepository(
         }
     }
 
-    fun refreshDownloads(): List<LocalDownloadItem> {
+    /**
+     * Copies a completed staged download into the user's chosen Storage Access Framework folder
+     * (Internal Storage or SD Card) and cleans up the temporary staging file.
+     */
+    private fun exportStagingFileToCustomFolder(
+        item: LocalDownloadItem,
+        dmLocalUri: String?
+    ): LocalDownloadItem {
+        val treeUriStr = item.customFolderTreeUri ?: return item
+        val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull() ?: return item
+        if (!hasValidCustomFolderPermission(treeUriStr)) {
+            return item.copy(
+                localUri = dmLocalUri ?: item.localUri,
+                storageLocationLabel = APP_FALLBACK_LABEL,
+                exportedToCustomFolder = true
+            )
+        }
+
+        val resolver = appContext.contentResolver
+        return runCatching {
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val mimeType = mimeTypeForFilename(item.filename)
+            val createdDocUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                mimeType,
+                item.filename
+            ) ?: throw IllegalStateException("Could not create file in selected folder")
+
+            val stagingFile = stagingFileFor(item.filename)
+            val inputStream = when {
+                stagingFile.exists() && stagingFile.length() > 0L -> FileInputStream(stagingFile)
+                !dmLocalUri.isNullOrBlank() -> resolver.openInputStream(Uri.parse(dmLocalUri))
+                item.downloadManagerId > 0L -> dm?.getUriForDownloadedFile(item.downloadManagerId)
+                    ?.let { resolver.openInputStream(it) }
+                else -> null
+            } ?: throw IllegalStateException("Completed download source file could not be read")
+
+            var bytesCopied = 0L
+            inputStream.use { input ->
+                val out = resolver.openOutputStream(createdDocUri, "w")
+                    ?: throw IllegalStateException("Could not write to selected device folder")
+                out.use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        bytesCopied += read
+                    }
+                    output.flush()
+                }
+            }
+
+            if (bytesCopied <= 0L) {
+                runCatching { DocumentsContract.deleteDocument(resolver, createdDocUri) }
+                throw IllegalStateException("Exported file was empty")
+            }
+
+            // Clean up temporary staging file & DownloadManager entry now that the SAF file is safely stored
+            if (item.downloadManagerId > 0L) {
+                runCatching { dm?.remove(item.downloadManagerId) }
+            }
+            if (stagingFile.exists()) {
+                runCatching { stagingFile.delete() }
+            }
+
+            item.copy(
+                status = "completed",
+                progressPercent = 100,
+                totalBytes = if (bytesCopied > 0L) bytesCopied else item.totalBytes,
+                localUri = createdDocUri.toString(),
+                downloadManagerId = -1L,
+                exportedToCustomFolder = true,
+                failureReason = null
+            )
+        }.getOrElse {
+            // Keep the completed file readable even if the external folder became temporarily unavailable
+            item.copy(
+                status = "completed",
+                progressPercent = 100,
+                localUri = dmLocalUri ?: item.localUri,
+                exportedToCustomFolder = false
+            )
+        }
+    }
+
+    fun refreshDownloads(): List<LocalDownloadItem> = synchronized(downloadLock) {
         val saved = tokenStore.getDownloads()
-        val manager = dm ?: return saved
+        val manager = dm ?: return@synchronized saved
         val updated = saved.map { item ->
+            if (item.exportedToCustomFolder && item.status == "completed") {
+                return@map item
+            }
             if (item.downloadManagerId <= 0L) return@map item
             val query = DownloadManager.Query().setFilterById(item.downloadManagerId)
             var cursor: Cursor? = null
@@ -168,7 +381,14 @@ class DownloadRepository(
                     val downloaded = if (downloadedIdx >= 0) cursor.getLong(downloadedIdx) else 0L
                     val reportedTotal = if (totalIdx >= 0) cursor.getLong(totalIdx) else 0L
                     val total = if (reportedTotal > 0L) reportedTotal else item.totalBytes
-                    val localUri = if (uriIdx >= 0) cursor.getString(uriIdx) else item.localUri
+                    val cursorUri = if (uriIdx >= 0) cursor.getString(uriIdx) else null
+                    val contentUri = if (statusCode == DownloadManager.STATUS_SUCCESSFUL) {
+                        runCatching { manager.getUriForDownloadedFile(item.downloadManagerId)?.toString() }
+                            .getOrNull()
+                    } else {
+                        null
+                    }
+                    val resolvedLocalUri = contentUri ?: cursorUri ?: item.localUri
 
                     val pct = if (total > 0L) {
                         ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
@@ -181,17 +401,27 @@ class DownloadRepository(
                         DownloadManager.STATUS_PAUSED -> "paused"
                         else -> "downloading"
                     }
-                    item.copy(
+                    val updatedItem = item.copy(
                         status = statusLabel,
                         progressPercent = if (statusLabel == "completed") 100 else pct,
                         totalBytes = total,
-                        localUri = localUri,
+                        localUri = resolvedLocalUri,
                         failureReason = describeReason(statusCode, reasonCode)
                     )
+
+                    if (
+                        statusLabel == "completed" &&
+                        updatedItem.destinationMode == DownloadLocationMode.CUSTOM_FOLDER.name &&
+                        !updatedItem.exportedToCustomFolder &&
+                        !updatedItem.customFolderTreeUri.isNullOrBlank()
+                    ) {
+                        exportStagingFileToCustomFolder(updatedItem, resolvedLocalUri)
+                    } else {
+                        updatedItem
+                    }
                 } else {
                     // Entry vanished from system DownloadManager — verify whether local file still exists
-                    val file = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), item.filename)
-                    if (item.status == "completed" && file.exists() && file.length() > 0L) {
+                    if (item.status == "completed" && verifyLocalFileForItem(item)) {
                         item
                     } else if (item.status == "downloading" || item.status == "paused") {
                         item.copy(
@@ -209,55 +439,131 @@ class DownloadRepository(
             }
         }
         tokenStore.saveDownloads(updated)
-        return updated
+        return@synchronized updated
     }
 
-    fun removeDownload(item: LocalDownloadItem): List<LocalDownloadItem> {
+    private fun deleteDownloadFilesAndManagerEntry(item: LocalDownloadItem) {
         if (item.downloadManagerId > 0L) {
             runCatching { dm?.remove(item.downloadManagerId) }
         }
-        runCatching {
-            val file = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), item.filename)
-            if (file.exists()) file.delete()
+        val savedUri = item.localUri
+        if (!savedUri.isNullOrBlank() && savedUri.startsWith("content://")) {
+            runCatching {
+                DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(savedUri))
+            }
         }
+        runCatching {
+            val staged = stagingFileFor(item.filename)
+            if (staged.exists()) staged.delete()
+        }
+        runCatching {
+            val legacyFile = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), item.filename)
+            if (legacyFile.exists()) legacyFile.delete()
+        }
+        runCatching {
+            val dlFile = publicDeviceFileFor(Environment.DIRECTORY_DOWNLOADS, item.filename)
+            if (dlFile.exists()) dlFile.delete()
+        }
+        runCatching {
+            val mvFile = publicDeviceFileFor(Environment.DIRECTORY_MOVIES, item.filename)
+            if (mvFile.exists()) mvFile.delete()
+        }
+    }
+
+    fun removeDownload(item: LocalDownloadItem): List<LocalDownloadItem> = synchronized(downloadLock) {
+        deleteDownloadFilesAndManagerEntry(item)
         val remaining = tokenStore.getDownloads().filterNot { it.id == item.id }
         tokenStore.saveDownloads(remaining)
-        return remaining
+        return@synchronized remaining
+    }
+
+    private fun isReadableContentUri(uriString: String): Boolean {
+        return runCatching {
+            val uri = Uri.parse(uriString)
+            appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length != 0L
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun resolveExistingLocalUriForItem(item: LocalDownloadItem): String? {
+        val savedUri = item.localUri?.takeIf { it.isNotBlank() }
+        if (savedUri != null) {
+            when {
+                savedUri.startsWith("content://") -> {
+                    if (isReadableContentUri(savedUri)) return savedUri
+                }
+                savedUri.startsWith("file://") -> {
+                    val path = Uri.parse(savedUri).path
+                    if (!path.isNullOrBlank() && File(path).let { it.exists() && it.length() > 0L }) {
+                        return savedUri
+                    }
+                }
+            }
+        }
+
+        if (item.downloadManagerId > 0L) {
+            val dmUri = runCatching {
+                dm?.getUriForDownloadedFile(item.downloadManagerId)?.toString()
+            }.getOrNull()
+            if (!dmUri.isNullOrBlank() && isReadableContentUri(dmUri)) {
+                return dmUri
+            }
+        }
+
+        val candidates = listOf(
+            publicDeviceFileFor(Environment.DIRECTORY_DOWNLOADS, item.filename),
+            publicDeviceFileFor(Environment.DIRECTORY_MOVIES, item.filename),
+            stagingFileFor(item.filename),
+            File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), item.filename)
+        )
+        for (file in candidates) {
+            if (file.exists() && file.length() > 0L) {
+                return Uri.fromFile(file).toString()
+            }
+        }
+        return null
     }
 
     /**
-     * Verifies that the downloaded video file actually exists on disk and is non-empty
+     * Verifies that the downloaded video file actually exists on device storage and is non-empty
      * before handing a local URI to ExoPlayer for offline playback.
      */
     fun findCompletedLocalUri(contentId: String): String? {
         val match = refreshDownloads().firstOrNull {
             it.contentId == contentId && it.status == "completed"
         } ?: return null
-
-        val directFile = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), match.filename)
-        if (directFile.exists() && directFile.length() > 0L) {
-            return Uri.fromFile(directFile).toString()
-        }
-        // Check saved localUri if it's a file:// URI
-        val savedUri = match.localUri?.takeIf { it.isNotBlank() } ?: return null
-        if (savedUri.startsWith("file://")) {
-            val path = Uri.parse(savedUri).path
-            if (!path.isNullOrBlank() && File(path).let { it.exists() && it.length() > 0L }) {
-                return savedUri
-            }
-            return null
-        }
-        return savedUri
+        return resolveExistingLocalUriForItem(match)
     }
 
     fun verifyLocalFileForItem(item: LocalDownloadItem): Boolean {
-        val directFile = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), item.filename)
-        if (directFile.exists() && directFile.length() > 0L) return true
-        val savedUri = item.localUri?.takeIf { it.isNotBlank() } ?: return false
-        if (savedUri.startsWith("file://")) {
-            val path = Uri.parse(savedUri).path ?: return false
-            return File(path).let { it.exists() && it.length() > 0L }
+        return resolveExistingLocalUriForItem(item) != null
+    }
+
+    /**
+     * Builds an Intent to open a completed video file directly in the device's Files/Video player app.
+     */
+    fun buildOpenExternalVideoIntent(item: LocalDownloadItem): Intent? {
+        val uriString = resolveExistingLocalUriForItem(item) ?: return null
+        if (!uriString.startsWith("content://")) {
+            return buildOpenDownloadsFolderIntent()
         }
-        return true
+        val uri = Uri.parse(uriString)
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeTypeForFilename(item.filename))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildOpenDownloadsFolderIntent(): Intent {
+        return Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    companion object {
+        const val PUBLIC_SUBDIR = "MovieRoom"
+        private const val STAGING_SUBDIR = "staging"
+        private const val APP_FALLBACK_LABEL = "App Movies folder"
     }
 }

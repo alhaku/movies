@@ -115,8 +115,10 @@ import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
 import com.moviestream.app.util.Validators
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class SelectableTrack(
     val label: String,
@@ -277,7 +279,9 @@ fun VideoPlayerScreen(
 
             // Use verified completed offline file only if user has unlimited access (verified above)
             val localOffline = if (auth.previewRemaining == null) {
-                viewModel.downloadRepository.findCompletedLocalUri(contentId)
+                withContext(Dispatchers.IO) {
+                    viewModel.downloadRepository.findCompletedLocalUri(contentId)
+                }
             } else null
 
             previewRemaining = auth.previewRemaining

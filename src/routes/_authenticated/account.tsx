@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { CalendarClock, CreditCard, Film, Heart, History, LogOut, User } from "lucide-react";
+import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
@@ -10,8 +10,12 @@ import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
 import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/subscription-rules";
 import { useServerFn } from "@tanstack/react-start";
 import { cancelSubscription } from "@/lib/subscription.functions";
+import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
+import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import { warmEpisodeStream, warmMovieStream } from "@/lib/stream-warm";
 import { PremiumCrown } from "@/components/ms/Premium";
+import { ReferAndEarnPanel } from "@/components/ms/ReferAndEarnPanel";
+import { MyDevicesPanel } from "@/components/ms/MyDevicesPanel";
 import { useSubscription } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +26,13 @@ import { MovieCard } from "@/components/ms/MovieCard";
 import { PasswordInput } from "@/components/ms/PasswordInput";
 import { Spinner } from "@/components/ms/PageHeader";
 
+const VALID_ACCOUNT_TABS = ["continue", "watchlist", "history", "payments", "referrals", "devices", "profile"] as const;
+
 export const Route = createFileRoute("/_authenticated/account")({
+  validateSearch: (s: Record<string, unknown>): { tab?: string | undefined } => {
+    const t = typeof s["tab"] === "string" ? s["tab"] : undefined;
+    return { tab: t && (VALID_ACCOUNT_TABS as readonly string[]).includes(t) ? t : undefined };
+  },
   head: () => ({ meta: [{ title: "My Account — MovieStream" }, { name: "robots", content: "noindex" }] }),
   component: Account,
 });
@@ -34,6 +44,7 @@ function StatusBadge({ status }: { status: string }) {
 
 function Account() {
   const { userId } = Route.useRouteContext();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { data: sub } = useSubscription();
@@ -41,6 +52,7 @@ function Account() {
   const daysLeft = sub ? remainingDays(sub.expires_at) : 0;
   const cancelled = !!sub?.cancelled_at;
   const cancelFn = useServerFn(cancelSubscription);
+  const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
   const cancel = useMutation({
     mutationFn: () => cancelFn(),
     onSuccess: () => { toast.success("Subscription cancelled. You keep access until it expires."); qc.invalidateQueries({ queryKey: ["subscription"] }); },
@@ -92,6 +104,12 @@ function Account() {
   }
 
   async function logout() {
+    try {
+      const deviceId = await getOrCreateWebDeviceId();
+      await revokeDeviceFn({ data: { deviceId } }).catch(() => {});
+    } catch {
+      // ignore
+    }
     await qc.cancelQueries();
     qc.clear();
     await supabase.auth.signOut();
@@ -160,12 +178,14 @@ function Account() {
         </div>
       </div>
 
-      <Tabs defaultValue="continue">
+      <Tabs defaultValue={search.tab ?? "continue"} key={search.tab ?? "default"}>
         <TabsList className="scrollbar-none mb-6 flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto p-1 sm:flex-wrap">
           <TabsTrigger value="continue" className="min-h-[40px] shrink-0"><Film className="mr-1.5 size-4" />Continue watching</TabsTrigger>
           <TabsTrigger value="watchlist" className="min-h-[40px] shrink-0"><Heart className="mr-1.5 size-4" />Watchlist</TabsTrigger>
           <TabsTrigger value="history" className="min-h-[40px] shrink-0"><History className="mr-1.5 size-4" />History</TabsTrigger>
           <TabsTrigger value="payments" className="min-h-[40px] shrink-0"><CreditCard className="mr-1.5 size-4" />Payments</TabsTrigger>
+          <TabsTrigger value="referrals" className="min-h-[40px] shrink-0"><Gift className="mr-1.5 size-4" />Refer &amp; Earn</TabsTrigger>
+          <TabsTrigger value="devices" className="min-h-[40px] shrink-0"><MonitorSmartphone className="mr-1.5 size-4" />My Devices</TabsTrigger>
           <TabsTrigger value="profile" className="min-h-[40px] shrink-0"><User className="mr-1.5 size-4" />Profile</TabsTrigger>
         </TabsList>
 
@@ -268,6 +288,14 @@ function Account() {
               </table>
             </div>
           )}
+        </TabsContent>
+
+        <TabsContent value="referrals">
+          <ReferAndEarnPanel />
+        </TabsContent>
+
+        <TabsContent value="devices">
+          <MyDevicesPanel onCurrentDeviceRemoved={() => { void logout(); }} />
         </TabsContent>
 
         <TabsContent value="profile">

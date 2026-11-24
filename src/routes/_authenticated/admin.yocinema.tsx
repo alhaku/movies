@@ -314,14 +314,23 @@ function AdminYocinema() {
                 {data.schemaReady ? "Verified ready" : "Migration required"}
               </dd>
             </div>
-            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
               <dt className="shrink-0 text-muted-foreground">Drizzle ORM (DATABASE_URL)</dt>
-              <dd className={`${supabaseStatus?.drizzleHealthy ? "text-success" : "text-warning"} sm:text-right`}>
-                {supabaseStatus?.drizzleHealthy
-                  ? "Connected"
-                  : supabaseStatus?.drizzleDbConfigured
-                    ? "Connection error"
-                    : "Not set (migrations via SQL Editor)"}
+              <dd className="min-w-0 sm:text-right">
+                <span className={supabaseStatus?.drizzleHealthy ? "text-success" : "text-warning"}>
+                  {supabaseStatus?.drizzleHealthy
+                    ? "Connected"
+                    : supabaseStatus?.drizzleDbConfigured
+                      ? "Direct PG error (using Supabase REST)"
+                      : "Not set (using Supabase REST)"}
+                </span>
+                {!supabaseStatus?.drizzleHealthy &&
+                  supabaseStatus?.drizzleDbConfigured &&
+                  supabaseStatus?.drizzleError && (
+                    <p className="mt-1 break-words text-xs text-muted-foreground">
+                      {supabaseStatus.drizzleError}
+                    </p>
+                  )}
               </dd>
             </div>
             <div className="flex flex-col gap-0.5 border-b border-border pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">

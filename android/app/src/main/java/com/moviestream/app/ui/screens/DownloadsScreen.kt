@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
@@ -53,7 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.model.LocalDownloadItem
+import com.moviestream.app.ui.components.DownloadLocationDialog
 import com.moviestream.app.ui.components.MovieRoomGradientButton
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -69,9 +73,10 @@ import com.moviestream.app.util.Validators
 import kotlinx.coroutines.delay
 
 /**
- * Offline Downloads Screen powered by Android DownloadManager.
- * Supports live progress polling, local file verification before playback, retry for
- * failed/expired links, removal, and Android 13+ notification permission opt-in.
+ * Offline Downloads Screen powered by Android DownloadManager and Storage Access Framework.
+ * Saves downloaded videos directly to user-accessible device files (Downloads/MovieRoom,
+ * Movies/MovieRoom, or any custom folder), supports live progress polling, local file
+ * verification before playback, opening in device Files/Video apps, and retry/removal.
  */
 @Composable
 fun DownloadsScreen(
@@ -84,6 +89,8 @@ fun DownloadsScreen(
     val state by viewModel.uiState.collectAsState()
     val downloads = state.downloads
 
+    var showLocationDialog by remember { mutableStateOf(false) }
+
     var needsNotifPermission by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -94,10 +101,26 @@ fun DownloadsScreen(
         )
     }
 
+    var needsLegacyStoragePermission by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) != PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         needsNotifPermission = !granted
+    }
+
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        needsLegacyStoragePermission = !granted
     }
 
     val hasActiveDownloads = downloads.any { it.status == "downloading" || it.status == "paused" }
@@ -120,6 +143,75 @@ fun DownloadsScreen(
             color = MsTextPrimary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
         )
+
+        // Device file save location selector bar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MsBgSecondary)
+                .border(1.dp, MsBorder, RoundedCornerShape(14.dp))
+                .clickable { showLocationDialog = true }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Folder,
+                contentDescription = null,
+                tint = MsRed,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Save Location",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MsTextSecondary
+                )
+                Text(
+                    text = state.activeDownloadLocationLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MsTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = { showLocationDialog = true }) {
+                Text("Change", color = MsRed, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (needsLegacyStoragePermission && state.downloadLocationMode != DownloadLocationMode.CUSTOM_FOLDER) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MsBgSecondary)
+                    .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Allow storage access so downloads save directly into your device's Downloads/Movies folder.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MsTextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
+                ) {
+                    Text("Allow", color = MsRed, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
 
         if (needsNotifPermission && state.downloadNotificationsEnabled) {
             Row(
@@ -179,7 +271,7 @@ fun DownloadsScreen(
                 Text("No Downloads Yet", style = MaterialTheme.typography.headlineMedium, color = MsTextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Movies and episodes you download with an active Movie Room subscription appear here for offline viewing.",
+                    text = "Movies and episodes you download with an active Movie Room subscription are saved to ${state.activeDownloadLocationLabel} for offline viewing in Movie Room or your device Files app.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MsTextSecondary,
                     textAlign = TextAlign.Center
@@ -201,6 +293,7 @@ fun DownloadsScreen(
             ) {
                 items(downloads, key = { it.id }) { item ->
                     val sizeLabel = Validators.formatBytes(item.totalBytes)
+                    val locationLabel = item.safeLocationLabel
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -247,10 +340,12 @@ fun DownloadsScreen(
                             when (item.status) {
                                 "completed" -> {
                                     Text(
-                                        text = "Downloaded · Ready offline",
+                                        text = "Saved in $locationLabel",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MsSuccess,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 "failed" -> {
@@ -289,9 +384,11 @@ fun DownloadsScreen(
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = "Downloading ${item.progressPercent}%",
+                                        text = "Saving to $locationLabel · ${item.progressPercent}%",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MsTextSecondary
+                                        color = MsTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -309,6 +406,23 @@ fun DownloadsScreen(
                             ) {
                                 Icon(Icons.Outlined.PlayCircle, contentDescription = "Play", tint = MsTextPrimary)
                             }
+                            IconButton(
+                                onClick = {
+                                    val openIntent = viewModel.downloadRepository.buildOpenExternalVideoIntent(item)
+                                        ?: viewModel.downloadRepository.buildOpenDownloadsFolderIntent()
+                                    runCatching {
+                                        context.startActivity(openIntent)
+                                    }.onFailure {
+                                        viewModel.showMessage("File saved in $locationLabel — open your phone's Files app to view it.")
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = "Open in device files",
+                                    tint = MsTextSecondary
+                                )
+                            }
                         } else if (item.status == "failed") {
                             IconButton(
                                 onClick = { viewModel.retryDownload(item, onRequireSubscription = onOpenPlans) }
@@ -323,5 +437,17 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    if (showLocationDialog) {
+        DownloadLocationDialog(
+            currentMode = state.downloadLocationMode,
+            customFolderUri = state.customDownloadFolderUri,
+            customFolderLabel = state.customDownloadFolderLabel,
+            onSelectPreset = { mode -> viewModel.setDownloadLocationMode(mode) },
+            onSelectCustomFolder = { uri, label -> viewModel.setCustomDownloadFolder(uri, label) },
+            onError = { msg -> viewModel.showMessage(msg) },
+            onDismiss = { showLocationDialog = false }
+        )
     }
 }

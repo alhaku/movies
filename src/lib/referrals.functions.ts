@@ -1,0 +1,169 @@
+import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
+import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { getPublicSiteOrigin } from "./env.server";
+import {
+  adminUpdateReferralRewardServer,
+  adminUpdateWithdrawalServer,
+  getAdminReferralsDataServer,
+  getUserReferralDashboard,
+  registerReferralAttribution,
+  requestReferralWithdrawalServer,
+  updateReferralSettingsServer,
+  validateReferralCodePublic,
+  type AdminReferralsDashboardData,
+  type UserReferralDashboardData,
+} from "./referrals.server";
+
+type AdminCheckContext = {
+  supabase: {
+    rpc: (
+      fn: "has_role",
+      args: { _user_id: string; _role: "admin" },
+    ) => PromiseLike<{ data: boolean | null }>;
+  };
+  userId: string;
+};
+
+async function assertAdmin(ctx: AdminCheckContext): Promise<void> {
+  const { data } = await ctx.supabase.rpc("has_role", {
+    _user_id: ctx.userId,
+    _role: "admin",
+  });
+  if (!data) throw new Error("Forbidden");
+}
+
+/** Public: validate a referral code shown on `/register?ref=...` without exposing private user data. */
+export const validateReferralCodeFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ code: z.string().min(1).max(32) }).parse(d))
+  .handler(async ({ data }) => validateReferralCodePublic(data.code));
+
+/** Authenticated: attribute a newly created user account to a referral code (strict anti-fraud checks). */
+export const claimReferralAtSignupFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        referralCode: z.string().min(4).max(32),
+        phone: z.string().max(32).optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const email = typeof context.claims.email === "string" ? context.claims.email : null;
+    return registerReferralAttribution({
+      referredUserId: context.userId,
+      referralCode: data.referralCode,
+      referredEmail: email,
+      referredPhone: data.phone ?? null,
+    });
+  });
+
+/** Authenticated: load the current user's Refer & Earn dashboard (code, link, stats, masked history, withdrawals). */
+export const getUserReferralDashboardFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<UserReferralDashboardData> => {
+    const req = getRequest();
+    const origin = getPublicSiteOrigin(req);
+    return getUserReferralDashboard(context.userId, origin);
+  });
+
+/** Authenticated: submit a Mobile Money (MTN / Airtel) withdrawal request from available referral balance. */
+export const requestReferralWithdrawalFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        amount: z.number().int().positive(),
+        paymentNetwork: z.enum(["MTN", "AIRTEL"]),
+        phoneNumber: z.string().min(9).max(24),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) =>
+    requestReferralWithdrawalServer({
+      userId: context.userId,
+      amount: data.amount,
+      paymentNetwork: data.paymentNetwork,
+      phoneNumber: data.phoneNumber,
+    }),
+  );
+
+/** Admin: load Referral Management analytics, settings, transactions, withdrawals, and audit logs. */
+export const getAdminReferralsDataFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<AdminReferralsDashboardData> => {
+    await assertAdmin(context);
+    return getAdminReferralsDataServer();
+  });
+
+/** Admin: update global referral program settings (immediately applies to Website & Android app). */
+export const updateReferralSettingsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        is_enabled: z.boolean().optional(),
+        reward_amount: z.number().int().min(0).max(500_000).optional(),
+        currency: z.string().min(3).max(8).optional(),
+        minimum_withdrawal: z.number().int().min(0).max(5_000_000).optional(),
+        withdrawals_enabled: z.boolean().optional(),
+        qualifying_subscription_plans: z.array(z.string().max(80)).optional(),
+        first_subscription_only: z.boolean().optional(),
+        manual_review_required: z.boolean().optional(),
+        campaign_start_date: z.string().max(40).nullable().optional(),
+        campaign_end_date: z.string().max(40).nullable().optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    return updateReferralSettingsServer(context.userId, data);
+  });
+
+/** Admin: approve, reject, or reverse a referral reward transaction with an audit log record. */
+export const adminUpdateReferralRewardFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        rewardId: z.string().uuid(),
+        action: z.enum(["approve", "reject", "reverse"]),
+        reason: z.string().max(400).optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    return adminUpdateReferralRewardServer({
+      adminUserId: context.userId,
+      rewardId: data.rewardId,
+      action: data.action,
+      reason: data.reason,
+    });
+  });
+
+/** Admin: process a withdrawal request (Approved, Processing, Paid with MoMo reference, or Rejected with reason). */
+export const adminUpdateWithdrawalFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        withdrawalId: z.string().uuid(),
+        status: z.enum(["approved", "processing", "paid", "rejected"]),
+        transactionReference: z.string().max(120).optional(),
+        adminNotes: z.string().max(500).optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    return adminUpdateWithdrawalServer({
+      adminUserId: context.userId,
+      withdrawalId: data.withdrawalId,
+      status: data.status,
+      transactionReference: data.transactionReference,
+      adminNotes: data.adminNotes,
+    });
+  });

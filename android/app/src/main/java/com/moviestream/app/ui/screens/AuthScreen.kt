@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
@@ -38,6 +40,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,11 +80,13 @@ fun AuthScreen(
     viewModel: AppViewModel,
     onAuthSuccess: () -> Unit
 ) {
+    val uiState by viewModel.uiState.collectAsState()
     var isRegister by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
     var identifier by remember { mutableStateOf("") } // Email or Phone on Sign In
     var email by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var referralCode by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -305,6 +310,20 @@ fun AuthScreen(
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = referralCode,
+                        onValueChange = {
+                            referralCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(16)
+                            errorMessage = null
+                        },
+                        placeholder = { Text("Referral Code (optional, e.g. YUSY2026)") },
+                        leadingIcon = { Icon(Icons.Outlined.CardGiftcard, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 if (!isRegister) {
@@ -345,7 +364,13 @@ fun AuthScreen(
                                     errorMessage = "Passwords do not match"
                                 else -> {
                                     isLoading = true
-                                    viewModel.signUp(fullName, email, phone, password) { res ->
+                                    viewModel.signUp(
+                                        fullName = fullName,
+                                        email = email,
+                                        phone = phone,
+                                        password = password,
+                                        referralCode = referralCode.takeIf { it.isNotBlank() }
+                                    ) { res ->
                                         isLoading = false
                                         res.onSuccess { needsConfirmation ->
                                             if (needsConfirmation) {
@@ -472,6 +497,83 @@ fun AuthScreen(
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { showForgotDialog = false }) {
                     Text("Cancel", color = MsTextSecondary)
+                }
+            }
+        )
+    }
+
+    val deviceBlock = uiState.deviceLimitBlock
+    if (deviceBlock != null) {
+        AlertDialog(
+            onDismissRequest = { if (!uiState.isSwappingDevice) viewModel.clearDeviceLimitBlock() },
+            containerColor = MsBgSecondary,
+            icon = { Icon(Icons.Outlined.Devices, contentDescription = null, tint = MsRed) },
+            title = {
+                Text(
+                    text = "Device Limit Reached (${deviceBlock.activeCount}/${deviceBlock.maxDevices})",
+                    color = MsTextPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = deviceBlock.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsTextSecondary
+                    )
+                    deviceBlock.devices.forEach { dev ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MsCardBg)
+                                .border(1.dp, MsBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = dev.deviceName.ifBlank { dev.deviceType },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MsTextPrimary
+                                )
+                                Text(
+                                    text = "${dev.deviceType} · Active ${dev.lastActiveAt.take(10)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MsTextSecondary
+                                )
+                            }
+                            TextButton(
+                                enabled = !uiState.isSwappingDevice,
+                                onClick = {
+                                    viewModel.swapBlockedDeviceAndRetryLogin(
+                                        deviceRecordId = dev.id,
+                                        identifier = identifier,
+                                        password = password
+                                    ) { swapRes ->
+                                        swapRes.onSuccess { onAuthSuccess() }
+                                            .onFailure { err -> errorMessage = err.message }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = if (uiState.isSwappingDevice) "…" else "Remove",
+                                    color = MsRed,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !uiState.isSwappingDevice,
+                    onClick = { viewModel.clearDeviceLimitBlock() }
+                ) {
+                    Text("Close", color = MsTextSecondary)
                 }
             }
         )

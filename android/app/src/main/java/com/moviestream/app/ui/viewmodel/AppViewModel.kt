@@ -4,24 +4,33 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.downloads.DownloadDestination
 import com.moviestream.app.data.downloads.DownloadRepository
+import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.local.UserPreferencesStore
 import com.moviestream.app.data.model.AccountResponse
 import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.CatalogResponse
+import com.moviestream.app.data.model.DeviceLimitBlockedError
+import com.moviestream.app.data.model.DevicesListResponse
 import com.moviestream.app.data.model.EpisodeDto
 import com.moviestream.app.data.model.LocalDownloadItem
 import com.moviestream.app.data.model.MovieDto
+import com.moviestream.app.data.model.ReferralDashboardResponse
 import com.moviestream.app.data.model.SeriesDto
+import com.moviestream.app.data.repository.DeviceLimitException
 import com.moviestream.app.data.repository.MovieStreamRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 data class PaymentFlowState(
@@ -63,9 +72,22 @@ data class AppUiState(
     val autoPlayNextEpisode: Boolean = true,
     val videoQuality: String = "Auto (HD)",
     val downloadNotificationsEnabled: Boolean = true,
+    val downloadLocationMode: DownloadLocationMode = DownloadLocationMode.DOWNLOADS_PUBLIC,
+    val customDownloadFolderUri: String? = null,
+    val customDownloadFolderLabel: String? = null,
+    val activeDownloadLocationLabel: String = DownloadLocationMode.DOWNLOADS_PUBLIC.defaultPathLabel,
     val appUpdate: AppUpdateResponse? = null,
     val isCheckingUpdate: Boolean = false,
-    val updateBannerDismissed: Boolean = false
+    val updateBannerDismissed: Boolean = false,
+    val referralDashboard: ReferralDashboardResponse? = null,
+    val isLoadingReferrals: Boolean = false,
+    val referralsError: String? = null,
+    val myDevices: DevicesListResponse? = null,
+    val isLoadingDevices: Boolean = false,
+    val devicesError: String? = null,
+    val deviceLimitBlock: DeviceLimitBlockedError? = null,
+    val isSwappingDevice: Boolean = false,
+    val remoteRevocationNotice: String? = null
 )
 
 class AppViewModel(
@@ -74,7 +96,8 @@ class AppViewModel(
     val downloadRepository: DownloadRepository,
     private val tokenStore: TokenStore,
     private val preferencesStore: UserPreferencesStore,
-    val mediaOkHttpClient: OkHttpClient
+    val mediaOkHttpClient: OkHttpClient,
+    private val deviceRevokedEvents: SharedFlow<String>
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(AppUiState())
@@ -91,7 +114,27 @@ class AppViewModel(
                         wifiOnlyDownloads = prefs.wifiOnlyDownloads,
                         autoPlayNextEpisode = prefs.autoPlayNextEpisode,
                         videoQuality = prefs.preferredQuality,
-                        downloadNotificationsEnabled = prefs.downloadNotificationsEnabled
+                        downloadNotificationsEnabled = prefs.downloadNotificationsEnabled,
+                        downloadLocationMode = prefs.downloadLocationMode,
+                        customDownloadFolderUri = prefs.customDownloadFolderUri,
+                        customDownloadFolderLabel = prefs.customDownloadFolderLabel,
+                        activeDownloadLocationLabel = prefs.activeDownloadLocationLabel
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            deviceRevokedEvents.collect { reasonMessage ->
+                _uiState.update {
+                    it.copy(
+                        isAuthenticated = false,
+                        account = AccountResponse(),
+                        watchlistIds = emptySet(),
+                        referralDashboard = null,
+                        myDevices = null,
+                        paymentFlow = PaymentFlowState(),
+                        remoteRevocationNotice = reasonMessage,
+                        snackbarMessage = reasonMessage
                     )
                 }
             }
@@ -507,17 +550,77 @@ class AppViewModel(
         onResult: (Result<Unit>) -> Unit
     ) {
         viewModelScope.launch {
+            _uiState.update { it.copy(deviceLimitBlock = null, remoteRevocationNotice = null) }
             repository.login(identifier, password)
                 .onSuccess {
-                    _uiState.update { it.copy(isAuthenticated = true) }
+                    _uiState.update { it.copy(isAuthenticated = true, deviceLimitBlock = null) }
                     refreshAccount()
                     refreshCatalog()
                     onResult(Result.success(Unit))
                 }
                 .onFailure { err ->
+                    if (err is DeviceLimitException) {
+                        _uiState.update { it.copy(deviceLimitBlock = err.blockInfo) }
+                    }
                     onResult(Result.failure(err))
                 }
         }
+    }
+
+    fun swapBlockedDeviceAndRetryLogin(
+        deviceRecordId: String,
+        identifier: String,
+        password: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val block = _uiState.value.deviceLimitBlock ?: return
+        val swapToken = block.deviceSwapToken
+        if (swapToken.isNullOrBlank()) {
+            onResult(Result.failure(IllegalStateException("Device swap session expired. Please sign in again.")))
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSwappingDevice = true) }
+            repository.swapBlockedDeviceOnLogin(swapToken, deviceRecordId)
+                .onSuccess {
+                    // Retry login immediately now that a slot is free
+                    repository.login(identifier, password)
+                        .onSuccess {
+                            _uiState.update {
+                                it.copy(
+                                    isAuthenticated = true,
+                                    deviceLimitBlock = null,
+                                    isSwappingDevice = false,
+                                    snackbarMessage = "Device removed and signed in successfully."
+                                )
+                            }
+                            refreshAccount()
+                            refreshCatalog()
+                            onResult(Result.success(Unit))
+                        }
+                        .onFailure { loginErr ->
+                            _uiState.update {
+                                it.copy(
+                                    isSwappingDevice = false,
+                                    deviceLimitBlock = if (loginErr is DeviceLimitException) loginErr.blockInfo else it.deviceLimitBlock
+                                )
+                            }
+                            onResult(Result.failure(loginErr))
+                        }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isSwappingDevice = false) }
+                    onResult(Result.failure(err))
+                }
+        }
+    }
+
+    fun clearDeviceLimitBlock() {
+        _uiState.update { it.copy(deviceLimitBlock = null) }
+    }
+
+    fun clearRemoteRevocationNotice() {
+        _uiState.update { it.copy(remoteRevocationNotice = null) }
     }
 
     fun signUp(
@@ -525,10 +628,11 @@ class AppViewModel(
         email: String,
         phone: String,
         password: String,
+        referralCode: String? = null,
         onResult: (Result<Boolean>) -> Unit
     ) {
         viewModelScope.launch {
-            repository.signUp(fullName, email, phone, password)
+            repository.signUp(fullName, email, phone, password, referralCode)
                 .onSuccess { res ->
                     if (!res.needsEmailConfirmation && res.accessToken.isNotBlank()) {
                         _uiState.update { it.copy(isAuthenticated = true) }
@@ -569,10 +673,109 @@ class AppViewModel(
                     isAuthenticated = false,
                     account = AccountResponse(),
                     watchlistIds = emptySet(),
+                    referralDashboard = null,
+                    myDevices = null,
                     paymentFlow = PaymentFlowState()
                 )
             }
             onDone()
+        }
+    }
+
+    fun loadReferralDashboard() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingReferrals = true, referralsError = null) }
+            repository.getReferralDashboard()
+                .onSuccess { data ->
+                    _uiState.update {
+                        it.copy(
+                            referralDashboard = data,
+                            isLoadingReferrals = false,
+                            referralsError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingReferrals = false,
+                            referralsError = err.message ?: "Failed to load Refer & Earn dashboard"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun submitReferralWithdrawal(
+        amountUgx: Int,
+        paymentNetwork: String,
+        phoneNumber: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        viewModelScope.launch {
+            repository.requestReferralWithdrawal(amountUgx, paymentNetwork, phoneNumber)
+                .onSuccess {
+                    showMessage("Withdrawal request submitted. We'll notify you once processed.")
+                    loadReferralDashboard()
+                    onResult(Result.success(Unit))
+                }
+                .onFailure { err ->
+                    onResult(Result.failure(err))
+                }
+        }
+    }
+
+    fun loadMyDevices() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingDevices = true, devicesError = null) }
+            repository.getMyDevices()
+                .onSuccess { data ->
+                    _uiState.update {
+                        it.copy(
+                            myDevices = data,
+                            isLoadingDevices = false,
+                            devicesError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingDevices = false,
+                            devicesError = err.message ?: "Failed to load connected devices"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun removeOrRevokeDevice(
+        deviceRecordId: String,
+        action: String,
+        isCurrentDevice: Boolean,
+        onCurrentDeviceLoggedOut: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.removeOrRevokeDevice(deviceRecordId, action)
+                .onSuccess { updated ->
+                    if (isCurrentDevice) {
+                        logout(onCurrentDeviceLoggedOut)
+                        return@onSuccess
+                    }
+                    _uiState.update {
+                        it.copy(
+                            myDevices = updated,
+                            snackbarMessage = if (action == "remove") {
+                                "Device removed from your account."
+                            } else {
+                                "Device logged out remotely."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    showMessage(err.message ?: "Could not update device")
+                }
         }
     }
 
@@ -612,23 +815,31 @@ class AppViewModel(
     fun startDownloadForMovie(movie: MovieDto, onRequireSubscription: () -> Unit) {
         viewModelScope.launch {
             val prefs = preferencesStore.getSnapshot()
+            val destination = DownloadDestination(
+                mode = prefs.downloadLocationMode,
+                customFolderUri = prefs.customDownloadFolderUri,
+                customFolderLabel = prefs.customDownloadFolderLabel
+            )
             repository.authorizeDownload(movieId = movie.id)
                 .onSuccess { res ->
                     if (res.ok && !res.url.isNullOrBlank()) {
-                        downloadRepository.enqueueDownload(
-                            contentId = movie.id,
-                            isEpisode = false,
-                            title = movie.title,
-                            subtitle = "${movie.releaseYear} · ${movie.durationMinutes} min",
-                            posterUrl = movie.posterUrl,
-                            downloadUrl = res.url,
-                            filename = res.filename ?: "${movie.slug}.mp4",
-                            expectedSizeBytes = res.sizeBytes ?: 0L,
-                            wifiOnly = prefs.wifiOnlyDownloads,
-                            showCompletionNotification = prefs.downloadNotificationsEnabled
-                        )
+                        val queued = withContext(Dispatchers.IO) {
+                            downloadRepository.enqueueDownload(
+                                contentId = movie.id,
+                                isEpisode = false,
+                                title = movie.title,
+                                subtitle = "${movie.releaseYear} · ${movie.durationMinutes} min",
+                                posterUrl = movie.posterUrl,
+                                downloadUrl = res.url,
+                                filename = res.filename ?: "${movie.slug}.mp4",
+                                expectedSizeBytes = res.sizeBytes ?: 0L,
+                                wifiOnly = prefs.wifiOnlyDownloads,
+                                showCompletionNotification = prefs.downloadNotificationsEnabled,
+                                destination = destination
+                            )
+                        }
                         refreshDownloads()
-                        showMessage("Downloading \"${movie.title}\"…")
+                        showMessage("Downloading \"${movie.title}\" to ${queued.safeLocationLabel}…")
                     } else if (res.reason == "premium-required") {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
@@ -649,23 +860,31 @@ class AppViewModel(
     ) {
         viewModelScope.launch {
             val prefs = preferencesStore.getSnapshot()
+            val destination = DownloadDestination(
+                mode = prefs.downloadLocationMode,
+                customFolderUri = prefs.customDownloadFolderUri,
+                customFolderLabel = prefs.customDownloadFolderLabel
+            )
             repository.authorizeDownload(episodeId = episode.id)
                 .onSuccess { res ->
                     if (res.ok && !res.url.isNullOrBlank()) {
-                        downloadRepository.enqueueDownload(
-                            contentId = episode.id,
-                            isEpisode = true,
-                            title = "${series.title} · S${episode.seasonNumber}E${episode.episodeNumber}",
-                            subtitle = episode.title,
-                            posterUrl = episode.thumbnailUrl.ifBlank { series.posterUrl },
-                            downloadUrl = res.url,
-                            filename = res.filename ?: "${series.slug}-s${episode.seasonNumber}e${episode.episodeNumber}.mp4",
-                            expectedSizeBytes = res.sizeBytes ?: 0L,
-                            wifiOnly = prefs.wifiOnlyDownloads,
-                            showCompletionNotification = prefs.downloadNotificationsEnabled
-                        )
+                        val queued = withContext(Dispatchers.IO) {
+                            downloadRepository.enqueueDownload(
+                                contentId = episode.id,
+                                isEpisode = true,
+                                title = "${series.title} · S${episode.seasonNumber}E${episode.episodeNumber}",
+                                subtitle = episode.title,
+                                posterUrl = episode.thumbnailUrl.ifBlank { series.posterUrl },
+                                downloadUrl = res.url,
+                                filename = res.filename ?: "${series.slug}-s${episode.seasonNumber}e${episode.episodeNumber}.mp4",
+                                expectedSizeBytes = res.sizeBytes ?: 0L,
+                                wifiOnly = prefs.wifiOnlyDownloads,
+                                showCompletionNotification = prefs.downloadNotificationsEnabled,
+                                destination = destination
+                            )
+                        }
                         refreshDownloads()
-                        showMessage("Downloading S${episode.seasonNumber}E${episode.episodeNumber}…")
+                        showMessage("Downloading S${episode.seasonNumber}E${episode.episodeNumber} to ${queued.safeLocationLabel}…")
                     } else if (res.reason == "premium-required") {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
@@ -685,25 +904,33 @@ class AppViewModel(
     fun retryDownload(item: LocalDownloadItem, onRequireSubscription: () -> Unit) {
         viewModelScope.launch {
             val prefs = preferencesStore.getSnapshot()
+            val destination = DownloadDestination(
+                mode = prefs.downloadLocationMode,
+                customFolderUri = prefs.customDownloadFolderUri,
+                customFolderLabel = prefs.customDownloadFolderLabel
+            )
             repository.authorizeDownload(
                 movieId = if (!item.isEpisode) item.contentId else null,
                 episodeId = if (item.isEpisode) item.contentId else null
             ).onSuccess { res ->
                 if (res.ok && !res.url.isNullOrBlank()) {
-                    downloadRepository.enqueueDownload(
-                        contentId = item.contentId,
-                        isEpisode = item.isEpisode,
-                        title = item.title,
-                        subtitle = item.subtitle,
-                        posterUrl = item.posterUrl,
-                        downloadUrl = res.url,
-                        filename = res.filename ?: item.filename,
-                        expectedSizeBytes = res.sizeBytes ?: item.totalBytes,
-                        wifiOnly = prefs.wifiOnlyDownloads,
-                        showCompletionNotification = prefs.downloadNotificationsEnabled
-                    )
+                    val queued = withContext(Dispatchers.IO) {
+                        downloadRepository.enqueueDownload(
+                            contentId = item.contentId,
+                            isEpisode = item.isEpisode,
+                            title = item.title,
+                            subtitle = item.subtitle,
+                            posterUrl = item.posterUrl,
+                            downloadUrl = res.url,
+                            filename = res.filename ?: item.filename,
+                            expectedSizeBytes = res.sizeBytes ?: item.totalBytes,
+                            wifiOnly = prefs.wifiOnlyDownloads,
+                            showCompletionNotification = prefs.downloadNotificationsEnabled,
+                            destination = destination
+                        )
+                    }
                     refreshDownloads()
-                    showMessage("Retrying download for \"${item.title}\"…")
+                    showMessage("Retrying download for \"${item.title}\" to ${queued.safeLocationLabel}…")
                 } else if (res.reason == "premium-required") {
                     showMessage("Active premium subscription required for downloads")
                     onRequireSubscription()
@@ -717,14 +944,22 @@ class AppViewModel(
     }
 
     fun refreshDownloads() {
-        val list = downloadRepository.refreshDownloads()
-        _uiState.update { it.copy(downloads = list) }
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                downloadRepository.refreshDownloads()
+            }
+            _uiState.update { it.copy(downloads = list) }
+        }
     }
 
     fun removeDownload(item: LocalDownloadItem) {
-        val list = downloadRepository.removeDownload(item)
-        _uiState.update {
-            it.copy(downloads = list, snackbarMessage = "Removed \"${item.title}\"")
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                downloadRepository.removeDownload(item)
+            }
+            _uiState.update {
+                it.copy(downloads = list, snackbarMessage = "Removed \"${item.title}\"")
+            }
         }
     }
 
@@ -863,6 +1098,20 @@ class AppViewModel(
 
     fun setDownloadNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesStore.setDownloadNotificationsEnabled(enabled) }
+    }
+
+    fun setDownloadLocationMode(mode: DownloadLocationMode) {
+        viewModelScope.launch {
+            preferencesStore.setDownloadLocationMode(mode)
+            showMessage("Downloads will now save to ${mode.defaultPathLabel}")
+        }
+    }
+
+    fun setCustomDownloadFolder(treeUri: String, displayLabel: String) {
+        viewModelScope.launch {
+            preferencesStore.setCustomDownloadFolder(treeUri, displayLabel)
+            showMessage("Downloads will now save to $displayLabel")
+        }
     }
 
     fun showMessage(msg: String) {

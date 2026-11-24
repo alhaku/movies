@@ -26,7 +26,9 @@ import com.moviestream.app.ui.screens.DownloadsScreen
 import com.moviestream.app.ui.screens.HomeScreen
 import com.moviestream.app.ui.screens.MovieDetailScreen
 import com.moviestream.app.ui.screens.MoviesBrowseScreen
+import com.moviestream.app.ui.screens.MyDevicesScreen
 import com.moviestream.app.ui.screens.ProfileScreen
+import com.moviestream.app.ui.screens.ReferAndEarnScreen
 import com.moviestream.app.ui.screens.SearchScreen
 import com.moviestream.app.ui.screens.SeriesBrowseScreen
 import com.moviestream.app.ui.screens.SeriesDetailScreen
@@ -46,6 +48,8 @@ object Routes {
     const val PROFILE = "profile"
     const val SEARCH = "search"
     const val PLANS = "plans"
+    const val REFER_AND_EARN = "refer_and_earn"
+    const val MY_DEVICES = "my_devices"
     const val MOVIE_DETAIL = "movie/{slug}"
     const val SERIES_DETAIL = "series/{slug}"
     const val PLAYER = "player/{contentId}/{isEpisode}/{title}/{startSec}/{nextEpId}/{nextEpTitle}"
@@ -76,6 +80,15 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearMessage()
+    }
+
+    LaunchedEffect(state.remoteRevocationNotice) {
+        if (state.remoteRevocationNotice != null && currentRoute != Routes.AUTH && currentRoute != Routes.SPLASH) {
+            navController.navigate(Routes.AUTH) {
+                popUpTo(0) { inclusive = true }
+            }
+            viewModel.clearRemoteRevocationNotice()
+        }
     }
 
     val bottomRoutes = remember { BottomTab.entries.map { it.route }.toSet() }
@@ -193,12 +206,33 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         viewModel = viewModel,
                         onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
                         onOpenPlans = { navController.navigate(Routes.PLANS) },
+                        onOpenReferAndEarn = { navController.navigate(Routes.REFER_AND_EARN) },
+                        onOpenMyDevices = { navController.navigate(Routes.MY_DEVICES) },
                         onResumeHistory = { h ->
                             val isEp = !h.episodeId.isNullOrBlank()
                             val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@ProfileScreen)
                             navController.navigate(Routes.player(cid, isEp, h.title, h.progressSeconds))
                         },
                         onOpenMovie = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                        onLoggedOut = {
+                            navController.navigate(Routes.AUTH) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.REFER_AND_EARN) {
+                    ReferAndEarnScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.MY_DEVICES) {
+                    MyDevicesScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
                         onLoggedOut = {
                             navController.navigate(Routes.AUTH) {
                                 popUpTo(0) { inclusive = true }

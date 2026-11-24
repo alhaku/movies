@@ -7,6 +7,7 @@ import {
   mobileOptions,
   resolveMobileAssetUrl,
   resolveMobileBearerUser,
+  verifyMobileDeviceHeader,
 } from "@/lib/mobile-auth.server";
 
 export const Route = createFileRoute("/api/mobile/stream")({
@@ -20,6 +21,8 @@ export const Route = createFileRoute("/api/mobile/stream")({
         if (!authUser) {
           return mobileJson({ error: "Authentication required" }, 401, request);
         }
+        const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
+        if (deviceDenied) return deviceDenied;
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const [verification, rawRemaining] = await Promise.all([
@@ -48,6 +51,8 @@ export const Route = createFileRoute("/api/mobile/stream")({
         if (!authUser) {
           return mobileJson({ error: "Authentication required" }, 401, request);
         }
+        const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
+        if (deviceDenied) return deviceDenied;
 
         let body: { movieId?: string; episodeId?: string } = {};
         try {

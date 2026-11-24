@@ -19,7 +19,26 @@ type AuthPayload = {
   fullName?: string;
   phone?: string;
   refreshToken?: string;
+  referralCode?: string;
+  deviceId?: string;
+  deviceName?: string;
+  deviceType?: string;
 };
+
+function resolveRequestDeviceMeta(request: Request, body: AuthPayload) {
+  const deviceId = (body.deviceId || request.headers.get("x-device-id") || "").trim();
+  const ip =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip")?.trim() ||
+    null;
+  return {
+    deviceId,
+    deviceName: body.deviceName?.trim() || null,
+    deviceType: body.deviceType?.trim() || "Android",
+    userAgent: request.headers.get("user-agent") ?? null,
+    ipAddress: ip,
+  };
+}
 
 async function resolveEmailFromIdentifier(identifier: string): Promise<string | null> {
   const trimmed = identifier.trim();
@@ -82,6 +101,22 @@ export const Route = createFileRoute("/api/mobile/auth")({
               session?: { access_token: string; refresh_token: string; expires_in?: number };
               user?: { id: string; email?: string; user_metadata?: Record<string, unknown> };
             };
+            const devMeta = resolveRequestDeviceMeta(request, body);
+            if (data.user?.id && devMeta.deviceId) {
+              const { registerOrVerifyDeviceServer } = await import("@/lib/devices.server");
+              const devCheck = await registerOrVerifyDeviceServer({
+                userId: data.user.id,
+                deviceId: devMeta.deviceId,
+                deviceName: devMeta.deviceName,
+                deviceType: devMeta.deviceType,
+                platform: "android",
+                userAgent: devMeta.userAgent,
+                ipAddress: devMeta.ipAddress,
+              });
+              if (!devCheck.allowed) {
+                return mobileJson({ error: devCheck.message, ...devCheck }, 403, request);
+              }
+            }
             return mobileJson(
               {
                 accessToken: data.session?.access_token ?? "",
@@ -121,6 +156,33 @@ export const Route = createFileRoute("/api/mobile/auth")({
               session?: { access_token: string; refresh_token: string; expires_in?: number };
               user?: { id: string; email?: string };
             };
+            if (data.user?.id) {
+              const { getOrCreateUserReferralCode, registerReferralAttribution } = await import(
+                "@/lib/referrals.server"
+              );
+              await getOrCreateUserReferralCode(data.user.id).catch(() => {});
+              if (body.referralCode?.trim()) {
+                await registerReferralAttribution({
+                  referredUserId: data.user.id,
+                  referralCode: body.referralCode,
+                  referredEmail: email,
+                  referredPhone: normaliseUgPhone(body.phone ?? "") ?? (body.phone ?? "").trim(),
+                }).catch(() => {});
+              }
+              const devMeta = resolveRequestDeviceMeta(request, body);
+              if (data.session && devMeta.deviceId) {
+                const { registerOrVerifyDeviceServer } = await import("@/lib/devices.server");
+                await registerOrVerifyDeviceServer({
+                  userId: data.user.id,
+                  deviceId: devMeta.deviceId,
+                  deviceName: devMeta.deviceName,
+                  deviceType: devMeta.deviceType,
+                  platform: "android",
+                  userAgent: devMeta.userAgent,
+                  ipAddress: devMeta.ipAddress,
+                }).catch(() => {});
+              }
+            }
             return mobileJson(
               {
                 accessToken: data.session?.access_token ?? "",
@@ -185,6 +247,24 @@ export const Route = createFileRoute("/api/mobile/auth")({
           });
           if (error || !data.session || !data.user) {
             return mobileJson({ error: error?.message || "Invalid email or password" }, 401, request);
+          }
+
+          // Backend-enforced 3-device limit check on login
+          const devMeta = resolveRequestDeviceMeta(request, body);
+          if (devMeta.deviceId) {
+            const { registerOrVerifyDeviceServer } = await import("@/lib/devices.server");
+            const devCheck = await registerOrVerifyDeviceServer({
+              userId: data.user.id,
+              deviceId: devMeta.deviceId,
+              deviceName: devMeta.deviceName,
+              deviceType: devMeta.deviceType,
+              platform: "android",
+              userAgent: devMeta.userAgent,
+              ipAddress: devMeta.ipAddress,
+            });
+            if (!devCheck.allowed) {
+              return mobileJson({ error: devCheck.message, ...devCheck }, 403, request);
+            }
           }
 
           const profile = await fetchProfileSummary(data.user.id);
@@ -254,6 +334,33 @@ export const Route = createFileRoute("/api/mobile/auth")({
                 { id: data.user.id, email, full_name: fullName, phone },
                 { onConflict: "id" },
               );
+
+            const { getOrCreateUserReferralCode, registerReferralAttribution } = await import(
+              "@/lib/referrals.server"
+            );
+            await getOrCreateUserReferralCode(data.user.id).catch(() => {});
+            if (body.referralCode?.trim()) {
+              await registerReferralAttribution({
+                referredUserId: data.user.id,
+                referralCode: body.referralCode,
+                referredEmail: email,
+                referredPhone: phone,
+              }).catch(() => {});
+            }
+
+            const devMeta = resolveRequestDeviceMeta(request, body);
+            if (data.session && devMeta.deviceId) {
+              const { registerOrVerifyDeviceServer } = await import("@/lib/devices.server");
+              await registerOrVerifyDeviceServer({
+                userId: data.user.id,
+                deviceId: devMeta.deviceId,
+                deviceName: devMeta.deviceName,
+                deviceType: devMeta.deviceType,
+                platform: "android",
+                userAgent: devMeta.userAgent,
+                ipAddress: devMeta.ipAddress,
+              }).catch(() => {});
+            }
           }
 
           return mobileJson(
@@ -284,6 +391,24 @@ export const Route = createFileRoute("/api/mobile/auth")({
           });
           if (error || !data.session || !data.user) {
             return mobileJson({ error: error?.message || "Session expired" }, 401, request);
+          }
+          const devMeta = resolveRequestDeviceMeta(request, body);
+          if (devMeta.deviceId) {
+            const { verifyActiveDeviceSessionServer } = await import("@/lib/devices.server");
+            const check = await verifyActiveDeviceSessionServer({
+              userId: data.user.id,
+              deviceId: devMeta.deviceId,
+            });
+            if (!check.valid) {
+              return mobileJson(
+                {
+                  error: check.message ?? "Device session revoked. Please sign in again.",
+                  code: check.reason === "blocked" ? "DEVICE_BLOCKED" : "DEVICE_REVOKED",
+                },
+                403,
+                request,
+              );
+            }
           }
           const profile = await fetchProfileSummary(data.user.id);
           return mobileJson(
@@ -398,6 +523,11 @@ export const Route = createFileRoute("/api/mobile/auth")({
         if (action === "logout") {
           const authUser = await resolveMobileBearerUser(request);
           if (authUser) {
+            const devMeta = resolveRequestDeviceMeta(request, body);
+            if (devMeta.deviceId) {
+              const { revokeCurrentDeviceOnLogout } = await import("@/lib/devices.server");
+              await revokeCurrentDeviceOnLogout(authUser.userId, devMeta.deviceId).catch(() => {});
+            }
             await sb.auth.signOut().catch(() => {});
           }
           return mobileJson({ ok: true }, 200, request);
