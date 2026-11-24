@@ -95,6 +95,7 @@ export type GenreRow = {
 
 export type HomepageCatalog = {
   featured: Movie | null;
+  featuredList?: Movie[];
   trending: Movie[];
   latest: Movie[];
   most: Movie[];

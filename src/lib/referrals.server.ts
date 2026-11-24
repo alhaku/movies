@@ -4,7 +4,7 @@
 
 import crypto from "node:crypto";
 import postgres from "postgres";
-import { getDatabaseUrl } from "./db.server";
+import { formatDrizzleConnectionError, getDatabaseUrl } from "./db.server";
 import {
   buildReferralCodeCandidate,
   buildReferralLink,
@@ -30,7 +30,19 @@ import {
   type ReferralWithdrawalStatus,
 } from "./referral-rules";
 
-export const REFERRAL_SETUP_SQL = `-- Run once in Supabase SQL Editor if DATABASE_URL is not configured for auto-setup:
+export const REQUIRED_REFERRAL_TABLES = [
+  "referral_settings",
+  "referral_codes",
+  "referrals",
+  "referral_rewards",
+  "referral_withdrawals",
+  "referral_audit_logs",
+] as const;
+
+export const REFERRAL_SETUP_SQL = `-- Movie Room Refer & Earn — Idempotent Supabase / PostgreSQL Setup SQL
+-- Safe to run multiple times in Supabase SQL Editor or via automatic DATABASE_URL sync.
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
 CREATE TABLE IF NOT EXISTS public.referral_settings (
   id text PRIMARY KEY DEFAULT 'default',
   is_enabled boolean NOT NULL DEFAULT true,
@@ -45,6 +57,18 @@ CREATE TABLE IF NOT EXISTS public.referral_settings (
   campaign_end_date timestamptz NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS is_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS reward_amount integer NOT NULL DEFAULT 500;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'UGX';
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS minimum_withdrawal integer NOT NULL DEFAULT 2000;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS withdrawals_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS qualifying_subscription_plans jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS first_subscription_only boolean NOT NULL DEFAULT true;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS manual_review_required boolean NOT NULL DEFAULT false;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS campaign_start_date timestamptz NULL;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS campaign_end_date timestamptz NULL;
+ALTER TABLE public.referral_settings ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
 INSERT INTO public.referral_settings (id, is_enabled, reward_amount, currency, minimum_withdrawal, withdrawals_enabled, qualifying_subscription_plans, first_subscription_only, manual_review_required)
 VALUES ('default', true, 500, 'UGX', 2000, true, '[]'::jsonb, true, false)
@@ -70,6 +94,9 @@ CREATE TABLE IF NOT EXISTS public.referrals (
   CONSTRAINT referrals_no_self_ref CHECK (referrer_user_id <> referred_user_id)
 );
 
+ALTER TABLE public.referrals ADD COLUMN IF NOT EXISTS registration_date timestamptz NOT NULL DEFAULT now();
+ALTER TABLE public.referrals ADD COLUMN IF NOT EXISTS subscription_status text NOT NULL DEFAULT 'registered';
+
 CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON public.referrals (referrer_user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS public.referral_rewards (
@@ -87,6 +114,12 @@ CREATE TABLE IF NOT EXISTS public.referral_rewards (
   CONSTRAINT referral_rewards_no_self CHECK (referrer_user_id <> referred_user_id)
 );
 
+ALTER TABLE public.referral_rewards ADD COLUMN IF NOT EXISTS payment_id uuid NULL;
+ALTER TABLE public.referral_rewards ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'UGX';
+ALTER TABLE public.referral_rewards ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'approved';
+ALTER TABLE public.referral_rewards ADD COLUMN IF NOT EXISTS notes text NULL;
+ALTER TABLE public.referral_rewards ADD COLUMN IF NOT EXISTS paid_at timestamptz NULL;
+
 CREATE INDEX IF NOT EXISTS idx_referral_rewards_referrer ON public.referral_rewards (referrer_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_referral_rewards_referred ON public.referral_rewards (referred_user_id);
 
@@ -103,6 +136,10 @@ CREATE TABLE IF NOT EXISTS public.referral_withdrawals (
   processed_at timestamptz NULL
 );
 
+ALTER TABLE public.referral_withdrawals ADD COLUMN IF NOT EXISTS transaction_reference text NULL;
+ALTER TABLE public.referral_withdrawals ADD COLUMN IF NOT EXISTS admin_notes text NULL;
+ALTER TABLE public.referral_withdrawals ADD COLUMN IF NOT EXISTS processed_at timestamptz NULL;
+
 CREATE INDEX IF NOT EXISTS idx_referral_withdrawals_user ON public.referral_withdrawals (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_referral_withdrawals_status ON public.referral_withdrawals (status, created_at DESC);
 
@@ -116,15 +153,44 @@ CREATE TABLE IF NOT EXISTS public.referral_audit_logs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_referral_audit_logs_time ON public.referral_audit_logs (created_at DESC);`;
+CREATE INDEX IF NOT EXISTS idx_referral_audit_logs_time ON public.referral_audit_logs (created_at DESC);
+
+-- Enable Row Level Security (server-side service_role bypasses RLS; blocks unauthenticated anon writes)
+ALTER TABLE public.referral_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referral_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referrals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referral_rewards ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referral_withdrawals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.referral_audit_logs ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT USAGE ON SCHEMA public TO service_role;
+    GRANT ALL ON TABLE public.referral_settings TO service_role;
+    GRANT ALL ON TABLE public.referral_codes TO service_role;
+    GRANT ALL ON TABLE public.referrals TO service_role;
+    GRANT ALL ON TABLE public.referral_rewards TO service_role;
+    GRANT ALL ON TABLE public.referral_withdrawals TO service_role;
+    GRANT ALL ON TABLE public.referral_audit_logs TO service_role;
+  END IF;
+END $$;
+
+-- Immediately refresh Supabase PostgREST schema cache so API queries see the new tables right away
+NOTIFY pgrst, 'reload schema';`;
 
 // ---------------------------------------------------------------------------
 // Schema readiness & concurrency locks
 // ---------------------------------------------------------------------------
 
-let _pgDisabled = false;
-let _schemaCheckedPromise: Promise<boolean> | null = null;
+const PG_RETRY_COOLDOWN_MS = 30_000;
+
+let _schemaVerified = false;
 let _tablesAvailable = true;
+let _inFlightSchemaCheck: Promise<boolean> | null = null;
+let _lastPgFailureAt = 0;
+let _lastSyncError: string | null = null;
+let _missingTables: string[] = [];
 
 const userLocks = new Map<string, Promise<unknown>>();
 
@@ -153,8 +219,10 @@ function isMissingTableError(error: { code?: string; message?: string } | null |
   return (
     error.code === "42P01" ||
     error.code === "PGRST205" ||
+    error.code === "PGRST204" ||
     msg.includes("does not exist") ||
-    msg.includes("schema cache")
+    msg.includes("schema cache") ||
+    msg.includes("could not find the table")
   );
 }
 
@@ -167,72 +235,246 @@ function isLocalDbHost(connectionString: string): boolean {
   }
 }
 
+function stripBracketedPassword(connectionString: string): string | null {
+  try {
+    const parsed = new URL(connectionString);
+    const decodedPass = decodeURIComponent(parsed.password || "");
+    if (decodedPass.length > 2 && decodedPass.startsWith("[") && decodedPass.endsWith("]")) {
+      parsed.password = decodedPass.slice(1, -1);
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function getAdminClient() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return supabaseAdmin as any;
 }
 
-export async function ensureReferralSchema(): Promise<boolean> {
-  if (_schemaCheckedPromise) return _schemaCheckedPromise;
+async function probeReferralTablesViaSupabase(): Promise<{
+  ready: boolean;
+  missingTables: string[];
+  probeError: string | null;
+}> {
+  try {
+    const admin = await getAdminClient();
+    const checks = await Promise.all(
+      REQUIRED_REFERRAL_TABLES.map(async (table) => {
+        try {
+          const res = await admin.from(table).select("id").limit(1);
+          if (res?.error && isMissingTableError(res.error)) {
+            return { table, missing: true, error: res.error.message ?? null };
+          }
+          return { table, missing: false, error: res?.error?.message ?? null };
+        } catch (err) {
+          return {
+            table,
+            missing: true,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }),
+    );
 
-  _schemaCheckedPromise = (async () => {
+    const missing = checks.filter((c) => c.missing).map((c) => c.table);
+    const firstErr = checks.find((c) => c.missing && c.error)?.error ?? null;
+    return {
+      ready: missing.length === 0,
+      missingTables: missing,
+      probeError: firstErr,
+    };
+  } catch (err) {
+    return {
+      ready: false,
+      missingTables: [...REQUIRED_REFERRAL_TABLES],
+      probeError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function executeReferralSetupSqlViaPostgres(dbUrl: string): Promise<void> {
+  const runOnce = async (url: string) => {
+    const sqlClient = postgres(url, {
+      prepare: false,
+      max: 1,
+      connect_timeout: 8,
+      idle_timeout: 5,
+      ssl: isLocalDbHost(url) ? false : "require",
+    });
     try {
-      const admin = await getAdminClient();
-      const probe = await admin.from("referral_settings").select("id").limit(1);
-      if (!probe.error) {
-        _tablesAvailable = true;
-        return true;
-      }
-      if (!isMissingTableError(probe.error)) {
-        _tablesAvailable = true;
-        return true;
-      }
-    } catch {
-      // fall through to PG bootstrap attempt
+      await sqlClient.unsafe(REFERRAL_SETUP_SQL);
+    } finally {
+      await sqlClient.end({ timeout: 2 }).catch(() => {});
+    }
+  };
+
+  try {
+    await runOnce(dbUrl);
+  } catch (err) {
+    const rawMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    const altUrl = stripBracketedPassword(dbUrl);
+    if (
+      altUrl &&
+      (rawMsg.includes("password authentication failed") || rawMsg.includes("auth_failed"))
+    ) {
+      await runOnce(altUrl);
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function ensureReferralSchema(options?: { force?: boolean }): Promise<boolean> {
+  const force = Boolean(options?.force);
+
+  // Fast path: once all 6 tables are confirmed live, skip re-probing unless forced
+  if (!force && _schemaVerified && _tablesAvailable) {
+    return true;
+  }
+
+  // Deduplicate concurrent in-flight checks, but NEVER permanently cache a failure
+  if (!force && _inFlightSchemaCheck) {
+    return _inFlightSchemaCheck;
+  }
+
+  const runCheck = (async (): Promise<boolean> => {
+    // 1. Always probe Supabase REST first — if the admin ran SQL manually in Supabase SQL Editor,
+    //    this immediately detects the tables and clears any previous failure state!
+    const initialProbe = await probeReferralTablesViaSupabase();
+    if (initialProbe.ready) {
+      _schemaVerified = true;
+      _tablesAvailable = true;
+      _missingTables = [];
+      _lastSyncError = null;
+      return true;
     }
 
-    if (_pgDisabled) {
-      _tablesAvailable = false;
-      return false;
-    }
+    _missingTables = initialProbe.missingTables;
 
+    // 2. Attempt automatic PostgreSQL sync via DATABASE_URL (subject to brief cooldown unless forced)
     const dbUrl = getDatabaseUrl();
     if (!dbUrl) {
       _tablesAvailable = false;
+      _lastSyncError =
+        "DATABASE_URL is not configured on the server, so automatic SQL sync could not connect to PostgreSQL. Either set DATABASE_URL (Supabase Transaction Pooler URI) or run the Referral Setup SQL once in Supabase SQL Editor.";
       return false;
     }
 
-    let sqlClient: ReturnType<typeof postgres> | null = null;
-    try {
-      sqlClient = postgres(dbUrl, {
-        prepare: false,
-        max: 1,
-        connect_timeout: 5,
-        idle_timeout: 5,
-        ssl: isLocalDbHost(dbUrl) ? false : "require",
-      });
-      await sqlClient.unsafe(REFERRAL_SETUP_SQL);
-      _tablesAvailable = true;
-      return true;
-    } catch {
-      _pgDisabled = true;
+    if (!force && _lastPgFailureAt > 0 && Date.now() - _lastPgFailureAt < PG_RETRY_COOLDOWN_MS) {
       _tablesAvailable = false;
       return false;
-    } finally {
-      if (sqlClient) {
-        await sqlClient.end({ timeout: 2 }).catch(() => {});
+    }
+
+    try {
+      await executeReferralSetupSqlViaPostgres(dbUrl);
+      _lastPgFailureAt = 0;
+
+      // Give Supabase PostgREST a moment to process `NOTIFY pgrst, 'reload schema'` and re-probe
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const postProbe = await probeReferralTablesViaSupabase();
+        if (postProbe.ready) {
+          _schemaVerified = true;
+          _tablesAvailable = true;
+          _missingTables = [];
+          _lastSyncError = null;
+          return true;
+        }
+        _missingTables = postProbe.missingTables;
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
       }
+
+      // SQL ran cleanly in Postgres, PostgREST schema cache may still be refreshing
+      _schemaVerified = true;
+      _tablesAvailable = true;
+      _missingTables = [];
+      _lastSyncError = null;
+      return true;
+    } catch (err) {
+      _lastPgFailureAt = Date.now();
+      _tablesAvailable = false;
+      _lastSyncError = formatDrizzleConnectionError(err, dbUrl);
+      return false;
     }
   })();
 
-  return _schemaCheckedPromise;
+  if (!force) {
+    _inFlightSchemaCheck = runCheck.finally(() => {
+      if (_inFlightSchemaCheck === runCheck) {
+        _inFlightSchemaCheck = null;
+      }
+    });
+    return _inFlightSchemaCheck;
+  }
+
+  return runCheck;
+}
+
+export type ReferralSchemaSyncResult = {
+  tablesReady: boolean;
+  missingTables: string[];
+  syncError: string | null;
+  databaseUrlConfigured: boolean;
+  method: "already-synced" | "postgres-auto-sync" | "manual-sql-required";
+};
+
+export async function syncReferralSchemaServer(
+  adminUserId: string,
+): Promise<ReferralSchemaSyncResult> {
+  const before = await probeReferralTablesViaSupabase();
+  if (before.ready) {
+    _schemaVerified = true;
+    _tablesAvailable = true;
+    _missingTables = [];
+    _lastSyncError = null;
+    return {
+      tablesReady: true,
+      missingTables: [],
+      syncError: null,
+      databaseUrlConfigured: getDatabaseUrl() !== null,
+      method: "already-synced",
+    };
+  }
+
+  const ready = await ensureReferralSchema({ force: true });
+  if (ready) {
+    await writeReferralAuditLog({
+      actorUserId: adminUserId,
+      action: "schema_synced",
+      targetType: "referral_schema",
+      targetId: "public",
+      details: { createdTables: before.missingTables },
+    });
+    return {
+      tablesReady: true,
+      missingTables: [],
+      syncError: null,
+      databaseUrlConfigured: getDatabaseUrl() !== null,
+      method: "postgres-auto-sync",
+    };
+  }
+
+  return {
+    tablesReady: false,
+    missingTables: [..._missingTables],
+    syncError: _lastSyncError,
+    databaseUrlConfigured: getDatabaseUrl() !== null,
+    method: "manual-sql-required",
+  };
 }
 
 export function _resetReferralSchemaCacheForTests(): void {
-  _schemaCheckedPromise = null;
-  _pgDisabled = false;
+  _schemaVerified = false;
+  _inFlightSchemaCheck = null;
+  _lastPgFailureAt = 0;
   _tablesAvailable = true;
+  _lastSyncError = null;
+  _missingTables = [];
 }
 
 function normalizeSettingsRow(row: Record<string, unknown> | null | undefined): ReferralSettings {
@@ -942,6 +1184,9 @@ export type AdminWithdrawalView = ReferralWithdrawalRow & {
 export type AdminReferralsDashboardData = {
   tablesReady: boolean;
   setupSql: string;
+  syncError: string | null;
+  missingTables: string[];
+  databaseUrlConfigured: boolean;
   settings: ReferralSettings;
   plans: Array<{ id: string; code: string; name: string; price_ugx: number }>;
   analytics: ReferralAnalytics;
@@ -969,6 +1214,9 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
     return {
       tablesReady: false,
       setupSql: REFERRAL_SETUP_SQL,
+      syncError: _lastSyncError,
+      missingTables: [..._missingTables],
+      databaseUrlConfigured: getDatabaseUrl() !== null,
       settings: { ...DEFAULT_REFERRAL_SETTINGS },
       plans,
       analytics: {
@@ -1058,6 +1306,9 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
   return {
     tablesReady: true,
     setupSql: REFERRAL_SETUP_SQL,
+    syncError: null,
+    missingTables: [],
+    databaseUrlConfigured: getDatabaseUrl() !== null,
     settings,
     plans,
     analytics,

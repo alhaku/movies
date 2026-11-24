@@ -10,9 +10,11 @@ import {
   getUserReferralDashboard,
   registerReferralAttribution,
   requestReferralWithdrawalServer,
+  syncReferralSchemaServer,
   updateReferralSettingsServer,
   validateReferralCodePublic,
   type AdminReferralsDashboardData,
+  type ReferralSchemaSyncResult,
   type UserReferralDashboardData,
 } from "./referrals.server";
 
@@ -96,6 +98,14 @@ export const getAdminReferralsDataFn = createServerFn({ method: "POST" })
   .handler(async ({ context }): Promise<AdminReferralsDashboardData> => {
     await assertAdmin(context);
     return getAdminReferralsDataServer();
+  });
+
+/** Admin: force-sync referral PostgreSQL tables & reload Supabase PostgREST schema cache. */
+export const syncReferralSchemaFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<ReferralSchemaSyncResult> => {
+    await assertAdmin(context);
+    return syncReferralSchemaServer(context.userId);
   });
 
 /** Admin: update global referral program settings (immediately applies to Website & Android app). */

@@ -116,14 +116,28 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
         const sorted = (f: (a: Movie, b: Movie) => number) => [...movies].sort(f).slice(0, ROW_CAP);
 
         const trendingList = by((m) => hasCategory(m, "trending"));
+        const effectiveTrending =
+          trendingList.length > 0 ? trendingList : sorted((a, b) => b.rating - a.rating);
         const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP);
+
+        const explicitFeatured = movies.filter((m) => m.is_featured).slice(0, 8);
+        const featuredList: Movie[] = [...explicitFeatured];
+        if (featuredList.length < 2) {
+          const seen = new Set(featuredList.map((m) => m.id));
+          for (const candidate of [...effectiveTrending, ...movies]) {
+            if (seen.has(candidate.id)) continue;
+            seen.add(candidate.id);
+            featuredList.push(candidate);
+            if (featuredList.length >= 6) break;
+          }
+        }
 
         const hasCategoryRows = categoryRows.length > 0;
 
         return {
-          featured: movies.find((m) => m.is_featured) ?? movies[0] ?? null,
-          trending:
-            trendingList.length > 0 ? trendingList : sorted((a, b) => b.rating - a.rating),
+          featured: featuredList[0] ?? movies[0] ?? null,
+          featuredList,
+          trending: effectiveTrending,
           latest: sorted(
             (a, b) => b.release_year - a.release_year || b.created_at.localeCompare(a.created_at),
           ),

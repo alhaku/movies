@@ -13,6 +13,7 @@ import { useAuth } from "@/hooks/use-auth";
 
 const EMPTY_HOME: HomepageCatalog = {
   featured: null,
+  featuredList: [],
   trending: [],
   latest: [],
   most: [],
@@ -79,10 +80,14 @@ function Home() {
   );
 
   const categoryRows = rows.categoryRows ?? [];
+  const featuredMovies =
+    rows.featuredList && rows.featuredList.length > 0
+      ? rows.featuredList
+      : [rows.featured, ...rows.trending.slice(0, 5)].filter((m): m is NonNullable<typeof m> => Boolean(m));
 
   return (
     <div>
-      <Hero movie={rows.featured} />
+      <Hero movie={rows.featured} movies={featuredMovies} autoRotateMs={10_000} />
       <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
         {categoryRows.length > 0 && (
           <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Browse by category">

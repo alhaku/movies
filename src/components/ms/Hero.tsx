@@ -1,15 +1,61 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Info, Play, Star } from "lucide-react";
+import { ChevronLeft, ChevronRight, Info, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Movie } from "@/lib/catalog";
 import { buildImageCandidateUrls } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
 
-export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefined }) {
-  const backdropUrl = movie?.backdrop_url;
-  const posterUrl = movie?.poster_url;
+const DEFAULT_HERO_ROTATE_MS = 10_000;
+
+export const Hero = memo(function Hero({
+  movie,
+  movies,
+  autoRotateMs = DEFAULT_HERO_ROTATE_MS,
+}: {
+  movie: Movie | null | undefined;
+  movies?: Movie[] | undefined;
+  autoRotateMs?: number | undefined;
+}) {
+  const slides = useMemo(() => {
+    const raw = movies && movies.length > 0 ? movies : movie ? [movie] : [];
+    const seen = new Set<string>();
+    const unique: Movie[] = [];
+    for (const item of raw) {
+      if (!item?.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      unique.push(item);
+    }
+    return unique;
+  }, [movie, movies]);
+
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
+
+  // Keep index valid if the featured list changes length
+  const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
+  const activeMovie = slides[safeIndex] ?? null;
+
+  const goTo = useCallback(
+    (index: number) => {
+      if (slides.length <= 1) return;
+      setActiveIndex(((index % slides.length) + slides.length) % slides.length);
+    },
+    [slides.length],
+  );
+
+  // Automatically switch between featured movies every 10 seconds (pauses on hover/focus)
+  useEffect(() => {
+    if (slides.length <= 1 || paused || autoRotateMs <= 0) return;
+    const timer = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % slides.length);
+    }, autoRotateMs);
+    return () => window.clearInterval(timer);
+  }, [slides.length, paused, autoRotateMs, safeIndex]);
+
+  const backdropUrl = activeMovie?.backdrop_url;
+  const posterUrl = activeMovie?.poster_url;
   const candidates = useMemo(
     () => (backdropUrl || posterUrl ? buildImageCandidateUrls([backdropUrl, posterUrl]) : []),
     [backdropUrl, posterUrl],
@@ -18,22 +64,45 @@ export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefi
 
   useEffect(() => {
     setSrcIdx(0);
-  }, [movie?.id, movie?.backdrop_url, movie?.poster_url]);
+  }, [activeMovie?.id, activeMovie?.backdrop_url, activeMovie?.poster_url]);
+
+  // Preload the next featured movie's backdrop so the 10s switch is smooth and instant
+  useEffect(() => {
+    if (slides.length <= 1) return;
+    const nextSlide = slides[(safeIndex + 1) % slides.length];
+    if (!nextSlide) return;
+    const nextCandidates = buildImageCandidateUrls([nextSlide.backdrop_url, nextSlide.poster_url]);
+    const nextUrl = nextCandidates[0];
+    if (!nextUrl || typeof window === "undefined") return;
+    const img = new window.Image();
+    img.referrerPolicy = "no-referrer";
+    img.src = nextUrl;
+  }, [slides, safeIndex]);
 
   const src = candidates[srcIdx] ?? "";
 
-  // Warm the featured movie's CDN redirect after initial hero paint so clicking Watch Now starts immediately
+  // Warm the active featured movie's CDN redirect so clicking Watch Now starts immediately
   useEffect(() => {
-    if (!movie?.id) return;
-    const timer = window.setTimeout(() => warmMovieStream(movie.id), 1200);
+    if (!activeMovie?.id) return;
+    const timer = window.setTimeout(() => warmMovieStream(activeMovie.id), 1200);
     return () => window.clearTimeout(timer);
-  }, [movie?.id]);
+  }, [activeMovie?.id]);
 
-  if (!movie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
+  if (!activeMovie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
+
   return (
-    <section className="relative flex min-h-[500px] w-full items-end overflow-hidden bg-background sm:min-h-[540px] md:h-[85vh] md:min-h-[560px]">
+    <section
+      aria-roledescription={slides.length > 1 ? "carousel" : undefined}
+      aria-label="Featured movies"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+      className="relative flex min-h-[500px] w-full items-end overflow-hidden bg-background sm:min-h-[540px] md:h-[85vh] md:min-h-[560px]"
+    >
       {src && (
         <img
+          key={activeMovie.id}
           src={src}
           alt=""
           loading="eager"
@@ -41,7 +110,7 @@ export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefi
           fetchPriority="high"
           referrerPolicy="no-referrer"
           onError={() => setSrcIdx((idx) => idx + 1)}
-          className="absolute inset-0 size-full object-cover"
+          className="absolute inset-0 size-full animate-fade-in object-cover"
           width={1920}
           height={1088}
         />
@@ -49,40 +118,95 @@ export const Hero = memo(function Hero({ movie }: { movie: Movie | null | undefi
       <div className="absolute inset-0 bg-hero-x" />
       <div className="absolute inset-0 bg-hero-y" />
       <div className="relative mx-auto flex w-full max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:pb-20 sm:pt-28 md:px-8 md:pb-28">
-        <div className="max-w-xl animate-fade-up space-y-3 sm:space-y-4">
+        <div key={activeMovie.id} className="max-w-xl animate-fade-up space-y-3 sm:space-y-4">
           <span className="inline-block rounded bg-primary/90 px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-primary-foreground">
             Featured
           </span>
-          <h1 className="break-words text-4xl leading-none sm:text-6xl md:text-7xl lg:text-8xl">{movie.title}</h1>
+          <h1 className="break-words text-4xl leading-none sm:text-6xl md:text-7xl lg:text-8xl">
+            {activeMovie.title}
+          </h1>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
             <span className="flex items-center gap-1 font-semibold text-foreground">
-              <Star className="size-3.5 fill-gold text-gold sm:size-4" /> {movie.rating.toFixed(1)}
+              <Star className="size-3.5 fill-gold text-gold sm:size-4" />{" "}
+              {activeMovie.rating.toFixed(1)}
             </span>
-            <span>{movie.release_year}</span>
-            <span className="rounded border border-border px-1.5">{movie.age_rating}</span>
-            {movie.duration_minutes > 0 && <span>{formatDuration(movie.duration_minutes)}</span>}
-            {movie.genres.length > 0 && <span className="line-clamp-1">{movie.genres.map((g) => g.name).join(" · ")}</span>}
+            <span>{activeMovie.release_year}</span>
+            <span className="rounded border border-border px-1.5">{activeMovie.age_rating}</span>
+            {activeMovie.duration_minutes > 0 && (
+              <span>{formatDuration(activeMovie.duration_minutes)}</span>
+            )}
+            {activeMovie.genres.length > 0 && (
+              <span className="line-clamp-1">
+                {activeMovie.genres.map((g) => g.name).join(" · ")}
+              </span>
+            )}
           </div>
-          <p className="line-clamp-3 text-sm text-foreground/85 sm:line-clamp-4 sm:text-base md:text-lg">{movie.description}</p>
+          <p className="line-clamp-3 text-sm text-foreground/85 sm:line-clamp-4 sm:text-base md:text-lg">
+            {activeMovie.description}
+          </p>
           <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3">
             <Button asChild variant="hero" size="xl" className="w-full sm:w-auto">
               <Link
                 to="/watch/$slug"
-                params={{ slug: movie.slug }}
-                onPointerEnter={() => warmMovieStream(movie.id)}
-                onFocus={() => warmMovieStream(movie.id)}
-                onTouchStart={() => warmMovieStream(movie.id)}
+                params={{ slug: activeMovie.slug }}
+                onPointerEnter={() => warmMovieStream(activeMovie.id)}
+                onFocus={() => warmMovieStream(activeMovie.id)}
+                onTouchStart={() => warmMovieStream(activeMovie.id)}
               >
                 <Play className="fill-current" /> Watch Now
               </Link>
             </Button>
             <Button asChild variant="glass" size="xl" className="w-full sm:w-auto">
-              <Link to="/movie/$slug" params={{ slug: movie.slug }}>
+              <Link to="/movie/$slug" params={{ slug: activeMovie.slug }}>
                 <Info /> More info
               </Link>
             </Button>
           </div>
         </div>
+
+        {slides.length > 1 && (
+          <div className="mt-6 flex items-center justify-between gap-4 sm:mt-8">
+            <div className="flex items-center gap-2" role="tablist" aria-label="Featured slides">
+              {slides.map((slide, idx) => {
+                const isActive = idx === safeIndex;
+                return (
+                  <button
+                    key={slide.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-label={`Show featured movie ${idx + 1}: ${slide.title}`}
+                    onClick={() => goTo(idx)}
+                    className={`h-1.5 rounded-full transition-all duration-300 ${
+                      isActive
+                        ? "w-8 bg-primary shadow-sm shadow-primary/50"
+                        : "w-2.5 bg-foreground/30 hover:bg-foreground/60"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Previous featured movie"
+                onClick={() => goTo(safeIndex - 1)}
+                className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background/60 text-foreground backdrop-blur transition-colors hover:border-primary/60 hover:bg-background/90"
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next featured movie"
+                onClick={() => goTo(safeIndex + 1)}
+                className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background/60 text-foreground backdrop-blur transition-colors hover:border-primary/60 hover:bg-background/90"
+              >
+                <ChevronRight className="size-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

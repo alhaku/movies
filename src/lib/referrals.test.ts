@@ -12,15 +12,20 @@ import {
   validateWithdrawalRequest,
 } from "./referral-rules";
 import {
+  _resetReferralSchemaCacheForTests,
   adminUpdateReferralRewardServer,
   adminUpdateWithdrawalServer,
+  ensureReferralSchema,
   getAdminReferralsDataServer,
   getOrCreateUserReferralCode,
   getReferralSettings,
   getUserReferralDashboard,
   processReferralRewardForSubscription,
+  REFERRAL_SETUP_SQL,
   registerReferralAttribution,
   requestReferralWithdrawalServer,
+  REQUIRED_REFERRAL_TABLES,
+  syncReferralSchemaServer,
   updateReferralSettingsServer,
   validateReferralCodePublic,
 } from "./referrals.server";
@@ -442,5 +447,24 @@ describe("Refer & Earn end-to-end server workflows", () => {
       is_enabled: true,
       minimum_withdrawal: 2000,
     });
+  });
+
+  it("verifies idempotent referral SQL DDL, PostgREST schema reload, and force-sync recovery", async () => {
+    for (const table of REQUIRED_REFERRAL_TABLES) {
+      expect(REFERRAL_SETUP_SQL).toContain(`CREATE TABLE IF NOT EXISTS public.${table}`);
+      expect(REFERRAL_SETUP_SQL).toContain(`ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY`);
+    }
+    expect(REFERRAL_SETUP_SQL).toContain("CREATE EXTENSION IF NOT EXISTS pgcrypto;");
+    expect(REFERRAL_SETUP_SQL).toContain("ADD COLUMN IF NOT EXISTS manual_review_required");
+    expect(REFERRAL_SETUP_SQL).toContain("NOTIFY pgrst, 'reload schema';");
+
+    _resetReferralSchemaCacheForTests();
+    const ready = await ensureReferralSchema({ force: true });
+    expect(ready).toBe(true);
+
+    const syncRes = await syncReferralSchemaServer(adminUserId);
+    expect(syncRes.tablesReady).toBe(true);
+    expect(syncRes.missingTables).toEqual([]);
+    expect(syncRes.syncError).toBeNull();
   });
 });

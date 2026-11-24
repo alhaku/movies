@@ -52,11 +52,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,8 +134,12 @@ fun HomeScreen(
     }
 
     val featured = remember(movies) {
-        val picked = movies.filter { it.isFeatured }.ifEmpty { movies }
-        picked.take(6)
+        val explicit = movies.filter { it.isFeatured }
+        if (explicit.size >= 2) {
+            explicit.take(8)
+        } else {
+            (explicit + movies).distinctBy { it.id }.take(6)
+        }
     }
     val trending = remember(movies) {
         movies.filter { m -> m.categories.any { it.slug.contains("trending", true) } }
@@ -523,6 +529,17 @@ private fun HeroBannerCarousel(
     onOpenDetails: (MovieDto) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { movies.size })
+
+    // Automatically switch between featured movies every 10 seconds;
+    // pauses while the user is swiping and resets the 10s countdown after manual interaction.
+    LaunchedEffect(movies.size, pagerState.settledPage, pagerState.isScrollInProgress) {
+        if (movies.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+        delay(10_000L)
+        if (!pagerState.isScrollInProgress && movies.size > 1) {
+            val nextPage = (pagerState.currentPage + 1) % movies.size
+            pagerState.animateScrollToPage(nextPage)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalPager(

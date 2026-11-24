@@ -22,6 +22,7 @@ import {
   adminUpdateReferralRewardFn,
   adminUpdateWithdrawalFn,
   getAdminReferralsDataFn,
+  syncReferralSchemaFn,
   updateReferralSettingsFn,
 } from "@/lib/referrals.functions";
 import type { AdminReferralsDashboardData, AdminWithdrawalView } from "@/lib/referrals.server";
@@ -41,6 +42,7 @@ export const Route = createFileRoute("/_authenticated/admin/referrals")({
 function AdminReferralsPage() {
   const qc = useQueryClient();
   const loadData = useServerFn(getAdminReferralsDataFn);
+  const syncSchemaFn = useServerFn(syncReferralSchemaFn);
   const saveSettingsFn = useServerFn(updateReferralSettingsFn);
   const updateRewardFn = useServerFn(adminUpdateReferralRewardFn);
   const updateWithdrawalFn = useServerFn(adminUpdateWithdrawalFn);
@@ -120,6 +122,26 @@ function AdminReferralsPage() {
       toast.success("Referral reward updated and logged.");
       setReverseRewardId(null);
       setReverseReason("");
+      qc.invalidateQueries({ queryKey: ["admin-referrals"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const syncSchemaMutation = useMutation({
+    mutationFn: () => syncSchemaFn(),
+    onSuccess: (res) => {
+      if (res.tablesReady) {
+        toast.success(
+          res.method === "already-synced"
+            ? "Referral tables verified and ready in Supabase!"
+            : "Referral SQL synced and Supabase schema cache reloaded!",
+        );
+      } else {
+        toast.error(
+          res.syncError ||
+            "Could not auto-sync Referral SQL. Copy the SQL below and run it in Supabase SQL Editor.",
+        );
+      }
       qc.invalidateQueries({ queryKey: ["admin-referrals"] });
     },
     onError: (err: Error) => toast.error(err.message),
@@ -213,26 +235,69 @@ function AdminReferralsPage() {
       </div>
 
       {!data.tablesReady && (
-        <div className="space-y-3 rounded-2xl border border-warning/40 bg-warning/10 p-5">
+        <div className="space-y-4 rounded-2xl border border-warning/40 bg-warning/10 p-5">
           <div className="flex items-start gap-2.5 text-warning">
             <Database className="mt-0.5 size-5 shrink-0" />
-            <div>
-              <p className="font-semibold">One-time Supabase SQL setup required</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                The referral tables are not yet created in Supabase. Copy the SQL below and run it once in your Supabase SQL Editor, then refresh.
+            <div className="space-y-1.5">
+              <p className="font-semibold">Referral database SQL sync required</p>
+              <p className="text-sm text-muted-foreground">
+                {data.missingTables.length > 0
+                  ? `Missing Supabase tables: ${data.missingTables.join(", ")}.`
+                  : "The referral tables are not yet available in Supabase."}{" "}
+                Click <strong>Sync Referral SQL Now</strong> to run it via your server{" "}
+                <code>DATABASE_URL</code>, or paste the SQL below into{" "}
+                <strong>Supabase → SQL Editor</strong> and click <strong>Re-check Tables</strong>.
               </p>
+              {data.syncError && (
+                <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  Last sync error: {data.syncError}
+                </p>
+              )}
             </div>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              navigator.clipboard.writeText(data.setupSql).then(() => toast.success("Referral setup SQL copied!"));
-            }}
-          >
-            <ClipboardCopy className="size-4" /> Copy Referral Setup SQL
-          </Button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={syncSchemaMutation.isPending}
+              onClick={() => syncSchemaMutation.mutate()}
+            >
+              <RefreshCw
+                className={`size-4 ${syncSchemaMutation.isPending ? "animate-spin" : ""}`}
+              />
+              {syncSchemaMutation.isPending ? "Syncing Referral SQL…" : "Sync Referral SQL Now"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (navigator.clipboard?.writeText) {
+                  navigator.clipboard
+                    .writeText(data.setupSql)
+                    .then(() => toast.success("Referral setup SQL copied!"))
+                    .catch(() => toast.error("Copy blocked by browser — select the SQL box below."));
+                } else {
+                  toast.info("Select and copy the SQL from the box below.");
+                }
+              }}
+            >
+              <ClipboardCopy className="size-4" /> Copy Referral Setup SQL
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => query.refetch()}
+            >
+              Re-check Tables
+            </Button>
+          </div>
+
+          <pre className="max-h-64 overflow-auto rounded-xl border border-border bg-background/90 p-3 font-mono text-xs leading-relaxed text-foreground">
+            {data.setupSql}
+          </pre>
         </div>
       )}
 
