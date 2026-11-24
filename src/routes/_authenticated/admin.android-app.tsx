@@ -162,7 +162,23 @@ function uploadFileWithProgress(params: {
         params.onProgress(100, params.file.size, params.file.size);
         resolve();
       } else {
-        const detail = xhr.responseText?.slice(0, 200) || `HTTP ${xhr.status}`;
+        let detail = `HTTP ${xhr.status}`;
+        if (xhr.responseText) {
+          try {
+            const parsed = JSON.parse(xhr.responseText) as { message?: string; error?: string };
+            detail = parsed.message || parsed.error || xhr.responseText.slice(0, 200);
+          } catch {
+            detail = xhr.responseText.slice(0, 200);
+          }
+        }
+        if (xhr.status === 413 || detail.toLowerCase().includes("maximum allowed size")) {
+          reject(
+            new Error(
+              "APK exceeds Supabase Storage's project file size limit (usually 50 MB on Free plan). Increase the global file size limit in Supabase Storage settings or configure Cloudflare R2 (supports up to 300 MB).",
+            ),
+          );
+          return;
+        }
         reject(new Error(`APK upload failed (${xhr.status}): ${detail}`));
       }
     };

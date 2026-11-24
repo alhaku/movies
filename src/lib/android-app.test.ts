@@ -18,8 +18,10 @@ import {
 } from "./android-app-helpers";
 import {
   _resetAndroidAppSchemaStateForTests,
+  ANDROID_APP_SETUP_SQL,
   createR2PresignedUrl,
   ensureAndroidAppSchema,
+  ensureSupabaseApkBucket,
   getR2Config,
 } from "./android-app.server";
 import { applyResponseCachePolicy } from "@/server";
@@ -267,5 +269,17 @@ describe("Android App schema bootstrap resilience", () => {
     expect(second).toBe(false);
     expect(warnSpy).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("includes private android-apks storage bucket setup in ANDROID_APP_SETUP_SQL", () => {
+    expect(ANDROID_APP_SETUP_SQL).toContain("storage.buckets");
+    expect(ANDROID_APP_SETUP_SQL).toContain("'android-apks'");
+  });
+
+  it("returns structured failure when Supabase Storage is unavailable instead of caching a broken state", async () => {
+    _resetAndroidAppSchemaStateForTests();
+    const res = await ensureSupabaseApkBucket();
+    expect(res.ok).toBe(false);
+    expect(res.error).toBeTruthy();
   });
 });

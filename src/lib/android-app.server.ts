@@ -69,7 +69,11 @@ CREATE TABLE IF NOT EXISTS public.android_apk_downloads (
 CREATE INDEX IF NOT EXISTS idx_android_apk_downloads_time
   ON public.android_apk_downloads (downloaded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_android_apk_downloads_release
-  ON public.android_apk_downloads (release_id);`;
+  ON public.android_apk_downloads (release_id);
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('android-apks', 'android-apks', false)
+ON CONFLICT (id) DO NOTHING;`;
 
 export type R2Config = {
   accountId: string;
@@ -404,24 +408,69 @@ export function invalidateAndroidAppCache(): void {
   catalogCache.invalidate(LATEST_RELEASE_CACHE_KEY);
 }
 
-async function ensureSupabaseApkBucket(): Promise<void> {
-  if (_bucketChecked) return;
+function isMissingStorageBucketError(err: unknown): boolean {
+  const msg =
+    err && typeof err === "object" && "message" in err
+      ? String((err as { message?: unknown }).message ?? "")
+      : String(err ?? "");
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("related resource does not exist") ||
+    lower.includes("bucket not found") ||
+    lower.includes("nosuchbucket") ||
+    lower.includes("not found")
+  );
+}
+
+/**
+ * Ensures the private `android-apks` bucket exists in Supabase Storage.
+ * Omits a hard-coded 300 MB `fileSizeLimit` because Supabase Free plans reject
+ * bucket creation when `fileSizeLimit` exceeds the project's global limit (50 MB),
+ * which previously left the bucket uncreated and caused signed uploads to fail
+ * with "The related resource does not exist".
+ */
+export async function ensureSupabaseApkBucket(
+  forceRecheck = false,
+): Promise<{ ok: boolean; error?: string }> {
+  if (_bucketChecked && !forceRecheck) return { ok: true };
   try {
     const sb = await getUntypedSupabaseAdmin();
-    if (!sb?.storage?.createBucket) {
-      _bucketChecked = true;
-      return;
+    if (!sb?.storage || typeof sb.storage.createBucket !== "function") {
+      return {
+        ok: false,
+        error: "Supabase Storage is not configured. Add Cloudflare R2 credentials (R2_*) or Supabase credentials.",
+      };
     }
+
+    if (typeof sb.storage.getBucket === "function") {
+      const existing = await sb.storage.getBucket(SUPABASE_APK_BUCKET);
+      if (existing?.data && !existing?.error) {
+        _bucketChecked = true;
+        return { ok: true };
+      }
+    }
+
     const { error } = await sb.storage.createBucket(SUPABASE_APK_BUCKET, {
       public: false,
-      fileSizeLimit: 314_572_800,
     });
-    if (error && !String(error.message ?? "").toLowerCase().includes("already exists")) {
-      console.warn("[AndroidApp] createBucket warning:", error.message);
+    if (!error) {
+      _bucketChecked = true;
+      return { ok: true };
     }
-    _bucketChecked = true;
+    const msg = String(error.message ?? "");
+    const lower = msg.toLowerCase();
+    if (
+      lower.includes("already exists") ||
+      lower.includes("duplicate") ||
+      msg.includes("409")
+    ) {
+      _bucketChecked = true;
+      return { ok: true };
+    }
+    return { ok: false, error: msg || "Could not create Supabase storage bucket." };
   } catch (err) {
-    console.warn("[AndroidApp] Could not check Supabase android-apks bucket:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
   }
 }
 
@@ -486,7 +535,14 @@ export async function createApkUploadTargetServer(input: {
     };
   }
 
-  await ensureSupabaseApkBucket();
+  const bucketCheck = await ensureSupabaseApkBucket();
+  if (!bucketCheck.ok) {
+    throw new Error(
+      `Supabase Storage bucket "${SUPABASE_APK_BUCKET}" is not ready (${bucketCheck.error || "bucket creation failed"}). ` +
+        `Create a private bucket named "${SUPABASE_APK_BUCKET}" in Supabase Storage or configure Cloudflare R2 (R2_*).`,
+    );
+  }
+
   const sb = await getUntypedSupabaseAdmin();
   if (!sb?.storage?.from) {
     throw new Error(
@@ -494,11 +550,30 @@ export async function createApkUploadTargetServer(input: {
     );
   }
 
-  const { data, error } = await sb.storage
+  let { data, error } = await sb.storage
     .from(SUPABASE_APK_BUCKET)
-    .createSignedUploadUrl(storagePath);
+    .createSignedUploadUrl(storagePath, { upsert: true });
+
+  // If the bucket was removed or not yet visible, re-verify/re-create once and retry
+  if (error && isMissingStorageBucketError(error)) {
+    _bucketChecked = false;
+    const retryBucket = await ensureSupabaseApkBucket(true);
+    if (retryBucket.ok) {
+      const retryRes = await sb.storage
+        .from(SUPABASE_APK_BUCKET)
+        .createSignedUploadUrl(storagePath, { upsert: true });
+      data = retryRes.data;
+      error = retryRes.error;
+    }
+  }
 
   if (error || !data?.signedUrl) {
+    if (isMissingStorageBucketError(error)) {
+      throw new Error(
+        `Supabase Storage bucket "${SUPABASE_APK_BUCKET}" does not exist. ` +
+          `Create a private bucket named "${SUPABASE_APK_BUCKET}" in Supabase Dashboard → Storage (or run the SQL setup snippet), then retry the upload.`,
+      );
+    }
     throw new Error(
       error?.message ||
         "Could not generate a secure upload URL from Supabase Storage. Check bucket permissions or configure Cloudflare R2.",
