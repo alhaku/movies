@@ -186,5 +186,27 @@ describe("Bunny Stream URL parsing, validation, and token signing", () => {
     expect(hydrated.bunny_library_id).toBe("312456");
     expect(hydrated.bunny_video_id).toBe(vid);
     expect(hydrated.video_url).toBe("");
+
+    // Empty media_sources defaults to Bunny Stream (not direct/YoCinema)
+    const emptyHydrated = hydrateVideoValueFromMediaSource(null, null);
+    expect(emptyHydrated.provider).toBe("bunny");
+
+    // Bunny Pull Zone CDN URL resolves to Bunny Stream player when defaultLibraryId is set
+    expect(
+      resolveBunnySourceFromMediaRow(
+        {
+          bunny_video_id: null,
+          video_url: `https://vz-99887.b-cdn.net/${vid}/playlist.m3u8`,
+        },
+        "312456",
+      ),
+    ).toEqual({ libraryId: "312456", videoId: vid });
+
+    const hydratedCdn = hydrateVideoValueFromMediaSource(
+      { video_url: `https://vz-99887.b-cdn.net/${vid}/playlist.m3u8` },
+      "yo-old-id",
+    );
+    expect(hydratedCdn.provider).toBe("bunny");
+    expect(hydratedCdn.bunny_video_id).toBe(vid);
   });
 });

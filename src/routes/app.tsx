@@ -10,7 +10,6 @@ import {
   HelpCircle,
   Lock,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   Wifi,
 } from "lucide-react";
@@ -22,7 +21,7 @@ import {
 } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Logo } from "@/components/ms/Logo";
+import { Logo, LogoMark } from "@/components/ms/Logo";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { getPublicAndroidAppRelease } from "@/lib/android-app.functions";
@@ -215,9 +214,7 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
             {/* Right Feature Summary Card */}
             <div className="rounded-2xl border border-border bg-background/75 p-5 backdrop-blur sm:p-6">
               <div className="flex items-center gap-3 border-b border-border pb-4">
-                <div className="flex size-12 items-center justify-center rounded-xl bg-primary/15 text-primary">
-                  <Smartphone className="size-6" />
-                </div>
+                <LogoMark className="size-12 rounded-xl" />
                 <div>
                   <p className="font-semibold text-foreground">{appName} Android</p>
                   <p className="text-xs text-muted-foreground">

@@ -24,7 +24,7 @@ import {
   getAdminReferralsDataFn,
   updateReferralSettingsFn,
 } from "@/lib/referrals.functions";
-import type { AdminReferralsData, AdminWithdrawalView } from "@/lib/referrals.server";
+import type { AdminReferralsDashboardData, AdminWithdrawalView } from "@/lib/referrals.server";
 import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,9 +45,9 @@ function AdminReferralsPage() {
   const updateRewardFn = useServerFn(adminUpdateReferralRewardFn);
   const updateWithdrawalFn = useServerFn(adminUpdateWithdrawalFn);
 
-  const query = useQuery<AdminReferralsData>({
+  const query = useQuery<AdminReferralsDashboardData>({
     queryKey: ["admin-referrals"],
-    queryFn: () => loadData() as Promise<AdminReferralsData>,
+    queryFn: () => loadData(),
   });
 
   // Settings form state

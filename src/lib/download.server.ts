@@ -309,7 +309,90 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 1. YOCINEMA full movie / episode download endpoint:
+  // 1. Bunny Stream MP4 (default provider; supports optional token signing when BUNNY_STREAM_TOKEN_AUTH_KEY is set)
+  const {
+    buildBunnySignedCdnUrl,
+    getBunnyServerConfig,
+    parseBunnyEmbedUrl,
+    resolveBunnySourceFromMediaRow,
+  } = await import("./bunny-stream.server");
+  const bunnyCfg = getBunnyServerConfig();
+  const bunnyRef = resolveBunnySourceFromMediaRow(
+    src,
+    bunnyCfg.defaultLibraryId ?? undefined,
+    bunnyCfg.cdnHostname ?? undefined,
+  );
+  const bunnyVideoIdForDownload = bunnyRef?.videoId ?? src?.bunny_video_id?.trim() ?? null;
+  if (bunnyVideoIdForDownload && bunnyCfg.cdnHostname) {
+    const expiresUnixSec = Math.floor(Date.now() / 1000) + 60 * 60;
+    const bunnyCandidates = ["play_720p.mp4", "play_480p.mp4", "play_360p.mp4"]
+      .map((fileName) =>
+        buildBunnySignedCdnUrl({
+          cdnHostname: bunnyCfg.cdnHostname!,
+          videoId: bunnyVideoIdForDownload,
+          fileName,
+          tokenAuthKey: bunnyCfg.tokenAuthKey,
+          expiresUnixSec,
+        }),
+      )
+      .filter((u): u is string => Boolean(u));
+    if (!probeUpstream && bunnyCandidates[0]) {
+      return {
+        ok: true,
+        provider: "bunny",
+        filename,
+        sizeBytes: null,
+        upstreamUrl: bunnyCandidates[0],
+        requiresYocinemaKey: false,
+        contentType: "video/mp4",
+      };
+    }
+    for (const url of bunnyCandidates) {
+      try {
+        const res = await fetch(url, {
+          method: "HEAD",
+          signal: AbortSignal.timeout(5000),
+        });
+        const ct = res.headers.get("content-type") || "video/mp4";
+        const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
+        const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) : null;
+        await res.body?.cancel().catch(() => {});
+        if (ok) {
+          return {
+            ok: true,
+            provider: "bunny",
+            filename,
+            sizeBytes,
+            upstreamUrl: url,
+            requiresYocinemaKey: false,
+            contentType: ct,
+          };
+        }
+      } catch {
+        // Try next resolution
+      }
+    }
+  }
+
+  // 2. Supabase Storage uploaded file
+  if (src?.video_path) {
+    const { data: signed } = await admin.storage
+      .from("videos")
+      .createSignedUrl(src.video_path, 60 * 10, { download: filename });
+    if (signed?.signedUrl) {
+      return {
+        ok: true,
+        provider: "storage",
+        filename,
+        sizeBytes: null,
+        upstreamUrl: signed.signedUrl,
+        requiresYocinemaKey: false,
+        contentType: "video/mp4",
+      };
+    }
+  }
+
+  // 3. YOCINEMA fallback full movie / episode download endpoint:
   //    Movie:   GET {YOCINEMA_API_BASE_URL}/movies/{id}/download.mp4?type=translated (with X-API-Key)
   //    Episode: GET {YOCINEMA_API_BASE_URL}/movies/{id}/episodes/{season}/{episode}/download.mp4?type=translated (with X-API-Key)
   if (yocinemaId && yocinemaConfigured()) {
@@ -392,85 +475,6 @@ export async function resolveDownloadSource(
         reason: "source-unavailable",
         message: "The video file for this title is currently unavailable from the media server.",
       };
-    }
-  }
-
-  // 2. Supabase Storage uploaded file
-  if (src?.video_path) {
-    const { data: signed } = await admin.storage
-      .from("videos")
-      .createSignedUrl(src.video_path, 60 * 10, { download: filename });
-    if (signed?.signedUrl) {
-      return {
-        ok: true,
-        provider: "storage",
-        filename,
-        sizeBytes: null,
-        upstreamUrl: signed.signedUrl,
-        requiresYocinemaKey: false,
-        contentType: "video/mp4",
-      };
-    }
-  }
-
-  // 3. Bunny Stream MP4 fallback (supports optional token signing when BUNNY_STREAM_TOKEN_AUTH_KEY is set)
-  const {
-    buildBunnySignedCdnUrl,
-    getBunnyServerConfig,
-    parseBunnyEmbedUrl,
-    resolveBunnySourceFromMediaRow,
-  } = await import("./bunny-stream.server");
-  const bunnyCfg = getBunnyServerConfig();
-  const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
-  const bunnyVideoIdForDownload = bunnyRef?.videoId ?? src?.bunny_video_id ?? null;
-  if (bunnyVideoIdForDownload && bunnyCfg.cdnHostname) {
-    const expiresUnixSec = Math.floor(Date.now() / 1000) + 60 * 60;
-    const bunnyCandidates = ["play_720p.mp4", "play_480p.mp4", "play_360p.mp4"]
-      .map((fileName) =>
-        buildBunnySignedCdnUrl({
-          cdnHostname: bunnyCfg.cdnHostname!,
-          videoId: bunnyVideoIdForDownload,
-          fileName,
-          tokenAuthKey: bunnyCfg.tokenAuthKey,
-          expiresUnixSec,
-        }),
-      )
-      .filter((u): u is string => Boolean(u));
-    if (!probeUpstream && bunnyCandidates[0]) {
-      return {
-        ok: true,
-        provider: "bunny",
-        filename,
-        sizeBytes: null,
-        upstreamUrl: bunnyCandidates[0],
-        requiresYocinemaKey: false,
-        contentType: "video/mp4",
-      };
-    }
-    for (const url of bunnyCandidates) {
-      try {
-        const res = await fetch(url, {
-          method: "HEAD",
-          signal: AbortSignal.timeout(5000),
-        });
-        const ct = res.headers.get("content-type") || "video/mp4";
-        const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
-        const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) : null;
-        await res.body?.cancel().catch(() => {});
-        if (ok) {
-          return {
-            ok: true,
-            provider: "bunny",
-            filename,
-            sizeBytes,
-            upstreamUrl: url,
-            requiresYocinemaKey: false,
-            contentType: ct,
-          };
-        }
-      } catch {
-        // Try next resolution
-      }
     }
   }
 

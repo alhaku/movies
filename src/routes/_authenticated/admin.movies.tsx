@@ -54,9 +54,9 @@ type Form = {
   genreIds: string[];
   categoryIds: string[];
   video: VideoValue;
-  bunnyStatus?: string;
-  bunnyThumb?: string | null;
-  bunnyDuration?: number;
+  bunnyStatus?: string | undefined;
+  bunnyThumb?: string | null | undefined;
+  bunnyDuration?: number | undefined;
 };
 
 const empty: Form = {
@@ -113,12 +113,13 @@ function AdminMovies() {
     const src = sourceByMovie.get(m.id);
     if (
       src?.bunny_video_id ||
-      (src?.video_url && /mediadelivery\.net\/(?:embed|play)\//i.test(src.video_url))
+      (src?.video_url &&
+        /(?:mediadelivery\.net\/(?:embed|play)\/|\.b-cdn\.net\/)/i.test(src.video_url))
     ) {
       return { label: "Bunny Stream", tone: "border-primary/40 bg-primary/15 text-primary" };
     }
     if (src?.yocinema_movie_id || m.yocinema_id) {
-      return { label: "YoCinema", tone: "border-border bg-secondary text-muted-foreground" };
+      return { label: "YoCinema (Fallback)", tone: "border-border bg-secondary text-muted-foreground" };
     }
     if (src?.video_url || src?.video_path) {
       return { label: "Direct", tone: "border-border bg-secondary text-muted-foreground" };

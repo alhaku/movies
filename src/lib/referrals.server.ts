@@ -313,9 +313,13 @@ export async function writeReferralAuditLog(params: {
   }
 }
 
+export type ReferralSettingsPatch = {
+  [K in keyof Omit<ReferralSettings, "id" | "updated_at">]?: ReferralSettings[K] | undefined;
+};
+
 export async function updateReferralSettingsServer(
   adminUserId: string,
-  patch: Partial<Omit<ReferralSettings, "id" | "updated_at">>,
+  patch: ReferralSettingsPatch,
 ): Promise<ReferralSettings> {
   const ready = await ensureReferralSchema();
   if (!ready && !_tablesAvailable) {
@@ -784,7 +788,7 @@ export async function getUserReferralDashboard(
       .select("id, full_name")
       .in("id", referredIds);
     for (const p of (profs ?? []) as Array<{ id: string; full_name?: string | null }>) {
-      profilesById.set(p.id, { full_name: p.full_name });
+      profilesById.set(p.id, { full_name: p.full_name ?? null });
     }
   }
 
@@ -1002,7 +1006,7 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
 
   const profilesById = new Map<string, { full_name?: string | null; email?: string | null }>();
   for (const p of (profilesRes.data ?? []) as Array<{ id: string; full_name?: string | null; email?: string | null }>) {
-    profilesById.set(p.id, { full_name: p.full_name, email: p.email });
+    profilesById.set(p.id, { full_name: p.full_name ?? null, email: p.email ?? null });
   }
   const codeByUserId = new Map(codes.map((c) => [c.user_id, c.referral_code]));
 
@@ -1067,7 +1071,7 @@ export async function adminUpdateReferralRewardServer(params: {
   adminUserId: string;
   rewardId: string;
   action: "approve" | "reject" | "reverse";
-  reason?: string;
+  reason?: string | undefined;
 }): Promise<ReferralRewardRow> {
   await ensureReferralSchema();
   const admin = await getAdminClient();
@@ -1128,8 +1132,8 @@ export async function adminUpdateWithdrawalServer(params: {
   adminUserId: string;
   withdrawalId: string;
   status: Exclude<ReferralWithdrawalStatus, "pending">;
-  transactionReference?: string;
-  adminNotes?: string;
+  transactionReference?: string | undefined;
+  adminNotes?: string | undefined;
 }): Promise<ReferralWithdrawalRow> {
   await ensureReferralSchema();
   const admin = await getAdminClient();

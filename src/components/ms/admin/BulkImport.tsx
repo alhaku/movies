@@ -60,12 +60,16 @@ export function BulkImport({ genres, categories }: { genres: Named[]; categories
 
     set(r.line, { status: "working", note: "Sending video to Bunny…", pct: 0 });
     let videoId: string;
+    let libraryId: string | undefined;
     if (r.video_url) {
-      videoId = (await fetchUrl({ data: { title: r.title, url: r.video_url } })).videoId;
+      const fetched = await fetchUrl({ data: { title: r.title, url: r.video_url } });
+      videoId = fetched.videoId;
+      libraryId = fetched.libraryId;
     } else {
       const auth = await createUpload({ data: { title: r.title } });
       await uploadToBunny(fileFor(r)!, auth, (pct) => set(r.line, { status: "working", note: "Uploading video…", pct }));
       videoId = auth.videoId;
+      libraryId = auth.libraryId;
     }
 
     set(r.line, { status: "working", note: "Saving movie…" });
@@ -78,7 +82,15 @@ export function BulkImport({ genres, categories }: { genres: Named[]; categories
     const g = match(r.genres, genres), c = match(r.categories, categories);
     if (g.length) await supabase.from("movie_genres").insert(g.map((genre_id) => ({ movie_id: movie.id, genre_id })));
     if (c.length) await supabase.from("movie_categories").insert(c.map((category_id) => ({ movie_id: movie.id, category_id })));
-    const { error: e2 } = await supabase.from("media_sources").insert({ movie_id: movie.id, bunny_video_id: videoId, bunny_status: "processing" });
+    const canonicalEmbedUrl = libraryId
+      ? `https://player.mediadelivery.net/embed/${libraryId}/${videoId}`
+      : null;
+    const { error: e2 } = await supabase.from("media_sources").insert({
+      movie_id: movie.id,
+      bunny_video_id: videoId,
+      video_url: canonicalEmbedUrl,
+      bunny_status: "processing",
+    });
     if (e2) throw e2;
     set(r.line, { status: "done", note: "Added — Bunny is processing the video" });
   }

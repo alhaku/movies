@@ -131,14 +131,19 @@ export const Route = createFileRoute("/api/mobile/stream")({
           resolveBunnySourceFromMediaRow,
         } = await import("@/lib/bunny-stream.server");
         const bunnyCfg = getBunnyServerConfig();
-        const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
+        const bunnyRef = resolveBunnySourceFromMediaRow(
+          src,
+          bunnyCfg.defaultLibraryId ?? undefined,
+          bunnyCfg.cdnHostname ?? undefined,
+        );
+        const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
-        // Fallback to yocinema_id on movies or episodes/series only when Bunny Stream is not explicitly configured on media_sources
+        // Fallback to yocinema_id on movies or episodes/series only when Bunny Stream is not configured on media_sources
         let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
         let yocinemaSeason: number | null = src?.yocinema_season ?? null;
         let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-        if (!bunnyRef && !yocinemaMovieId) {
+        if (!bunnyRef && !hasBunnyCdnFallback && !yocinemaMovieId) {
           yocinemaMovieId = movieRowFallback?.yocinema_id ?? null;
           if (!yocinemaMovieId && resolvedMovieId) {
             const { data: movieRow } = await supabaseAdmin
@@ -208,6 +213,21 @@ export const Route = createFileRoute("/api/mobile/stream")({
             : null;
           url = signedHls ?? embedUrl;
           fallbackUrl = signedHls ? embedUrl : null;
+        } else if (hasBunnyCdnFallback && src?.bunny_video_id && bunnyCfg.cdnHostname) {
+          provider = "bunny";
+          bunnyVideoId = src.bunny_video_id.trim();
+          const ttlSeconds = premium
+            ? 60 * 60 * 4
+            : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+          const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
+          url =
+            buildBunnySignedCdnUrl({
+              cdnHostname: bunnyCfg.cdnHostname,
+              videoId: bunnyVideoId,
+              fileName: "playlist.m3u8",
+              tokenAuthKey: bunnyCfg.tokenAuthKey,
+              expiresUnixSec,
+            }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
         } else if (yocinemaMovieId) {
           const yo = await import("@/lib/yocinema.server");
           if (!yo.yocinemaConfigured()) {

@@ -130,7 +130,7 @@ export function VideoFields({
         <div>
           <p className="text-sm font-semibold">Video Provider &amp; Playback Source</p>
           <p className="text-xs text-muted-foreground">
-            Saved once and automatically used across both the website and Android app.
+            Bunny Stream is the default player across both the website and Android app. YoCinema is only used as a legacy fallback when no Bunny video is set.
           </p>
         </div>
         <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs">
@@ -143,7 +143,7 @@ export function VideoFields({
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            Bunny Stream
+            Bunny Stream (Default)
           </button>
           <button
             type="button"
@@ -154,7 +154,7 @@ export function VideoFields({
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            YoCinema
+            YoCinema (Fallback)
           </button>
           <button
             type="button"
@@ -190,15 +190,15 @@ export function VideoFields({
 
       {value.provider === "yocinema" && (
         <div className="space-y-2 rounded-lg border border-border bg-background/60 p-3">
-          <Label>YoCinema Movie / Series ID</Label>
+          <Label>YoCinema Movie / Series ID (Fallback)</Label>
           <Input
             value={value.yocinema_movie_id ?? ""}
             onChange={(e) => onChange({ ...value, yocinema_movie_id: e.target.value })}
-            placeholder="Linked YoCinema ID (optional if already synced)"
+            placeholder="Linked YoCinema ID (optional fallback)"
             className="bg-background"
           />
           <p className="text-xs text-muted-foreground">
-            Streams via the existing YoCinema backend proxy. Switch to Bunny Stream above to serve this title from Bunny Media Player instead.
+            Legacy fallback stream via YoCinema. Switch to Bunny Stream (Default) above and upload or paste a Bunny Video ID to use the Bunny Stream player.
           </p>
         </div>
       )}

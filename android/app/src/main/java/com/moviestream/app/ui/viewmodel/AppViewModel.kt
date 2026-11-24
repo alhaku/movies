@@ -9,6 +9,7 @@ import com.moviestream.app.data.downloads.DownloadRepository
 import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.local.UserPreferencesStore
+import com.moviestream.app.data.media.VideoSegmentCache
 import com.moviestream.app.data.model.AccountResponse
 import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.CatalogResponse
@@ -97,6 +98,7 @@ class AppViewModel(
     private val tokenStore: TokenStore,
     private val preferencesStore: UserPreferencesStore,
     val mediaOkHttpClient: OkHttpClient,
+    val videoSegmentCache: VideoSegmentCache,
     private val deviceRevokedEvents: SharedFlow<String>
 ) : AndroidViewModel(application) {
 
@@ -125,6 +127,9 @@ class AppViewModel(
         }
         viewModelScope.launch {
             deviceRevokedEvents.collect { reasonMessage ->
+                withContext(Dispatchers.IO) {
+                    videoSegmentCache.clearAllSegments()
+                }
                 _uiState.update {
                     it.copy(
                         isAuthenticated = false,
@@ -668,6 +673,9 @@ class AppViewModel(
     fun logout(onDone: () -> Unit) {
         viewModelScope.launch {
             repository.logout()
+            withContext(Dispatchers.IO) {
+                videoSegmentCache.clearAllSegments()
+            }
             _uiState.update {
                 it.copy(
                     isAuthenticated = false,

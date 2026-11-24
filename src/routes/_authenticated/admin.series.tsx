@@ -47,9 +47,9 @@ type EForm = {
   duration_minutes: number;
   thumbnail_url: string;
   video: VideoValue;
-  bunnyStatus?: string;
-  bunnyThumb?: string | null;
-  bunnyDuration?: number;
+  bunnyStatus?: string | undefined;
+  bunnyThumb?: string | null | undefined;
+  bunnyDuration?: number | undefined;
 };
 
 const emptyEpisodeVideo: VideoValue = {

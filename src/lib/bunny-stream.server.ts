@@ -70,16 +70,49 @@ export function buildCanonicalBunnyEmbedUrl(libraryId: string, videoId: string):
   return `${BUNNY_EMBED_ORIGIN}/embed/${lib}/${vid}`;
 }
 
+const BUNNY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Extracts a Bunny Stream video GUID from a Bunny Pull Zone URL
+ * (e.g. `https://vz-xxxx.b-cdn.net/{videoId}/playlist.m3u8` or configured `cdnHostname`).
+ */
+export function parseBunnyCdnVideoId(
+  raw: string | null | undefined,
+  configuredCdnHostname?: string | null,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    const expectedHost = normalizeBunnyCdnHostname(configuredCdnHostname);
+    const isBunnyHost =
+      host.endsWith(".b-cdn.net") ||
+      (expectedHost !== null && host === expectedHost);
+    if (!isBunnyHost) return null;
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    for (const seg of segments) {
+      if (BUNNY_UUID_RE.test(seg)) return seg;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves the Bunny Stream `{ libraryId, videoId }` from a `media_sources` row.
  * Supports:
  * 1. Explicit `bunny_video_id` paired with library ID embedded in `video_url` (per-title override).
  * 2. Explicit `bunny_video_id` paired with server default `BUNNY_STREAM_LIBRARY_ID`.
  * 3. Direct Bunny embed URL stored in `video_url`.
+ * 4. Bunny Pull Zone CDN URL (`https://vz-*.b-cdn.net/{uuid}/...`) paired with `BUNNY_STREAM_LIBRARY_ID`.
  */
 export function resolveBunnySourceFromMediaRow(
   src: BunnyMediaRowLike | null | undefined,
   defaultLibraryId: string | undefined = getServerEnv("BUNNY_STREAM_LIBRARY_ID"),
+  configuredCdnHostname: string | undefined = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME"),
 ): BunnyVideoRef | null {
   if (!src) return null;
   const parsedFromUrl = parseBunnyEmbedUrl(src.video_url);
@@ -95,6 +128,13 @@ export function resolveBunnySourceFromMediaRow(
 
   if (parsedFromUrl) {
     return parsedFromUrl;
+  }
+
+  if (fallbackLib) {
+    const cdnVideoId = parseBunnyCdnVideoId(src.video_url, configuredCdnHostname);
+    if (cdnVideoId) {
+      return { libraryId: fallbackLib, videoId: cdnVideoId };
+    }
   }
 
   return null;

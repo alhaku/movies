@@ -61,7 +61,7 @@ function WatchMovie() {
           beat: (action: "start" | "tick" | "pause") => beat({ data: { movieId: movie.id, action } }),
         };
 
-  if (s.provider === "bunny" && s.embedUrl) {
+  if (s.embedUrl) {
     return (
       <BunnyStreamPlayer
         embedUrl={s.embedUrl}

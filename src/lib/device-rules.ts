@@ -28,6 +28,8 @@ export type DeviceSettings = {
   updated_at: string;
 };
 
+export type DeviceEventDetailValue = string | number | boolean | null | Array<string | number | boolean | null>;
+
 export type DeviceEventRow = {
   id: string;
   user_id: string;
@@ -44,7 +46,7 @@ export type DeviceEventRow = {
     | "unblocked"
     | "limit_updated";
   actor_user_id: string | null;
-  details: Record<string, unknown>;
+  details: Record<string, DeviceEventDetailValue>;
   created_at: string;
 };
 

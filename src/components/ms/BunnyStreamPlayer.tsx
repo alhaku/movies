@@ -242,7 +242,7 @@ export function BunnyStreamPlayer({
       }
       if (!payload) return;
 
-      const evt = typeof payload.event === "string" ? payload.event : "";
+      const evt = typeof payload["event"] === "string" ? payload["event"] : "";
       if (!evt) return;
 
       if (evt === "ready") {
@@ -268,7 +268,7 @@ export function BunnyStreamPlayer({
         persistProgress(true);
       } else if (evt === "timeupdate") {
         setLoading(false);
-        const value = payload.value as
+        const value = payload["value"] as
           | { seconds?: number; duration?: number }
           | undefined;
         if (value && typeof value.seconds === "number" && Number.isFinite(value.seconds)) {
@@ -488,9 +488,8 @@ export function BunnyStreamPlayer({
             )}
             {downloadTarget && !preview && (
               <DownloadButton
-                target={downloadTarget}
-                size="sm"
-                variant="secondary"
+                {...downloadTarget}
+                compact
                 className="hidden sm:inline-flex"
               />
             )}
@@ -632,11 +631,11 @@ export function BunnyStreamPlayer({
       </div>
 
       {/* Server-enforced 2-minute preview gate modal */}
-      <SubscriptionRequiredModal
-        open={locked}
-        title={title}
-        backTo={backTo}
-      />
+      {locked && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+          <SubscriptionRequiredModal title={title} backTo={backTo} />
+        </div>
+      )}
     </div>
   );
 }

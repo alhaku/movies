@@ -82,7 +82,7 @@ function WatchEpisode() {
           beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
         };
 
-  if (s.provider === "bunny" && s.embedUrl) {
+  if (s.embedUrl) {
     return (
       <BunnyStreamPlayer
         key={id}

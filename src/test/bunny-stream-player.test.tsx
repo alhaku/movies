@@ -22,8 +22,9 @@ vi.mock("@/components/ms/Premium", () => ({
 }));
 
 vi.mock("@/components/ms/WatchGate", () => ({
-  SubscriptionRequiredModal: ({ open, title }: { open: boolean; title: string }) =>
-    open ? <div data-testid="subscription-modal">Subscribe to continue {title}</div> : null,
+  SubscriptionRequiredModal: ({ title }: { title?: string }) => (
+    <div data-testid="subscription-modal">Subscribe to continue {title}</div>
+  ),
 }));
 
 const VALID_EMBED =

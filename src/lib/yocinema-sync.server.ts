@@ -572,21 +572,35 @@ export async function syncYocinemaCatalog(opts: {
                 }
               }
 
-              // Sync media_source reference
+              // Sync media_source reference without ever overwriting a configured Bunny Stream source
               if (movieId) {
                 const { data: existingSrc } = await supabaseAdmin
                   .from("media_sources")
-                  .select("id")
+                  .select("id, bunny_video_id, video_url")
                   .eq("movie_id", movieId)
                   .maybeSingle();
-                const srcPayload = {
-                  yocinema_movie_id: summary._id,
-                  video_url: detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
-                  updated_at: nowIso,
-                };
+                const hasBunnySource = Boolean(
+                  existingSrc?.bunny_video_id ||
+                    (existingSrc?.video_url &&
+                      /(?:player|iframe)\.mediadelivery\.net\/(?:embed|play)\/|\.b-cdn\.net\//i.test(
+                        existingSrc.video_url,
+                      )),
+                );
                 if (existingSrc) {
-                  await supabaseAdmin.from("media_sources").update(srcPayload).eq("id", existingSrc.id);
+                  if (!hasBunnySource) {
+                    const srcPayload = {
+                      yocinema_movie_id: summary._id,
+                      video_url: detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
+                      updated_at: nowIso,
+                    };
+                    await supabaseAdmin.from("media_sources").update(srcPayload).eq("id", existingSrc.id);
+                  }
                 } else {
+                  const srcPayload = {
+                    yocinema_movie_id: summary._id,
+                    video_url: detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
+                    updated_at: nowIso,
+                  };
                   await supabaseAdmin
                     .from("media_sources")
                     .insert({ movie_id: movieId, ...srcPayload });
@@ -715,9 +729,16 @@ export async function syncYocinemaCatalog(opts: {
                   if (epId) {
                     const { data: existingSrc } = await supabaseAdmin
                       .from("media_sources")
-                      .select("id")
+                      .select("id, bunny_video_id, video_url")
                       .eq("episode_id", epId)
                       .maybeSingle();
+                    const hasBunnySource = Boolean(
+                      existingSrc?.bunny_video_id ||
+                        (existingSrc?.video_url &&
+                          /(?:player|iframe)\.mediadelivery\.net\/(?:embed|play)\/|\.b-cdn\.net\//i.test(
+                            existingSrc.video_url,
+                          )),
+                    );
                     const srcPayload = {
                       yocinema_movie_id: summary._id,
                       yocinema_season: seasonNum,
@@ -728,10 +749,12 @@ export async function syncYocinemaCatalog(opts: {
                       updated_at: nowIso,
                     };
                     if (existingSrc) {
-                      await supabaseAdmin
-                        .from("media_sources")
-                        .update(srcPayload)
-                        .eq("id", existingSrc.id);
+                      if (!hasBunnySource) {
+                        await supabaseAdmin
+                          .from("media_sources")
+                          .update(srcPayload)
+                          .eq("id", existingSrc.id);
+                      }
                     } else {
                       await supabaseAdmin
                         .from("media_sources")

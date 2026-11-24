@@ -8,6 +8,7 @@ import com.moviestream.app.data.local.DeviceIdentityProvider
 import com.moviestream.app.data.local.MovieStreamLocalDb
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.local.UserPreferencesStore
+import com.moviestream.app.data.media.VideoSegmentCache
 import com.moviestream.app.data.remote.ApiClient
 import com.moviestream.app.data.repository.MovieStreamRepository
 import com.moviestream.app.ui.viewmodel.AppViewModel
@@ -56,6 +57,10 @@ class AppContainer(private val application: Application) {
         DownloadRepository(application, tokenStore)
     }
 
+    val videoSegmentCache: VideoSegmentCache by lazy {
+        VideoSegmentCache(application)
+    }
+
     val appViewModelFactory: ViewModelProvider.Factory by lazy {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -68,6 +73,7 @@ class AppContainer(private val application: Application) {
                         tokenStore = tokenStore,
                         preferencesStore = userPreferencesStore,
                         mediaOkHttpClient = apiClient.mediaOkHttpClient,
+                        videoSegmentCache = videoSegmentCache,
                         deviceRevokedEvents = deviceRevokedEvents
                     ) as T
                 }

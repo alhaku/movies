@@ -70,6 +70,9 @@ export function buildMediaSourcePayload(
   };
 }
 
+const BUNNY_CDN_VIDEO_RE =
+  /^https:\/\/[^/]+\.b-cdn\.net\/(?:[^/]+\/)*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i;
+
 export function hydrateVideoValueFromMediaSource(
   src:
     | {
@@ -84,15 +87,18 @@ export function hydrateVideoValueFromMediaSource(
   fallbackYocinemaId?: string | null,
 ): VideoValue {
   const parsed = parseBunnyEmbedUrlClient(src?.video_url);
-  const bunnyVideoId = src?.bunny_video_id?.trim() || parsed?.videoId || "";
+  const cdnMatch = src?.video_url ? BUNNY_CDN_VIDEO_RE.exec(src.video_url.trim()) : null;
+  const bunnyVideoId = src?.bunny_video_id?.trim() || parsed?.videoId || cdnMatch?.[1] || "";
   const bunnyLibraryId = parsed?.libraryId || "";
   const yocinemaId = src?.yocinema_movie_id?.trim() || fallbackYocinemaId?.trim() || "";
 
-  let provider: VideoProvider = "direct";
+  let provider: VideoProvider = "bunny";
   if (bunnyVideoId) {
     provider = "bunny";
   } else if (src?.yocinema_movie_id || (!src?.video_url && !src?.video_path && fallbackYocinemaId)) {
     provider = "yocinema";
+  } else if (src?.video_url || src?.video_path) {
+    provider = "direct";
   }
 
   return {
@@ -100,7 +106,7 @@ export function hydrateVideoValueFromMediaSource(
     bunny_library_id: bunnyLibraryId,
     bunny_video_id: bunnyVideoId,
     yocinema_movie_id: yocinemaId,
-    video_url: parsed ? "" : src?.video_url ?? "",
+    video_url: parsed || cdnMatch ? "" : src?.video_url ?? "",
     video_path: src?.video_path ?? "",
     subtitle_url: src?.subtitle_url ?? "",
   };

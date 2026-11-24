@@ -22,7 +22,7 @@ import {
   getAdminDevicesDataFn,
   updateMaxDevicesSettingFn,
 } from "@/lib/devices.functions";
-import type { AdminDevicesData } from "@/lib/devices.server";
+import type { AdminDevicesDashboardData } from "@/lib/devices.server";
 import { DeviceTypeIcon } from "@/components/ms/MyDevicesPanel";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -42,9 +42,9 @@ function AdminDevicesPage() {
   const manageFn = useServerFn(adminManageDeviceFn);
   const updateLimitFn = useServerFn(updateMaxDevicesSettingFn);
 
-  const query = useQuery<AdminDevicesData>({
+  const query = useQuery<AdminDevicesDashboardData>({
     queryKey: ["admin-devices"],
-    queryFn: () => loadData() as Promise<AdminDevicesData>,
+    queryFn: () => loadData(),
   });
 
   const [maxDevicesInput, setMaxDevicesInput] = useState("3");

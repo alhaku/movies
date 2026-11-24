@@ -67,13 +67,15 @@ export type ReferralWithdrawalRow = {
   processed_at: string | null;
 };
 
+export type ReferralAuditDetailValue = string | number | boolean | null | Array<string | number | boolean | null>;
+
 export type ReferralAuditLogRow = {
   id: string;
   actor_user_id: string;
   action: string;
   target_type: string;
   target_id: string;
-  details: Record<string, unknown>;
+  details: Record<string, ReferralAuditDetailValue>;
   created_at: string;
 };
 
@@ -250,11 +252,11 @@ export function evaluateReferralRewardEligibility(params: {
   referrerUserId: string;
   referredUserId: string;
   planId: string | null;
-  planCode?: string | null;
+  planCode?: string | null | undefined;
   paymentConfirmed: boolean;
   existingRewardCountForReferredUser: number;
   existingRewardForSubscription: boolean;
-  now?: Date;
+  now?: Date | undefined;
 }): { eligible: boolean; reason: string; rewardAmount: number; initialStatus: ReferralRewardStatus } {
   const { settings } = params;
   if (!settings.is_enabled) {
@@ -369,7 +371,7 @@ export function computeReferralAnalytics(params: {
   rewards: ReferralRewardRow[];
   withdrawals: ReferralWithdrawalRow[];
   codes: ReferralCodeRow[];
-  profilesById: Map<string, { full_name?: string | null; email?: string | null }>;
+  profilesById: Map<string, { full_name?: string | null | undefined; email?: string | null | undefined }>;
 }): ReferralAnalytics {
   const totalRegisteredReferrals = params.referrals.length;
   const subscribedUserIds = new Set(

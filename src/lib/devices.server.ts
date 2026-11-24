@@ -874,7 +874,7 @@ export async function getAdminDevicesDataServer(): Promise<AdminDevicesDashboard
 
   const profilesById = new Map<string, { full_name?: string | null; email?: string | null }>();
   for (const p of (profilesRes.data ?? []) as Array<{ id: string; full_name?: string | null; email?: string | null }>) {
-    profilesById.set(p.id, { full_name: p.full_name, email: p.email });
+    profilesById.set(p.id, { full_name: p.full_name ?? null, email: p.email ?? null });
   }
 
   const rows = (devicesRes.data ?? []) as UserDeviceRow[];
@@ -944,8 +944,8 @@ export async function adminManageDeviceServer(params: {
   adminUserId: string;
   deviceRecordId: string;
   action: "remove" | "revoke" | "block" | "unblock";
-  blockHours?: number;
-  reason?: string;
+  blockHours?: number | undefined;
+  reason?: string | undefined;
 }): Promise<{ ok: true }> {
   await ensureDeviceSchema();
   const admin = await getAdminClient();

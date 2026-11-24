@@ -97,8 +97,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -191,10 +190,23 @@ fun VideoPlayerScreen(
     var showTrackDialog by remember { mutableStateOf<String?>(null) } // "audio" | "subtitles" | "speed"
 
     val exoPlayer = remember(context) {
-        val okHttpFactory = OkHttpDataSource.Factory(viewModel.mediaOkHttpClient)
-            .setUserAgent(ApiClient.USER_AGENT)
-        val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
+        // Application-scoped SimpleCache + OkHttp DataSource caches HLS & MP4 video segments
+        // locally (150 MB LRU cap) to speed up startup and reduce rebuffering, while bypassing
+        // the temporary cache for already-downloaded offline files.
+        val dataSourceFactory = viewModel.videoSegmentCache.createDataSourceFactory(
+            mediaOkHttpClient = viewModel.mediaOkHttpClient,
+            userAgent = ApiClient.USER_AGENT
+        )
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .setUsage(C.USAGE_MEDIA)
@@ -202,6 +214,7 @@ fun VideoPlayerScreen(
 
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .build()
             .apply {
                 setAudioAttributes(audioAttributes, true)
@@ -286,8 +299,8 @@ fun VideoPlayerScreen(
 
             previewRemaining = auth.previewRemaining
 
-            // Official Bunny Stream Media Player integration (when online & provider is Bunny Stream)
-            if (localOffline == null && auth.provider == "bunny" && !auth.embedUrl.isNullOrBlank()) {
+            // Default to the official Bunny Stream Media Player whenever the backend provides a Bunny embed URL
+            if (localOffline == null && !auth.embedUrl.isNullOrBlank()) {
                 bunnyEmbedUrl = auth.embedUrl
                 isLoading = false
                 return@onSuccess

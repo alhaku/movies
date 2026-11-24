@@ -104,13 +104,26 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         "./bunny-stream.server"
       );
       const bunnyCfg = getBunnyServerConfig();
-      const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
+      const bunnyRef = resolveBunnySourceFromMediaRow(
+        src,
+        bunnyCfg.defaultLibraryId ?? undefined,
+        bunnyCfg.cdnHostname ?? undefined,
+      );
 
       if (bunnyRef) {
         return {
           ok: true,
           preconnectOrigin: BUNNY_EMBED_ORIGIN,
           isHls: false,
+        };
+      }
+
+      const cdn = bunnyCfg.cdnHostname ?? getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+      if (src?.bunny_video_id && cdn) {
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(`https://${cdn}`),
+          isHls: true,
         };
       }
 
@@ -147,15 +160,6 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         const preconnectOrigin = yo.extractSafePreconnectOrigin(resolved?.cdnUrl);
         const isHls = Boolean(resolved?.cdnUrl && /\.m3u8($|\?)/i.test(resolved.cdnUrl));
         return { ok: true, preconnectOrigin, isHls };
-      }
-
-      const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")?.replace(/^https?:\/\//, "").replace(/\/$/, "");
-      if (src?.bunny_video_id && cdn) {
-        return {
-          ok: true,
-          preconnectOrigin: yo.extractSafePreconnectOrigin(`https://${cdn}`),
-          isHls: true,
-        };
       }
 
       if (src?.video_url) {
@@ -257,13 +261,18 @@ export const getStream = createServerFn({ method: "POST" })
       resolveBunnySourceFromMediaRow,
     } = await import("./bunny-stream.server");
     const bunnyCfg = getBunnyServerConfig();
-    const bunnyRef = resolveBunnySourceFromMediaRow(src, bunnyCfg.defaultLibraryId ?? undefined);
+    const bunnyRef = resolveBunnySourceFromMediaRow(
+      src,
+      bunnyCfg.defaultLibraryId ?? undefined,
+      bunnyCfg.cdnHostname ?? undefined,
+    );
+    const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
     let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
     let yocinemaSeason: number | null = src?.yocinema_season ?? null;
     let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-    if (!bunnyRef && !yocinemaMovieId) {
+    if (!bunnyRef && !hasBunnyCdnFallback && !yocinemaMovieId) {
       yocinemaMovieId = movieYocinemaFallback ?? null;
       if (!yocinemaMovieId && resolvedMovieId) {
         const { data: movieRow } = await supabaseAdmin
@@ -327,6 +336,21 @@ export const getStream = createServerFn({ method: "POST" })
         : null;
       url = signedHls ?? embedUrl;
       fallbackUrl = signedHls ? embedUrl : null;
+    } else if (hasBunnyCdnFallback && src?.bunny_video_id && bunnyCfg.cdnHostname) {
+      provider = "bunny";
+      bunnyVideoId = src.bunny_video_id.trim();
+      const ttlSeconds = premium
+        ? 60 * 60 * 4
+        : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+      const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
+      url =
+        buildBunnySignedCdnUrl({
+          cdnHostname: bunnyCfg.cdnHostname,
+          videoId: bunnyVideoId,
+          fileName: "playlist.m3u8",
+          tokenAuthKey: bunnyCfg.tokenAuthKey,
+          expiresUnixSec,
+        }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
     } else if (yocinemaMovieId) {
       const yo = await import("./yocinema.server");
       if (!yo.yocinemaConfigured()) {

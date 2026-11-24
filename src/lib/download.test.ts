@@ -335,4 +335,64 @@ describe("Premium movie download authorization & helpers", () => {
       else process.env["YOCINEMA_API_KEY"] = originalYoKey;
     }
   });
+
+  it("prioritizes Bunny Stream ahead of YoCinema when a title has both sources configured", async () => {
+    const originalYoKey = process.env["YOCINEMA_API_KEY"];
+    const originalBunnyCdn = process.env["BUNNY_STREAM_CDN_HOSTNAME"];
+    const originalBunnyLib = process.env["BUNNY_STREAM_LIBRARY_ID"];
+    process.env["YOCINEMA_API_KEY"] = "test-yocinema-key";
+    process.env["BUNNY_STREAM_CDN_HOSTNAME"] = "vz-12345.b-cdn.net";
+    process.env["BUNNY_STREAM_LIBRARY_ID"] = "312456";
+    try {
+      const admin = createTestAdmin();
+      const movieId = "00000000-0000-4000-8000-000000003099";
+      const premiumUser = "00000000-0000-4000-8000-000000004099";
+      const bunnyGuid = "8c7e1a2b-4f9d-4c11-9a22-1234567890ab";
+
+      await admin.from("subscriptions").insert({
+        user_id: premiumUser,
+        plan_id: "00000000-0000-4000-8000-000000006001",
+        plan_name: "Monthly",
+        starts_at: new Date(Date.now() - 60_000).toISOString(),
+        expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      });
+
+      await admin.from("movies").insert({
+        id: movieId,
+        slug: "bunny-first-film",
+        title: "Bunny First Film",
+        description: "Test",
+        release_year: 2026,
+        duration_minutes: 95,
+        age_rating: "PG-13",
+        rating: 8.5,
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        yocinema_id: "yo_legacy_id_999",
+        published: true,
+      });
+
+      await admin.from("media_sources").insert({
+        movie_id: movieId,
+        bunny_video_id: bunnyGuid,
+        yocinema_movie_id: "yo_legacy_id_999",
+        video_url: `https://player.mediadelivery.net/embed/312456/${bunnyGuid}`,
+      });
+
+      const resolved = await resolveDownloadSource(admin, premiumUser, { movieId }, { probeUpstream: false });
+      expect(resolved.ok).toBe(true);
+      if (resolved.ok) {
+        expect(resolved.provider).toBe("bunny");
+        expect(resolved.requiresYocinemaKey).toBe(false);
+        expect(resolved.upstreamUrl).toBe(`https://vz-12345.b-cdn.net/${bunnyGuid}/play_720p.mp4`);
+      }
+    } finally {
+      if (originalYoKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+      else process.env["YOCINEMA_API_KEY"] = originalYoKey;
+      if (originalBunnyCdn === undefined) delete process.env["BUNNY_STREAM_CDN_HOSTNAME"];
+      else process.env["BUNNY_STREAM_CDN_HOSTNAME"] = originalBunnyCdn;
+      if (originalBunnyLib === undefined) delete process.env["BUNNY_STREAM_LIBRARY_ID"];
+      else process.env["BUNNY_STREAM_LIBRARY_ID"] = originalBunnyLib;
+    }
+  });
 });
