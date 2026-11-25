@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   CalendarPlus,
@@ -37,7 +37,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
-import { Paywall, SubscriptionRequiredModal, type PaywallVariant } from "@/components/ms/WatchGate";
+import { Paywall, PlayerLoading, SubscriptionRequiredModal, type PaywallVariant } from "@/components/ms/WatchGate";
 import { Spinner } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/munowatch")({
@@ -118,19 +118,28 @@ function MunowatchLivePage() {
   const [searchInput, setSearchInput] = useState("");
   const [searchType, setSearchType] = useState<"all" | "movie" | "series">("all");
   const [activeChannel, setActiveChannel] = useState<ActiveChannelStream | null>(null);
+  const [resolvingChannel, setResolvingChannel] = useState<{
+    externalId: string;
+    name: string;
+    subtitle: string;
+    thumbnail: string;
+  } | null>(null);
+  const resolvingExternalIdRef = useRef<string | null>(null);
   const [paywall, setPaywall] = useState<{ variant: PaywallVariant; title: string } | null>(null);
 
   useEffect(() => {
-    if (!activeChannel && !paywall) return;
+    if (!activeChannel && !resolvingChannel && !paywall) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        resolvingExternalIdRef.current = null;
+        setResolvingChannel(null);
         setActiveChannel(null);
         setPaywall(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeChannel, paywall]);
+  }, [activeChannel, resolvingChannel, paywall]);
 
   const searchMut = useMutation({
     mutationFn: (payload: { query: string; type: "all" | "movie" | "series" }) =>
@@ -151,6 +160,9 @@ function MunowatchLivePage() {
       return { res, ch };
     },
     onSuccess: ({ res, ch }) => {
+      if (resolvingExternalIdRef.current !== ch.external_id) return;
+      resolvingExternalIdRef.current = null;
+      setResolvingChannel(null);
       if (!res.ok) {
         setPaywall({
           variant: res.reason === "promo-expired" ? "promo-expired" : "preview-ended",
@@ -172,7 +184,11 @@ function MunowatchLivePage() {
         previewRemaining: res.previewRemaining,
       });
     },
-    onError: (err: Error) => toast.error(err.message || "Could not start live channel"),
+    onError: (err: Error) => {
+      resolvingExternalIdRef.current = null;
+      setResolvingChannel(null);
+      toast.error(err.message || "Could not start live channel");
+    },
   });
 
   const adminSyncMut = useMutation({
@@ -212,6 +228,18 @@ function MunowatchLivePage() {
       navigate({ to: "/auth" });
       return;
     }
+    const subtitleParts = [
+      ch.resolution || "HD",
+      ch.vj_name ? `VJ ${ch.vj_name}` : null,
+      ch.current_show || null,
+    ].filter(Boolean);
+    resolvingExternalIdRef.current = ch.external_id;
+    setResolvingChannel({
+      externalId: ch.external_id,
+      name: ch.name,
+      subtitle: subtitleParts.join(" · "),
+      thumbnail: ch.thumbnail_url,
+    });
     channelMut.mutate(ch);
   }
 
@@ -240,6 +268,33 @@ function MunowatchLivePage() {
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-10 px-4 pb-16 pt-24 md:px-8">
+      {/* Resolving Live Stream Skeleton Modal */}
+      {resolvingChannel && !activeChannel && (
+        <div className="fixed inset-0 z-50 bg-black">
+          <button
+            type="button"
+            onClick={() => {
+              resolvingExternalIdRef.current = null;
+              setResolvingChannel(null);
+            }}
+            aria-label="Close live player"
+            className="fixed right-4 top-4 z-[60] flex items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black"
+          >
+            <X className="size-4" /> Close Live
+          </button>
+          <PlayerLoading
+            title={resolvingChannel.name}
+            subtitle={resolvingChannel.subtitle}
+            backdrop={resolvingChannel.thumbnail || undefined}
+            stage="Resolving live Munowatch stream…"
+            onCancel={() => {
+              resolvingExternalIdRef.current = null;
+              setResolvingChannel(null);
+            }}
+          />
+        </div>
+      )}
+
       {/* Live Player Modal */}
       {activeChannel && (
         <div className="fixed inset-0 z-50 bg-black">
@@ -286,133 +341,135 @@ function MunowatchLivePage() {
         </div>
       )}
 
-      {/* Hero / Header & Auto-Updater Banner */}
-      <section className="relative overflow-hidden rounded-3xl border border-border bg-surface p-6 sm:p-8">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-primary/15 blur-3xl"
-        />
-        <div className="relative flex flex-wrap items-start justify-between gap-4">
-          <div className="max-w-2xl space-y-2">
-            <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
-              <Radio className="size-3.5 animate-pulse" />
-              <span>Munowatch Auto-Sync &amp; Live Hub</span>
+      {/* Hero / Header & Auto-Updater Banner (Admin-only) */}
+      {isAdmin && (
+        <section className="relative overflow-hidden rounded-3xl border border-border bg-surface p-6 sm:p-8">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-primary/15 blur-3xl"
+          />
+          <div className="relative flex flex-wrap items-start justify-between gap-4">
+            <div className="max-w-2xl space-y-2">
+              <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+                <Radio className="size-3.5 animate-pulse" />
+                <span>Munowatch Auto-Sync &amp; Live Hub</span>
+              </div>
+              <h1 className="font-display text-3xl tracking-wide sm:text-5xl">
+                Live TV, VJs &amp; Today&apos;s Additions
+              </h1>
+              <p className="text-sm text-muted-foreground sm:text-base">
+                Real-time Ugandan VJ translated movies, full series seasons, Live TV streams, and
+                daily catalog analytics automatically synchronized every{" "}
+                {scheduler?.intervalMinutes ?? 15} minutes.
+              </p>
             </div>
-            <h1 className="font-display text-3xl tracking-wide sm:text-5xl">
-              Live TV, VJs &amp; Today&apos;s Additions
-            </h1>
-            <p className="text-sm text-muted-foreground sm:text-base">
-              Real-time Ugandan VJ translated movies, full series seasons, Live TV streams, and
-              daily catalog analytics automatically synchronized every{" "}
-              {scheduler?.intervalMinutes ?? 15} minutes.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" size="sm" disabled={isFetching} onClick={() => refetch()}>
-              <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} /> Refresh Stats
-            </Button>
-            {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" size="sm" disabled={isFetching} onClick={() => refetch()}>
+                <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} /> Refresh Stats
+              </Button>
               <Button asChild variant="hero" size="sm">
                 <Link to="/admin/munowatch">Admin Control Center</Link>
               </Button>
-            )}
+            </div>
           </div>
-        </div>
 
-        <div className="relative mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/80 pt-4 text-xs text-muted-foreground sm:text-sm">
-          <span className="flex items-center gap-2">
-            <span
-              className={`size-2.5 rounded-full ${
-                scheduler?.isSyncing
-                  ? "animate-ping bg-primary"
-                  : scheduler?.enabled
-                    ? "bg-success"
-                    : "bg-warning"
-              }`}
-            />
-            Auto-Updater:{" "}
-            <strong className="text-foreground">
-              {scheduler?.isSyncing
-                ? "Syncing now…"
-                : scheduler?.enabled
-                  ? `Active (every ${scheduler.intervalMinutes} min)`
-                  : "Standby"}
-            </strong>
-          </span>
-          {scheduler?.lastSyncAt && (
-            <span>
-              Last updated:{" "}
-              <strong className="text-foreground">{formatDateTime(scheduler.lastSyncAt)}</strong>
-            </span>
-          )}
-          {scheduler?.nextEstimatedSyncAt && (
-            <span>
-              Next sync:{" "}
+          <div className="relative mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/80 pt-4 text-xs text-muted-foreground sm:text-sm">
+            <span className="flex items-center gap-2">
+              <span
+                className={`size-2.5 rounded-full ${
+                  scheduler?.isSyncing
+                    ? "animate-ping bg-primary"
+                    : scheduler?.enabled
+                      ? "bg-success"
+                      : "bg-warning"
+                }`}
+              />
+              Auto-Updater:{" "}
               <strong className="text-foreground">
-                {formatDateTime(scheduler.nextEstimatedSyncAt)}
+                {scheduler?.isSyncing
+                  ? "Syncing now…"
+                  : scheduler?.enabled
+                    ? `Active (every ${scheduler.intervalMinutes} min)`
+                    : "Standby"}
               </strong>
             </span>
-          )}
-          {today?.latestUpstreamTimestamp && (
-            <span>
-              Latest upstream drop:{" "}
-              <strong className="text-foreground">{today.latestUpstreamTimestamp}</strong>
-            </span>
-          )}
-        </div>
-      </section>
-
-      {/* Today's Data Statistics */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Activity className="size-5 text-primary" />
-            <h2 className="font-display text-2xl sm:text-3xl">Today&apos;s Data Statistics</h2>
+            {scheduler?.lastSyncAt && (
+              <span>
+                Last updated:{" "}
+                <strong className="text-foreground">{formatDateTime(scheduler.lastSyncAt)}</strong>
+              </span>
+            )}
+            {scheduler?.nextEstimatedSyncAt && (
+              <span>
+                Next sync:{" "}
+                <strong className="text-foreground">
+                  {formatDateTime(scheduler.nextEstimatedSyncAt)}
+                </strong>
+              </span>
+            )}
+            {today?.latestUpstreamTimestamp && (
+              <span>
+                Latest upstream drop:{" "}
+                <strong className="text-foreground">{today.latestUpstreamTimestamp}</strong>
+              </span>
+            )}
           </div>
-          <Badge variant="outline" className="font-mono text-xs">
-            {today?.date ?? new Date().toISOString().slice(0, 10)}
-          </Badge>
-        </div>
+        </section>
+      )}
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <StatTile
-            label="Added Today"
-            value={today?.totalAddedToday ?? 0}
-            sub={`${today?.moviesAddedToday ?? 0} movies · ${today?.seriesAddedToday ?? 0} series`}
-            icon={CalendarPlus}
-          />
-          <StatTile
-            label="Updated Today"
-            value={today?.itemsUpdatedToday ?? 0}
-            sub={`${today?.episodesAddedToday ?? 0} episodes today`}
-            icon={Sparkles}
-          />
-          <StatTile
-            label="Sync Runs Today"
-            value={today?.syncRunsToday ?? 0}
-            sub={`Every ${scheduler?.intervalMinutes ?? 15}m`}
-            icon={RefreshCw}
-          />
-          <StatTile
-            label="Active VJs"
-            value={totals?.uniqueVjsCount ?? vjs.length}
-            sub={`${totals?.sectionsCount ?? sections.length} sections`}
-            icon={Mic2}
-          />
-          <StatTile
-            label="Live Channels"
-            value={totals?.liveChannelsCount ?? channels.length}
-            sub={`${totals?.totalLiveViewers ?? 0} live viewers`}
-            icon={Tv}
-          />
-          <StatTile
-            label="Catalog Volume"
-            value={`${totals?.estimatedTotalGb ?? 0} GB`}
-            sub={`${totals?.totalMovies ?? 0} movies · ${totals?.totalSeries ?? 0} series`}
-            icon={HardDrive}
-          />
-        </div>
-      </section>
+      {/* Today's Data Statistics (Admin-only) */}
+      {isAdmin && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Activity className="size-5 text-primary" />
+              <h2 className="font-display text-2xl sm:text-3xl">Today&apos;s Data Statistics</h2>
+            </div>
+            <Badge variant="outline" className="font-mono text-xs">
+              {today?.date ?? new Date().toISOString().slice(0, 10)}
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <StatTile
+              label="Added Today"
+              value={today?.totalAddedToday ?? 0}
+              sub={`${today?.moviesAddedToday ?? 0} movies · ${today?.seriesAddedToday ?? 0} series`}
+              icon={CalendarPlus}
+            />
+            <StatTile
+              label="Updated Today"
+              value={today?.itemsUpdatedToday ?? 0}
+              sub={`${today?.episodesAddedToday ?? 0} episodes today`}
+              icon={Sparkles}
+            />
+            <StatTile
+              label="Sync Runs Today"
+              value={today?.syncRunsToday ?? 0}
+              sub={`Every ${scheduler?.intervalMinutes ?? 15}m`}
+              icon={RefreshCw}
+            />
+            <StatTile
+              label="Active VJs"
+              value={totals?.uniqueVjsCount ?? vjs.length}
+              sub={`${totals?.sectionsCount ?? sections.length} sections`}
+              icon={Mic2}
+            />
+            <StatTile
+              label="Live Channels"
+              value={totals?.liveChannelsCount ?? channels.length}
+              sub={`${totals?.totalLiveViewers ?? 0} live viewers`}
+              icon={Tv}
+            />
+            <StatTile
+              label="Catalog Volume"
+              value={`${totals?.estimatedTotalGb ?? 0} GB`}
+              sub={`${totals?.totalMovies ?? 0} movies · ${totals?.totalSeries ?? 0} series`}
+              icon={HardDrive}
+            />
+          </div>
+        </section>
+      )}
 
       {/* Live TV Channels */}
       <section className="space-y-4">

@@ -1,0 +1,105 @@
+import { memo, useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { Film, Play, Star, Tv } from "lucide-react";
+import type { SeriesCardItem } from "@/lib/catalog";
+import { buildImageCandidateUrls } from "@/lib/cdn";
+import { cn } from "@/lib/utils";
+
+export const SeriesCard = memo(function SeriesCard({
+  series,
+  className,
+  priority = false,
+}: {
+  series: SeriesCardItem;
+  className?: string;
+  priority?: boolean;
+}) {
+  const candidates = useMemo(() => {
+    const coverProxy = series.yocinema_id
+      ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${series.yocinema_id}/cover`)}`
+      : null;
+    return buildImageCandidateUrls([series.poster_url, coverProxy, series.backdrop_url]);
+  }, [series.poster_url, series.yocinema_id, series.backdrop_url]);
+
+  const [idx, setIdx] = useState(0);
+  const [imgLoaded, setImgLoaded] = useState(false);
+
+  useEffect(() => {
+    setIdx(0);
+    setImgLoaded(false);
+  }, [series.id, series.poster_url]);
+
+  const src = candidates[idx] ?? null;
+
+  return (
+    <Link
+      to="/series/$slug"
+      params={{ slug: series.slug }}
+      className={cn(
+        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card outline-none ring-primary transition-transform duration-300 sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
+        className,
+      )}
+    >
+      {!imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
+      {src ? (
+        <img
+          src={src}
+          alt={series.title}
+          loading={priority ? "eager" : "lazy"}
+          decoding="async"
+          fetchPriority={priority ? "high" : "auto"}
+          referrerPolicy="no-referrer"
+          width={400}
+          height={600}
+          onLoad={() => setImgLoaded(true)}
+          onError={() => setIdx((n) => n + 1)}
+          className="relative size-full object-cover transition-transform duration-300 sm:group-hover:scale-105"
+        />
+      ) : (
+        <div
+          aria-hidden
+          className="flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
+        >
+          <Film className="size-10" />
+        </div>
+      )}
+      <div className="absolute inset-0 bg-card-fade" />
+      <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
+        <Tv className="size-3 text-primary" />
+        <span>Series</span>
+      </div>
+      {series.vj_name && (
+        <div className="absolute right-1.5 top-1.5 max-w-[52%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
+          VJ {series.vj_name}
+        </div>
+      )}
+      <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
+        <h3 className="line-clamp-2 font-display text-lg leading-tight sm:text-xl">
+          {series.title}
+        </h3>
+        <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-muted-foreground sm:text-xs">
+          <Star className="size-3 shrink-0 fill-gold text-gold" />
+          <span className="truncate">
+            {Number(series.rating).toFixed(1)} · {series.release_year}
+            {series.episode_count > 0 ? ` · ${series.episode_count} eps` : ""}
+          </span>
+        </p>
+        <div className="hidden grid-rows-[0fr] transition-all duration-300 group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] sm:grid">
+          <div className="overflow-hidden">
+            {series.description && (
+              <p className="mt-2 line-clamp-2 text-xs text-foreground/80">{series.description}</p>
+            )}
+            {series.genres.length > 0 && (
+              <p className="mt-1 truncate text-[11px] text-muted-foreground">
+                {series.genres.map((g) => g.name).join(" · ")}
+              </p>
+            )}
+            <span className="mt-2 inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-semibold text-primary-foreground">
+              <Play className="size-3 fill-current" /> Watch Series
+            </span>
+          </div>
+        </div>
+      </div>
+    </Link>
+  );
+});

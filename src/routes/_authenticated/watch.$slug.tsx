@@ -41,6 +41,9 @@ function WatchMovie() {
       <PlayerLoading
         backdrop={movie?.backdrop_url || movie?.poster_url}
         title={movie?.title}
+        subtitle={movie ? `${movie.release_year} · ${movie.age_rating}` : undefined}
+        backTo={movie ? `/movie/${movie.slug}` : "/movies"}
+        stage={stream.isLoading ? "Resolving video stream…" : "Loading movie details…"}
       />
     );
   }

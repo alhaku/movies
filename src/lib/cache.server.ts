@@ -327,35 +327,41 @@ export function matchesIfNoneMatch(ifNoneMatchHeader: string | null, currentEtag
   return trimmed.split(",").some((candidate) => normalize(candidate) === target);
 }
 
+const globalCaches = globalThis as unknown as {
+  __msCatalogCache?: ServerSwrCache;
+  __msImageProxyCache?: ServerSwrCache;
+  __msPlayUrlCache?: ServerSwrCache;
+};
+
 /** Shared server-side SWR cache for public catalogue data (movies, series, genres, categories, plans, search, facets). */
-export const catalogCache = new ServerSwrCache({
+export const catalogCache = (globalCaches.__msCatalogCache ??= new ServerSwrCache({
   maxEntries: 500,
   maxBytes: 40 * 1024 * 1024,
   namespace: "ms:catalog",
   allowDistributed: true,
-});
+}));
 
 /** Bounded LRU cache for hot proxied poster/backdrop images & redirect locations (max 2000 entries, 40 MB total). */
-export const imageProxyCache = new ServerSwrCache({
+export const imageProxyCache = (globalCaches.__msImageProxyCache ??= new ServerSwrCache({
   maxEntries: 2000,
   maxBytes: 40 * 1024 * 1024,
   namespace: "ms:img",
   allowDistributed: false,
-});
+}));
 
-/** Short-lived server-only cache for resolved YoCinema Hop-1 video CDN URLs (prevents repeated 1.5–9s Hop-1 stalls across Range requests). */
-export const playUrlCache = new ServerSwrCache({
+/** Short-lived server-only cache for resolved YoCinema/Munowatch video CDN URLs (prevents repeated Hop-1 stalls across Range requests). */
+export const playUrlCache = (globalCaches.__msPlayUrlCache ??= new ServerSwrCache({
   maxEntries: 500,
   maxBytes: 4 * 1024 * 1024,
   namespace: "ms:play",
   allowDistributed: false,
-});
+}));
 
 export function getCatalogCacheVersion(): number {
   return catalogCache.getVersion();
 }
 
-/** Invalidates all public catalogue entries and bumps version epoch after admin mutations or YoCinema catalog syncs. */
+/** Invalidates all public catalogue entries and bumps version epoch after admin mutations or catalog syncs. */
 export function invalidateCatalogCache() {
   catalogCache.clear();
 }

@@ -190,7 +190,7 @@ function Home() {
                 <Mic2 className="size-4 text-primary" /> Browse by VJ
               </h2>
               <Link
-                to="/munowatch"
+                to="/categories"
                 className="text-xs text-muted-foreground hover:text-primary sm:text-sm"
               >
                 All VJs
@@ -200,7 +200,7 @@ function Home() {
               {topVjs.map((vj) => (
                 <Link
                   key={vj.name}
-                  to="/movies"
+                  to="/search"
                   search={{ vj: vj.name }}
                   className="shrink-0 rounded-md border border-border/70 bg-surface/90 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground sm:text-sm"
                 >

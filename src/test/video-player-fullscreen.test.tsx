@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, dehydrate, hydrate } from "@tanstack/react-query";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
+import { PlayerLoading } from "@/components/ms/WatchGate";
 import { preconnectMediaOrigin, resetStreamWarmState } from "@/lib/stream-warm";
 
 vi.mock("@tanstack/react-router", () => ({
@@ -132,5 +133,49 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
     const preconnects = Array.from(document.head.querySelectorAll('link[rel="preconnect"]'));
     expect(preconnects).toHaveLength(1);
     expect(preconnects[0]?.getAttribute("href")).toBe("https://media-cdn.example.com");
+  });
+
+  it("shows a loading skeleton before the first frame and a mid-playback buffering overlay on subsequent stalls", async () => {
+    const { container } = render(
+      <VideoPlayer src="https://example.com/munowatch-movie.mp4" title="Munowatch Movie" />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    expect(screen.getByTestId("player-loading-skeleton")).toBeTruthy();
+    expect(screen.getByText("Connecting to video stream…")).toBeTruthy();
+
+    fireEvent.playing(video);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
+      expect(screen.queryByTestId("player-buffering-indicator")).toBeNull();
+    });
+
+    fireEvent.waiting(video);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("player-buffering-indicator")).toBeTruthy();
+      expect(screen.getByText("Buffering…")).toBeTruthy();
+    });
+  });
+
+  it("renders a full PlayerLoading resolving skeleton with title, subtitle, stage, and cancel control", () => {
+    const onCancel = vi.fn();
+    render(
+      <PlayerLoading
+        title="Munowatch Action"
+        subtitle="HD · VJ Junior"
+        stage="Resolving live Munowatch stream…"
+        onCancel={onCancel}
+      />,
+    );
+
+    expect(screen.getByTestId("player-resolving-skeleton")).toBeTruthy();
+    expect(screen.getByText("Munowatch Action")).toBeTruthy();
+    expect(screen.getByText("HD · VJ Junior")).toBeTruthy();
+    expect(screen.getByText("Resolving live Munowatch stream…")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });

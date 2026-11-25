@@ -171,12 +171,29 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         src?.munowatch_movie_id ??
         (munoUrlRef && munoUrlRef.kind !== "series" ? munoUrlRef.id : null) ??
         null;
+      let munowatchSeriesCode: string | null =
+        src?.munowatch_series_code ??
+        (munoUrlRef && munoUrlRef.kind === "series" ? munoUrlRef.code : null) ??
+        null;
+      let munowatchSeasonNum = 1;
+      let munowatchEpisodeNum = 1;
+
       if (!munowatchId && fallbackRes.data) {
         if ("movieId" in data) {
           munowatchId = (fallbackRes.data as { munowatch_id?: string | null }).munowatch_id ?? null;
         } else {
-          munowatchId =
-            (fallbackRes.data as { munowatch_episode_id?: string | null }).munowatch_episode_id ?? null;
+          const epFallback = fallbackRes.data as {
+            season_number?: number | null;
+            episode_number?: number | null;
+            munowatch_episode_id?: string | null;
+            series?: { munowatch_series_code?: string | null } | null;
+          };
+          munowatchId = epFallback.munowatch_episode_id ?? null;
+          if (!munowatchSeriesCode && epFallback.series?.munowatch_series_code) {
+            munowatchSeriesCode = epFallback.series.munowatch_series_code;
+          }
+          munowatchSeasonNum = epFallback.season_number ?? 1;
+          munowatchEpisodeNum = epFallback.episode_number ?? 1;
         }
       }
 
@@ -186,6 +203,17 @@ export const warmStreamSource = createServerFn({ method: "POST" })
           ok: true,
           preconnectOrigin: yo.extractSafePreconnectOrigin(resolvedUrl),
           isHls: Boolean(resolvedUrl && /\.m3u8($|\?)/i.test(resolvedUrl)),
+        };
+      }
+
+      if (munowatchSeriesCode) {
+        const resolvedSeries = await munoMod
+          .resolveMunowatchSeriesPlayUrl(munowatchSeriesCode, munowatchSeasonNum, munowatchEpisodeNum)
+          .catch(() => null);
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(resolvedSeries?.cdnUrl),
+          isHls: Boolean(resolvedSeries?.cdnUrl && /\.m3u8($|\?)/i.test(resolvedSeries.cdnUrl)),
         };
       }
 
@@ -441,13 +469,42 @@ export const getStream = createServerFn({ method: "POST" })
         isFreePreview: !premium,
         exp: Math.floor(Date.now() / 1000) + ticketTtl,
       });
-      // Always serve Munowatch streams via our proxy so Referer-protected CDNs never 403 in browser
-      url = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
+      const proxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
 
-      const isWorkersRuntime =
-        typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
-      if (!isWorkersRuntime && munowatchId) {
-        void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
+      if (premium) {
+        // Fast path for subscribers: stream straight from Munowatch's Bunny CDN edge POP
+        // using `<video referrerPolicy="no-referrer">` (zero server double-hop or serverless
+        // streaming timeout), with the signed `/api/munowatch/play` proxy as instant fallback.
+        let directCdnUrl: string | null = null;
+        if (munowatchId) {
+          directCdnUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+        } else if (munowatchSeriesCode) {
+          const seriesRes = await munoMod
+            .resolveMunowatchSeriesPlayUrl(
+              munowatchSeriesCode,
+              munowatchSeasonNum ?? 1,
+              munowatchEpisodeNum ?? 1,
+            )
+            .catch(() => null);
+          directCdnUrl = seriesRes?.cdnUrl ?? null;
+        }
+
+        if (directCdnUrl && munoMod.isSafeMunowatchMediaUrl(directCdnUrl)) {
+          url = directCdnUrl;
+          fallbackUrl = proxyUrl;
+        } else {
+          url = proxyUrl;
+          fallbackUrl = null;
+        }
+      } else {
+        // Free-preview viewers always stream through our server-enforced proxy ticket so the
+        // 2-minute allowance is checked on every chunk and raw upstream URLs stay private.
+        url = proxyUrl;
+        const isWorkersRuntime =
+          typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+        if (!isWorkersRuntime && munowatchId) {
+          void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
+        }
       }
     } else if (yocinemaMovieId) {
       const yo = await import("./yocinema.server");

@@ -6,11 +6,13 @@ import {
   fetchCatalogMovieBySlug,
   fetchCatalogMovies,
   fetchCatalogPlans,
+  fetchCatalogSearch,
   fetchCatalogSeriesBySlug,
   fetchCatalogSeriesList,
   fetchCatalogSummary,
   fetchHomepageCatalog,
   fetchPaginatedMovies,
+  fetchQuickSearchSuggestions,
   fetchSimilarMovies,
   invalidateCatalogCacheFn,
 } from "./catalog.functions";
@@ -33,6 +35,9 @@ export const MOVIE_SELECT =
 /** Slim card projection used for homepage rows, browse grids, and search results (~75% smaller payload). */
 export const MOVIE_CARD_SELECT =
   "id,slug,title,description,release_year,duration_minutes,age_rating,rating,imdb_rating_count,country,vj_name,director,cast_members,poster_url,backdrop_url,qualities,is_featured,view_count,published,yocinema_id,created_at,movie_genres(genres(id,name,slug)),movie_categories(categories(id,name,slug))";
+
+export const SERIES_CARD_SELECT =
+  "id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)";
 
 export type CastDetail = {
   name: string;
@@ -85,6 +90,51 @@ export type Movie = {
   categories: { id: string; name: string; slug: string }[];
 };
 
+export type SeriesCardItem = {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  release_year: number;
+  age_rating: string;
+  rating: number;
+  genre: string;
+  genres: { name: string; slug: string }[];
+  country: string;
+  vj_name: string;
+  cast_members: string[];
+  poster_url: string;
+  backdrop_url: string;
+  trailer_url: string;
+  is_featured: boolean;
+  published: boolean;
+  yocinema_id: string | null;
+  created_at: string;
+  episode_count: number;
+};
+
+export type CatalogMediaType = "all" | "movie" | "series";
+
+export type CatalogSearchItem =
+  | { kind: "movie"; movie: Movie }
+  | { kind: "series"; series: SeriesCardItem };
+
+export type CatalogNamedFacet = {
+  name: string;
+  slug: string;
+  count: number;
+};
+
+export type CatalogVjFacet = {
+  name: string;
+  count: number;
+};
+
+export type CatalogYearFacet = {
+  year: number;
+  count: number;
+};
+
 export type GenreRow = {
   id: string;
   name: string;
@@ -132,6 +182,64 @@ export type PaginatedMoviesResult = {
   vjs: string[];
 };
 
+export type CatalogSearchParams = {
+  q?: string | undefined;
+  type?: CatalogMediaType | undefined;
+  genre?: string | undefined;
+  category?: string | undefined;
+  year?: string | undefined;
+  vj?: string | undefined;
+  sort?: string | undefined;
+  page?: number | undefined;
+  limit?: number | undefined;
+};
+
+export type CatalogSearchResult = {
+  items: CatalogSearchItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+  counts: {
+    all: number;
+    movies: number;
+    series: number;
+  };
+  genres: CatalogNamedFacet[];
+  categories: CatalogNamedFacet[];
+  vjs: CatalogVjFacet[];
+  years: CatalogYearFacet[];
+};
+
+export type QuickSearchItem = {
+  id: string;
+  slug: string;
+  title: string;
+  kind: "movie" | "series";
+  release_year: number;
+  rating: number;
+  vj_name: string;
+  poster_url: string;
+  backdrop_url: string;
+  yocinema_id: string | null;
+  genre_label: string;
+  episode_count?: number;
+};
+
+export type QuickSearchShortcut = {
+  kind: "genre" | "category" | "vj" | "year";
+  label: string;
+  value: string;
+  count: number;
+};
+
+export type QuickSearchResult = {
+  items: QuickSearchItem[];
+  shortcuts: QuickSearchShortcut[];
+  totalMatches: number;
+};
+
 export type CatalogSummary = {
   categories: Array<{
     id: string;
@@ -147,7 +255,59 @@ export type CatalogSummary = {
     count: number;
     image: string;
   }>;
+  vjs: Array<{
+    name: string;
+    movieCount: number;
+    seriesCount: number;
+    count: number;
+    image: string;
+  }>;
+  years: Array<{
+    year: number;
+    movieCount: number;
+    seriesCount: number;
+    count: number;
+  }>;
 };
+
+export function slugifyCatalogLabel(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, " ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** Strips redundant leading "VJ " prefix and filters generic placeholder labels like "Luganda". */
+export function normalizeVjLabel(raw?: string | null): string {
+  const cleaned = String(raw ?? "")
+    .replace(/^\s*vj[\s.:-]+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (/^(luganda|unknown|none|n\/a|-)$/i.test(cleaned)) return "";
+  return cleaned;
+}
+
+/** Splits a series `genre` string (e.g. "Action, Drama / Sci-Fi") into normalized genre entries. */
+export function parseSeriesGenres(raw?: string | null): Array<{ name: string; slug: string }> {
+  const input = String(raw ?? "").trim();
+  if (!input || /^(n\/a|none|unknown|uncategorized|-)$/i.test(input)) return [];
+  const parts = input
+    .split(/[,/|·]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !/^(n\/a|none|unknown|uncategorized|-)$/i.test(part));
+  const seen = new Set<string>();
+  const out: Array<{ name: string; slug: string }> = [];
+  for (const name of parts) {
+    const slug = slugifyCatalogLabel(name);
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push({ name, slug });
+  }
+  return out;
+}
 
 export function normaliseMovie(row: unknown): Movie {
   const r = row as Raw & Partial<Movie>;
@@ -162,7 +322,7 @@ export function normaliseMovie(row: unknown): Movie {
     rating: Number(r.rating ?? 0),
     imdb_rating_count: Number(r.imdb_rating_count ?? 0),
     country: r.country ?? "",
-    vj_name: r.vj_name ?? "",
+    vj_name: normalizeVjLabel(r.vj_name),
     cast_members: Array.isArray(r.cast_members) ? r.cast_members : [],
     cast_details: Array.isArray(r.cast_details) ? r.cast_details : [],
     crew: r.crew && typeof r.crew === "object" ? r.crew : {},
@@ -180,6 +340,35 @@ export function normaliseMovie(row: unknown): Movie {
     created_at: r.created_at ?? "",
     genres: (r.movie_genres ?? []).map((g) => g.genres!).filter(Boolean),
     categories: (r.movie_categories ?? []).map((c) => c.categories!).filter(Boolean),
+  };
+}
+
+export function normaliseSeriesCard(row: unknown): SeriesCardItem {
+  const r = row as Partial<SeriesCardItem> & { episodes?: Array<{ id?: string }> | null };
+  const genreStr = String(r.genre ?? "").trim();
+  return {
+    id: r.id ?? "",
+    slug: r.slug ?? "",
+    title: r.title ?? "",
+    description: r.description ?? "",
+    release_year: Number(r.release_year ?? new Date().getFullYear()),
+    age_rating: r.age_rating ?? "TV-14",
+    rating: Number(r.rating ?? 0),
+    genre: genreStr,
+    genres: parseSeriesGenres(genreStr),
+    country: r.country ?? "",
+    vj_name: normalizeVjLabel(r.vj_name),
+    cast_members: Array.isArray(r.cast_members) ? r.cast_members : [],
+    poster_url: r.poster_url ?? "",
+    backdrop_url: r.backdrop_url ?? "",
+    trailer_url: r.trailer_url ?? "",
+    is_featured: Boolean(r.is_featured),
+    published: r.published ?? true,
+    yocinema_id: r.yocinema_id ?? null,
+    created_at: r.created_at ?? "",
+    episode_count: Array.isArray(r.episodes)
+      ? r.episodes.length
+      : Number(r.episode_count ?? 0),
   };
 }
 
@@ -202,6 +391,26 @@ export const paginatedMoviesQuery = (params: PaginatedMoviesParams) =>
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
     queryFn: async (): Promise<PaginatedMoviesResult> => fetchPaginatedMovies({ data: params }),
+  });
+
+export const catalogSearchQuery = (params: CatalogSearchParams) =>
+  queryOptions({
+    queryKey: ["catalog-search", params],
+    staleTime: CATALOG_STALE_MS,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
+    queryFn: async (): Promise<CatalogSearchResult> => fetchCatalogSearch({ data: params }),
+  });
+
+export const quickSearchQuery = (q: string) =>
+  queryOptions({
+    queryKey: ["quick-search", q.trim().toLowerCase()],
+    staleTime: 1000 * 60,
+    gcTime: CATALOG_GC_MS,
+    refetchOnWindowFocus: false,
+    enabled: q.trim().length > 0,
+    queryFn: async (): Promise<QuickSearchResult> =>
+      fetchQuickSearchSuggestions({ data: { q: q.trim() } }),
   });
 
 export const similarMoviesQuery = (movieId: string, genreIds: string[], yocinemaIds: string[]) =>
@@ -369,6 +578,8 @@ export function hasCategory(m: Movie, slug: string) {
 const CATALOG_QUERY_KEYS = [
   ["homepage-catalog"],
   ["movies-paginated"],
+  ["catalog-search"],
+  ["quick-search"],
   ["catalog-summary"],
   ["similar-movies"],
   ["movies"],

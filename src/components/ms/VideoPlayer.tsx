@@ -119,6 +119,7 @@ export function VideoPlayer({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number } | null>(null);
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [hasFirstFrame, setHasFirstFrame] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [useFallback, setUseFallback] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -130,6 +131,7 @@ export function VideoPlayer({
 
   useEffect(() => {
     setUseFallback(false);
+    setHasFirstFrame(false);
   }, [src]);
 
   const full = nativeFull || iosVideoFull || pseudoFull;
@@ -164,6 +166,32 @@ export function VideoPlayer({
       html.removeAttribute("data-player-fullscreen");
     };
   }, [full]);
+
+  // Omit Referer header on direct CDN <video> Range requests while VideoPlayer is active
+  // (browsers ignore referrerpolicy on <video> and read the document's <meta name="referrer">).
+  // Scoped strictly to VideoPlayer mount so BunnyStreamPlayer iframes and other routes stay unaffected.
+  useEffect(() => {
+    if (typeof document === "undefined" || !document.head) return;
+    const existing = document.head.querySelector('meta[name="referrer"]') as HTMLMetaElement | null;
+    const prevContent = existing?.getAttribute("content") ?? null;
+    let created: HTMLMetaElement | null = null;
+    if (existing) {
+      existing.setAttribute("content", "no-referrer");
+    } else {
+      created = document.createElement("meta");
+      created.name = "referrer";
+      created.content = "no-referrer";
+      document.head.appendChild(created);
+    }
+    return () => {
+      if (created) {
+        created.remove();
+      } else if (existing) {
+        if (prevContent !== null) existing.setAttribute("content", prevContent);
+        else existing.removeAttribute("content");
+      }
+    };
+  }, []);
 
   // Track visualViewport dimensions cleanly across portrait <-> landscape rotations without interrupting playback
   useEffect(() => {
@@ -335,12 +363,12 @@ export function VideoPlayer({
     setLoading(true);
     mp4RetryCountRef.current = 0;
 
-    preconnectMediaOrigin(activeSrc);
+    const isHls = /\.m3u8($|\?)/i.test(activeSrc);
+    preconnectMediaOrigin(activeSrc, { cors: isHls });
 
     const resumeTarget = lastKnownTimeRef.current > 5 ? lastKnownTimeRef.current : clampedStartAt;
     maxWatchedRef.current = Math.max(maxWatchedRef.current, clampedStartAt);
 
-    const isHls = /\.m3u8($|\?)/i.test(activeSrc);
     const nativeHlsSupported = isHls && Boolean(v.canPlayType("application/vnd.apple.mpegurl"));
 
     const seek = () => {
@@ -354,7 +382,7 @@ export function VideoPlayer({
       }
     };
 
-    // If a direct CDN URL stalls without even returning metadata for 10s, fail over seamlessly
+    // If a direct CDN URL stalls without even returning metadata for 4.5s, fail over seamlessly
     // to our signed server proxy URL (which automatically refreshes the CDN redirect).
     if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
       stallTimer.current = window.setTimeout(() => {
@@ -362,7 +390,7 @@ export function VideoPlayer({
           setRetrying(true);
           setUseFallback(true);
         }
-      }, 10_000);
+      }, 4_500);
     }
 
     if (isHls && !nativeHlsSupported) {
@@ -811,11 +839,12 @@ export function VideoPlayer({
         }}
         onPause={() => { setPlaying(false); setShowUi(true); window.clearTimeout(hideTimer.current); save(true); }}
         onWaiting={() => setLoading(true)}
-        onPlaying={() => { window.clearTimeout(stallTimer.current); setLoading(false); setRetrying(false); }}
+        onPlaying={() => { window.clearTimeout(stallTimer.current); setHasFirstFrame(true); setLoading(false); setRetrying(false); }}
         onCanPlay={() => { window.clearTimeout(stallTimer.current); setLoading(false); setRetrying(false); }}
         onLoadedData={(e) => {
           window.clearTimeout(stallTimer.current);
           if (e.currentTarget.readyState >= 2) {
+            setHasFirstFrame(true);
             setLoading(false);
             setRetrying(false);
           }
@@ -888,14 +917,79 @@ export function VideoPlayer({
         {subtitleUrl && <track kind="subtitles" src={subtitleUrl} label={subtitleLabel || "Subtitles"} srcLang="en" />}
       </video>
 
-      {/* Buffering spinner */}
+      {/* Initial loading skeleton screen (before first frame renders) & mid-playback buffering overlay */}
       {loading && !error && !locked && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3">
-          <div className="size-14 animate-spin rounded-full border-4 border-foreground/20 border-t-primary" />
-          <span className="rounded-full bg-black/75 px-3 py-1 text-xs font-medium text-white/90">
-            {retrying ? "Reconnecting stream…" : "Buffering…"}
-          </span>
-        </div>
+        !hasFirstFrame ? (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            data-testid="player-loading-skeleton"
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center overflow-hidden bg-black/90 px-6 text-center"
+          >
+            {poster && (
+              <img
+                src={poster}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 size-full scale-105 object-cover opacity-25 blur-md"
+              />
+            )}
+            <div aria-hidden="true" className="absolute inset-0 shimmer opacity-25" />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/40 to-black/85"
+            />
+            <div className="relative flex flex-col items-center">
+              <div className="relative flex size-16 items-center justify-center sm:size-20">
+                <div aria-hidden="true" className="absolute inset-0 rounded-full bg-primary/20 blur-xl" />
+                <div className="absolute inset-0 rounded-full border-[3px] border-white/15" />
+                <div className="size-full animate-spin rounded-full border-[3px] border-transparent border-t-primary border-r-primary/60" />
+              </div>
+              <span className="mt-5 text-sm font-semibold tracking-wide text-white sm:text-base">
+                {retrying
+                  ? useFallback
+                    ? "Switching to backup server…"
+                    : "Reconnecting stream…"
+                  : "Connecting to video stream…"}
+              </span>
+              <span className="mt-1 text-xs text-white/60">
+                {useFallback ? "Optimizing playback route" : "Buffering initial frames"}
+              </span>
+              <div
+                aria-hidden="true"
+                className="mt-4 h-1.5 w-44 overflow-hidden rounded-full bg-white/15 sm:w-56"
+              >
+                <div className="h-full w-full rounded-full shimmer bg-primary/60" />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            data-testid="player-buffering-indicator"
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/35 backdrop-blur-[1.5px]"
+          >
+            <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/75 px-6 py-4 shadow-card backdrop-blur-md">
+              <div className="relative flex size-11 items-center justify-center">
+                <div className="absolute inset-0 rounded-full border-[3px] border-white/15" />
+                <div className="size-full animate-spin rounded-full border-[3px] border-transparent border-t-primary border-r-primary/60" />
+              </div>
+              <span className="text-xs font-semibold tracking-wide text-white/95 sm:text-sm">
+                {retrying
+                  ? useFallback
+                    ? "Switching to backup server…"
+                    : "Reconnecting stream…"
+                  : "Buffering…"}
+              </span>
+              <div aria-hidden="true" className="h-1 w-28 overflow-hidden rounded-full bg-white/15">
+                <div className="h-full w-full rounded-full shimmer bg-primary/60" />
+              </div>
+            </div>
+          </div>
+        )
       )}
 
       {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
@@ -1018,10 +1112,22 @@ export function VideoPlayer({
         )}
       >
         <div className="relative py-1">
-          <div
-            className="pointer-events-none absolute inset-y-0 left-0 my-auto h-1 rounded-full bg-white/30"
-            style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }}
-          />
+          {loading && !hasFirstFrame ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 my-auto h-1 w-full overflow-hidden rounded-full bg-white/20"
+            >
+              <div className="h-full w-full shimmer bg-primary/50" />
+            </div>
+          ) : (
+            <div
+              className={cn(
+                "pointer-events-none absolute inset-y-0 left-0 my-auto h-1 rounded-full bg-white/30",
+                loading && "animate-pulse",
+              )}
+              style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }}
+            />
+          )}
           <Slider
             value={[time]}
             max={duration || 1}

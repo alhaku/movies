@@ -20,6 +20,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Logo } from "./Logo";
+import { GlobalSearchBar } from "./GlobalSearchBar";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import {
@@ -102,11 +103,7 @@ export function SiteHeader() {
           ))}
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
-          <Button asChild variant="ghost" size="icon" aria-label="Search" className="size-10">
-            <Link to="/search" search={{}}>
-              <Search className="size-5" />
-            </Link>
-          </Button>
+          <GlobalSearchBar />
           {user ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

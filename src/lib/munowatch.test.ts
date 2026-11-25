@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  boundMunowatchProxyRange,
   buildMunowatchVideoRef,
+  extractDirectMunowatchPlayUrl,
+  extractMunowatchIdFromPlaceholder,
+  isMunowatchPlaceholderDescription,
+  isMunowatchPlaceholderTitle,
+  isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
   normalizeVjName,
   parseMunowatchDurationMinutes,
@@ -66,6 +72,17 @@ describe("munowatch parsers & validators", () => {
     expect(isSafeMunowatchMediaUrl("https://user:pass@cdn.example.com/video.mp4")).toBe(false);
   });
 
+  it("bounds open-ended and oversized proxy Range headers to fast 2–4 MB chunks", () => {
+    expect(boundMunowatchProxyRange(null)).toBe(`bytes=0-${2 * 1024 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${2 * 1024 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=1048576-")).toBe(
+      `bytes=1048576-${1048576 + 4 * 1024 * 1024 - 1}`,
+    );
+    expect(boundMunowatchProxyRange("bytes=0-65535")).toBe("bytes=0-65535");
+    expect(boundMunowatchProxyRange("bytes=0-50000000")).toBe(`bytes=0-${4 * 1024 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=-65536")).toBe("bytes=-65536");
+  });
+
   it("signs, verifies, and rejects tampered or expired playback tickets", () => {
     const now = Math.floor(Date.now() / 1000);
     const valid = signMunowatchTicket({
@@ -91,5 +108,58 @@ describe("munowatch parsers & validators", () => {
       exp: now - 10,
     });
     expect(verifyMunowatchTicket(expired)).toBeNull();
+  });
+
+  it("detects dashboard placeholder titles, descriptions, VJs, IDs, and verified playable URLs", () => {
+    expect(isMunowatchPlaceholderTitle("Media #1990")).toBe(true);
+    expect(isMunowatchPlaceholderTitle("media #67581")).toBe(true);
+    expect(isMunowatchPlaceholderTitle("Untitled")).toBe(true);
+    expect(isMunowatchPlaceholderTitle("")).toBe(true);
+    expect(isMunowatchPlaceholderTitle("Pele Birth of a Legend")).toBe(false);
+
+    expect(
+      isMunowatchPlaceholderDescription(
+        "Available for instant high-speed streaming via MunoWatch proxy.",
+      ),
+    ).toBe(true);
+    expect(isMunowatchPlaceholderDescription("")).toBe(true);
+    expect(
+      isMunowatchPlaceholderDescription(
+        "Peles meteoric rise from the slums of Sao Paulo to leading Brazil.",
+      ),
+    ).toBe(false);
+
+    expect(isMunowatchPlaceholderVj("VJ Luganda")).toBe(true);
+    expect(isMunowatchPlaceholderVj("Luganda")).toBe(true);
+    expect(isMunowatchPlaceholderVj("")).toBe(true);
+    expect(isMunowatchPlaceholderVj("Vj Junior")).toBe(false);
+
+    expect(
+      extractMunowatchIdFromPlaceholder({
+        munowatch_id: null,
+        title: "Media #1990",
+        slug: "media-1990-mw-1990",
+      }),
+    ).toBe("1990");
+    expect(
+      extractMunowatchIdFromPlaceholder({
+        munowatch_id: "67581",
+        title: "Nocturne",
+        slug: "nocturne-mw-67581",
+      }),
+    ).toBe("67581");
+
+    expect(
+      extractDirectMunowatchPlayUrl({
+        playingurl: "https://munotech3.b-cdn.net/6ac6e/e2a/06a3b~1.mp4",
+        streamurl: "/stream/1990",
+      }),
+    ).toBe("https://munotech3.b-cdn.net/6ac6e/e2a/06a3b~1.mp4");
+    expect(
+      extractDirectMunowatchPlayUrl({
+        playingurl: "",
+        streamurl: "/stream/1990",
+      }),
+    ).toBeNull();
   });
 });

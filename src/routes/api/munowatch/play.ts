@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { checkFreePreviewPlaybackAllowed } from "@/lib/access.server";
 import { isAbortError } from "@/lib/error-capture";
 import {
+  boundMunowatchProxyRange,
   invalidateMunowatchPlayUrl,
   isSafeMunowatchMediaUrl,
   resolveMunowatchChannelPlayUrl,
@@ -60,6 +61,7 @@ async function resolveTargetUrl(
       payload.munowatchId,
       payload.season ?? 1,
       payload.episode ?? 1,
+      { forceRefresh },
     );
     return res?.cdnUrl ?? null;
   }
@@ -100,10 +102,16 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     }
   }
 
+  const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
   const extraHeaders: Record<string, string> = {};
   const range = request.headers.get("range");
-  if (range) extraHeaders["Range"] = range;
-  const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
+  // Cap open-ended GET Range requests to fast 2–4 MB chunks so serverless functions
+  // return immediately for MP4 header + moov seeking without hitting response limits.
+  if (reqMethod === "GET") {
+    extraHeaders["Range"] = boundMunowatchProxyRange(range);
+  } else if (range) {
+    extraHeaders["Range"] = range;
+  }
 
   try {
     let resolvedUrl = await targetUrlPromise;
@@ -123,14 +131,15 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     let upstream = await fetchUpstreamMedia(resolvedUrl, extraHeaders, request.signal, reqMethod);
 
     if (
-      (upstream.status === 401 ||
-        upstream.status === 403 ||
-        upstream.status === 404 ||
-        upstream.status === 410) &&
-      payload.kind !== "series"
+      upstream.status === 401 ||
+      upstream.status === 403 ||
+      upstream.status === 404 ||
+      upstream.status === 410
     ) {
       await upstream.body?.cancel().catch(() => {});
-      await invalidateMunowatchPlayUrl(payload.munowatchId);
+      if (payload.kind !== "series") {
+        await invalidateMunowatchPlayUrl(payload.munowatchId);
+      }
       resolvedUrl = await resolveTargetUrl(payload, true);
       if (resolvedUrl && isSafeMunowatchMediaUrl(resolvedUrl)) {
         upstream = await fetchUpstreamMedia(resolvedUrl, extraHeaders, request.signal, reqMethod);
@@ -156,7 +165,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     const normalizedCt =
       !rawCt || rawCt.toLowerCase().includes("application/octet-stream") ? "video/mp4" : rawCt;
     headers.set("Content-Type", normalizedCt);
-    for (const key of ["content-length", "content-range", "accept-ranges"]) {
+    for (const key of ["content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }

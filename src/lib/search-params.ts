@@ -1,10 +1,15 @@
 import type { BrowseFilters } from "@/components/ms/MovieBrowser";
 
 export function parseBrowseSearch(s: Record<string, unknown>): BrowseFilters {
-  const str = (v: unknown) => (typeof v === "string" && v ? v : typeof v === "number" ? String(v) : undefined);
+  const str = (v: unknown) =>
+    typeof v === "string" && v ? v : typeof v === "number" ? String(v) : undefined;
   const pageRaw = Number(s["page"]);
+  const rawType = str(s["type"])?.toLowerCase();
+  const type =
+    rawType === "movie" || rawType === "series" || rawType === "all" ? rawType : undefined;
   return {
     q: str(s["q"]),
+    type,
     genre: str(s["genre"]),
     category: str(s["category"]),
     year: str(s["year"]),

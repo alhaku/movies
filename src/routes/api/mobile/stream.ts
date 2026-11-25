@@ -285,12 +285,36 @@ export const Route = createFileRoute("/api/mobile/stream")({
             isFreePreview: !premium,
             exp: Math.floor(Date.now() / 1000) + ticketTtl,
           });
-          url = resolveMobileAssetUrl(
+          const proxyUrl = resolveMobileAssetUrl(
             `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`,
             request,
           );
-          if (munowatchId) {
-            void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
+          if (premium) {
+            let directCdnUrl: string | null = null;
+            if (munowatchId) {
+              directCdnUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+            } else if (munowatchSeriesCode) {
+              const seriesRes = await munoMod
+                .resolveMunowatchSeriesPlayUrl(
+                  munowatchSeriesCode,
+                  munowatchSeasonNum ?? 1,
+                  munowatchEpisodeNum ?? 1,
+                )
+                .catch(() => null);
+              directCdnUrl = seriesRes?.cdnUrl ?? null;
+            }
+            if (directCdnUrl && munoMod.isSafeMunowatchMediaUrl(directCdnUrl)) {
+              url = directCdnUrl;
+              fallbackUrl = proxyUrl;
+            } else {
+              url = proxyUrl;
+              fallbackUrl = null;
+            }
+          } else {
+            url = proxyUrl;
+            if (munowatchId) {
+              void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
+            }
           }
         } else if (yocinemaMovieId) {
           const yo = await import("@/lib/yocinema.server");

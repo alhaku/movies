@@ -8,7 +8,11 @@ export const Route = createFileRoute("/movies")({
   head: () => ({
     meta: [
       { title: "All Movies — MovieStream" },
-      { name: "description", content: "Browse the full MovieStream movie library: action, comedy, romance, horror and African cinema." },
+      {
+        name: "description",
+        content:
+          "Browse the full MovieStream movie library by title, genre, category, VJ, and release year.",
+      },
       { property: "og:title", content: "All Movies — MovieStream" },
       { property: "og:description", content: "Browse the full MovieStream movie library." },
     ],
@@ -21,8 +25,16 @@ function MoviesPage() {
   const navigate = Route.useNavigate();
   return (
     <>
-      <PageHeader title="Movies" subtitle="The full MovieStream library. Filter by genre, category and year." />
-      <MovieBrowser filters={filters} showQuery={false} onChange={(f) => navigate({ search: clean(f), replace: true })} />
+      <PageHeader
+        title="Movies"
+        subtitle="The full MovieStream movie library. Search or filter by genre, category, VJ, and year."
+      />
+      <MovieBrowser
+        filters={filters}
+        defaultType="movie"
+        showQuery
+        onChange={(f) => navigate({ search: clean(f), replace: true })}
+      />
     </>
   );
 }

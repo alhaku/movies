@@ -7,7 +7,7 @@
 import type Hls from "hls.js";
 import { warmStreamSource } from "./stream.functions";
 
-const WARM_TTL_MS = 1000 * 60 * 2.5; // 2.5 min (safely within 4m server playUrlCache TTL)
+const WARM_TTL_MS = 1000 * 60 * 10; // 10 min (safely within 15m server playUrlCache TTL)
 const MAX_WARMED_KEYS = 100;
 
 const warmedTargets = new Map<string, number>();
@@ -28,7 +28,10 @@ export function preloadHlsLibrary(): Promise<typeof Hls> {
 }
 
 /** Opens DNS + TCP + TLS early to a safe public HTTPS media CDN origin. */
-export function preconnectMediaOrigin(originOrUrl: string | null | undefined): void {
+export function preconnectMediaOrigin(
+  originOrUrl: string | null | undefined,
+  options?: { cors?: boolean },
+): void {
   if (typeof document === "undefined" || !originOrUrl) return;
   let origin: string;
   try {
@@ -49,7 +52,10 @@ export function preconnectMediaOrigin(originOrUrl: string | null | undefined): v
     const preconnect = document.createElement("link");
     preconnect.rel = "preconnect";
     preconnect.href = origin;
-    preconnect.crossOrigin = "anonymous";
+    // Match the browser's connection pool: non-CORS for standard <video> MP4s, anonymous CORS for HLS/fetch
+    if (options?.cors) {
+      preconnect.crossOrigin = "anonymous";
+    }
     head.appendChild(preconnect);
 
     const dnsPrefetch = document.createElement("link");
@@ -83,7 +89,7 @@ function runWarm(
   void warmStreamSource({ data: payload })
     .then((res) => {
       if (res?.preconnectOrigin) {
-        preconnectMediaOrigin(res.preconnectOrigin);
+        preconnectMediaOrigin(res.preconnectOrigin, { cors: Boolean(res.isHls) });
       }
       if (res?.isHls) {
         void preloadHlsLibrary().catch(() => {});

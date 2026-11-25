@@ -8,7 +8,7 @@ const DEFAULT_MUNOWATCH_BASE_URL = "https://mumowatch.ai.studio";
 export type MunowatchMediaType = "MOVIE" | "SERIES" | string;
 
 export type MunowatchDashboardItem = {
-  id: string;
+  id: string | number;
   title: string;
   image?: string;
   vj?: string;
@@ -17,18 +17,23 @@ export type MunowatchDashboardItem = {
   media_type?: MunowatchMediaType;
   type?: MunowatchMediaType;
   is_series?: boolean;
-  series_code?: string | null;
+  series_code?: string | number | null;
   section?: string;
+  category_name?: string;
   description?: string;
   size?: string;
   timestamp?: string;
+  playingurl?: string | null;
+  streamurl?: string | null;
   release_year?: number;
   rating?: number;
 };
 
 export type MunowatchDashboardSection = {
+  id?: string | number;
   name?: string;
   title?: string;
+  category?: string;
   slug?: string;
   count?: number;
   items?: MunowatchDashboardItem[];
@@ -49,6 +54,7 @@ export type MunowatchMovieDetail = {
   paid?: unknown;
   subscriber?: unknown;
   title: string;
+  series_title?: string | null;
   size?: string;
   timestamp?: string;
   series_code?: string | number | null;
@@ -56,6 +62,7 @@ export type MunowatchMovieDetail = {
   ldur?: string | number | null;
   type?: MunowatchMediaType;
   category_id?: string | number | null;
+  category_name?: string | null;
   playingurl?: string | null;
   description?: string | null;
   vj?: string | null;
@@ -64,6 +71,8 @@ export type MunowatchMovieDetail = {
   streamurl?: string | null;
   media_type?: MunowatchMediaType;
   is_series?: boolean;
+  season?: number | string;
+  episode?: number | string;
   quality?: string | null;
   section?: string | null;
 };
@@ -273,6 +282,70 @@ export function normalizeVjName(raw?: string | null): string {
 }
 
 /**
+ * Detects synthetic stub titles emitted by Munowatch `/dashboard` for unexpanded items
+ * (e.g., `"Media #1990"`, `"Media #67581"`, `"Untitled"`).
+ */
+export function isMunowatchPlaceholderTitle(title?: string | null): boolean {
+  const clean = title?.trim() ?? "";
+  if (!clean) return true;
+  if (/^media\s*#\d+$/i.test(clean)) return true;
+  if (/^untitled(?:\s+(?:movie|series|media|title))?$/i.test(clean)) return true;
+  return false;
+}
+
+/**
+ * Detects synthetic stub descriptions emitted by Munowatch `/dashboard` for unexpanded items.
+ */
+export function isMunowatchPlaceholderDescription(description?: string | null): boolean {
+  const clean = description?.trim() ?? "";
+  if (!clean) return true;
+  return /available for instant high-speed streaming via munowatch proxy/i.test(clean);
+}
+
+/**
+ * Detects the generic `"VJ Luganda"` / `"Luganda"` stub VJ emitted on unexpanded dashboard rows.
+ */
+export function isMunowatchPlaceholderVj(vj?: string | null): boolean {
+  const clean = normalizeVjName(vj);
+  if (!clean) return true;
+  return clean.toLowerCase() === "luganda";
+}
+
+/**
+ * Extracts a numeric Munowatch ID from `munowatch_id`, a stub title (`"Media #1990"`),
+ * or a Munowatch slug (`"media-1990-mw-1990"`).
+ */
+export function extractMunowatchIdFromPlaceholder(row: {
+  munowatch_id?: string | null;
+  title?: string | null;
+  slug?: string | null;
+}): string | null {
+  const explicit = row.munowatch_id?.trim();
+  if (explicit) return explicit;
+  const titleMatch = /^media\s*#(\d+)$/i.exec(row.title?.trim() ?? "");
+  if (titleMatch?.[1]) return titleMatch[1];
+  const slugMatch = /-mw-(\d+)$/i.exec(row.slug?.trim() ?? "");
+  if (slugMatch?.[1]) return slugMatch[1];
+  return null;
+}
+
+/**
+ * Returns a verified safe HTTPS playback URL from a Munowatch movie detail or fallback field,
+ * or `null` if no direct playable URL is present.
+ */
+export function extractDirectMunowatchPlayUrl(
+  detail?: Pick<MunowatchMovieDetail, "playingurl" | "streamurl"> | null,
+  fallbackPlayingUrl?: string | null,
+): string | null {
+  const candidates = [detail?.playingurl, detail?.streamurl, fallbackPlayingUrl];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim() ?? "";
+    if (trimmed && isSafeMunowatchMediaUrl(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+/**
  * Upstream Munowatch renders `XXh YYm` where series episodes often encode MM:SS as hours/minutes
  * (e.g., `"47h 10m"` = 47m 10s, `"53h 20m"` = 53m 20s), while movies encode `"01h 24m"` = 84m.
  */
@@ -478,6 +551,46 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
   };
 }
 
+const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB for fast initial MP4 probe/startup
+const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB cap keeps serverless/Vercel responses fast & below 4.5 MB limit
+
+/**
+ * Bounds incoming browser `Range` headers for the Munowatch server proxy so open-ended
+ * requests (`Range: bytes=0-` or missing `Range`) stream in fast 2–4 MB `206 Partial Content`
+ * chunks instead of holding an 800 MB pipe open through serverless functions.
+ */
+export function boundMunowatchProxyRange(rawRange: string | null | undefined): string {
+  const trimmed = rawRange?.trim() ?? "";
+  if (!trimmed) {
+    return `bytes=0-${MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES - 1}`;
+  }
+
+  // Open-ended range: `bytes=START-`
+  const openMatch = /^bytes=(\d+)-$/i.exec(trimmed);
+  if (openMatch) {
+    const start = Number(openMatch[1]);
+    if (Number.isFinite(start) && start >= 0) {
+      const chunkSize =
+        start === 0 ? MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES : MUNOWATCH_MAX_PROXY_CHUNK_BYTES;
+      return `bytes=${start}-${start + chunkSize - 1}`;
+    }
+  }
+
+  // Explicit bounded range: `bytes=START-END`
+  const boundedMatch = /^bytes=(\d+)-(\d+)$/i.exec(trimmed);
+  if (boundedMatch) {
+    const start = Number(boundedMatch[1]);
+    const end = Number(boundedMatch[2]);
+    if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start) {
+      const maxEnd = start + MUNOWATCH_MAX_PROXY_CHUNK_BYTES - 1;
+      return `bytes=${start}-${Math.min(end, maxEnd)}`;
+    }
+  }
+
+  // Suffix range (`bytes=-N`) or multi-range: forward verbatim
+  return trimmed;
+}
+
 export async function resolveMunowatchPlayUrl(
   munowatchId: string,
   options: { forceRefresh?: boolean } = {},
@@ -502,7 +615,7 @@ export async function resolveMunowatchPlayUrl(
             Accept: "application/json,*/*",
           },
           redirect: "manual",
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(6_000),
         });
         if (res.status >= 300 && res.status < 400) {
           const loc = res.headers.get("location");
@@ -528,8 +641,9 @@ export async function resolveMunowatchPlayUrl(
       return null;
     },
     {
-      ttlMs: 1000 * 60 * 4,
-      staleTtlMs: 0,
+      ttlMs: 1000 * 60 * 15, // 15 min fresh (Bunny Pull Zone URLs are stable; proxy auto-invalidates on 401/403/404/410)
+      staleTtlMs: 1000 * 60 * 45, // 45 min background stale-while-revalidate so viewers never wait on cold resolves
+      allowDistributed: true,
       estimateBytes: (val) => (typeof val === "string" ? val.length * 2 + 64 : 64),
     },
   );
@@ -545,76 +659,127 @@ export async function invalidateMunowatchPlayUrl(munowatchId: string): Promise<v
   playUrlCache.invalidate(`munowatch:play:v1:${munowatchId.trim()}`);
 }
 
+/**
+ * Seeds `playUrlCache` with a verified direct CDN URL already returned by `/movie/:id`
+ * so synced or repaired titles start playing immediately without a cold `/play` hop.
+ */
+export async function seedMunowatchPlayUrlCache(
+  munowatchId: string,
+  directUrl: string,
+): Promise<void> {
+  const cleanId = munowatchId.trim();
+  const cleanUrl = directUrl.trim();
+  if (!cleanId || !isSafeMunowatchMediaUrl(cleanUrl)) return;
+  const { playUrlCache } = await import("./cache.server");
+  const cacheKey = `munowatch:play:v1:${cleanId}`;
+  playUrlCache.invalidate(cacheKey);
+  await playUrlCache.getOrLoad<string | null>(
+    cacheKey,
+    async () => cleanUrl,
+    {
+      ttlMs: 1000 * 60 * 15,
+      staleTtlMs: 1000 * 60 * 45,
+      allowDistributed: true,
+      estimateBytes: (val) => (typeof val === "string" ? val.length * 2 + 64 : 64),
+    },
+  );
+}
+
 export async function resolveMunowatchSeriesPlayUrl(
   seriesCode: string,
   seasonNumber = 1,
   episodeNumber = 1,
+  options: { forceRefresh?: boolean } = {},
 ): Promise<{ cdnUrl: string; episodeId: string } | null> {
   const cleanCode = seriesCode.trim();
   if (!cleanCode) return null;
 
-  // 1. Check upstream `/series/<series_code>/movie/play` directly in case it redirects
-  try {
-    const directUrl = `${munowatchBaseUrl()}/series/${encodeURIComponent(cleanCode)}/movie/play`;
-    const res = await fetch(directUrl, {
-      method: "GET",
-      redirect: "manual",
-      signal: AbortSignal.timeout(6_000),
-    });
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      await res.body?.cancel().catch(() => {});
-      if (loc) {
-        const resolved = new URL(loc, directUrl).toString();
-        if (isSafeMunowatchMediaUrl(resolved)) {
-          return { cdnUrl: resolved, episodeId: cleanCode };
+  const { playUrlCache } = await import("./cache.server");
+  const cacheKey = `munowatch:series:v1:${cleanCode}:s${seasonNumber}:e${episodeNumber}`;
+  if (options.forceRefresh) {
+    playUrlCache.invalidate(cacheKey);
+  }
+
+  const resolved = await playUrlCache.getOrLoad<{ cdnUrl: string; episodeId: string } | null>(
+    cacheKey,
+    async () => {
+      // 1. Check upstream `/series/<series_code>/movie/play` directly in case it redirects
+      try {
+        const directUrl = `${munowatchBaseUrl()}/series/${encodeURIComponent(cleanCode)}/movie/play`;
+        const res = await fetch(directUrl, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location");
+          await res.body?.cancel().catch(() => {});
+          if (loc) {
+            const candidate = new URL(loc, directUrl).toString();
+            if (isSafeMunowatchMediaUrl(candidate)) {
+              return { cdnUrl: candidate, episodeId: cleanCode };
+            }
+          }
+        } else {
+          await res.body?.cancel().catch(() => {});
+        }
+      } catch {
+        // Expected when upstream uses /movie/:episodeId/play
+      }
+
+      // 2. Resolve series episodes and look up target (season, episode) -> /movie/:episodeId/play
+      const detail = await fetchMunowatchSeries(cleanCode).catch(() => null);
+      if (!detail) return null;
+      const flatEpisodes: Array<
+        MunowatchSeriesEpisode & { parsedSeason: number; parsedEpisode: number }
+      > = [];
+      for (const s of detail.seasons ?? []) {
+        const sNum = Number(s.season ?? s.season_number ?? 1) || 1;
+        for (const ep of s.episodes ?? []) {
+          flatEpisodes.push({
+            ...ep,
+            parsedSeason: Number(ep.season ?? ep.season_number ?? sNum) || sNum,
+            parsedEpisode: Number(ep.episode ?? ep.episode_number ?? 1) || 1,
+          });
         }
       }
-    } else {
-      await res.body?.cancel().catch(() => {});
-    }
-  } catch {
-    // Expected when upstream uses /movie/:episodeId/play
-  }
+      for (const ep of detail.episodes ?? []) {
+        flatEpisodes.push({
+          ...ep,
+          parsedSeason: Number(ep.season ?? ep.season_number ?? 1) || 1,
+          parsedEpisode: Number(ep.episode ?? ep.episode_number ?? 1) || 1,
+        });
+      }
 
-  // 2. Resolve series episodes and look up target (season, episode) -> /movie/:episodeId/play
-  const detail = await fetchMunowatchSeries(cleanCode).catch(() => null);
-  if (!detail) return null;
-  const flatEpisodes: Array<
-    MunowatchSeriesEpisode & { parsedSeason: number; parsedEpisode: number }
-  > = [];
-  for (const s of detail.seasons ?? []) {
-    const sNum = Number(s.season ?? s.season_number ?? 1) || 1;
-    for (const ep of s.episodes ?? []) {
-      flatEpisodes.push({
-        ...ep,
-        parsedSeason: Number(ep.season ?? ep.season_number ?? sNum) || sNum,
-        parsedEpisode: Number(ep.episode ?? ep.episode_number ?? 1) || 1,
-      });
-    }
-  }
-  for (const ep of detail.episodes ?? []) {
-    flatEpisodes.push({
-      ...ep,
-      parsedSeason: Number(ep.season ?? ep.season_number ?? 1) || 1,
-      parsedEpisode: Number(ep.episode ?? ep.episode_number ?? 1) || 1,
-    });
-  }
+      const target =
+        flatEpisodes.find(
+          (e) => e.parsedSeason === seasonNumber && e.parsedEpisode === episodeNumber,
+        ) ?? flatEpisodes[0];
+      if (!target?.id) return null;
 
-  const target =
-    flatEpisodes.find(
-      (e) => e.parsedSeason === seasonNumber && e.parsedEpisode === episodeNumber,
-    ) ?? flatEpisodes[0];
-  if (!target?.id) return null;
+      const epId = String(target.id);
+      const directField = target.playingurl?.trim() || target.streamurl?.trim() || "";
+      if (isSafeMunowatchMediaUrl(directField)) {
+        return { cdnUrl: directField, episodeId: epId };
+      }
+      const cdnUrl = await resolveMunowatchPlayUrl(
+        epId,
+        options.forceRefresh ? { forceRefresh: true } : {},
+      );
+      if (!cdnUrl) return null;
+      return { cdnUrl, episodeId: epId };
+    },
+    {
+      ttlMs: 1000 * 60 * 15,
+      staleTtlMs: 1000 * 60 * 30,
+      allowDistributed: true,
+    },
+  );
 
-  const epId = String(target.id);
-  const directField = target.playingurl?.trim() || target.streamurl?.trim() || "";
-  if (isSafeMunowatchMediaUrl(directField)) {
-    return { cdnUrl: directField, episodeId: epId };
+  if (!resolved) {
+    playUrlCache.invalidate(cacheKey);
   }
-  const cdnUrl = await resolveMunowatchPlayUrl(epId);
-  if (!cdnUrl) return null;
-  return { cdnUrl, episodeId: epId };
+  return resolved;
 }
 
 export async function resolveMunowatchChannelPlayUrl(

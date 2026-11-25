@@ -57,6 +57,9 @@ function WatchEpisode() {
       <PlayerLoading
         backdrop={ep.data?.thumbnail_url || ep.data?.series?.backdrop_url || ep.data?.series?.poster_url}
         title={ep.data?.series?.title}
+        subtitle={ep.data ? `S${ep.data.season_number} E${ep.data.episode_number} · ${ep.data.title}` : undefined}
+        backTo={ep.data?.series?.slug ? `/series/${ep.data.series.slug}` : "/series"}
+        stage={stream.isLoading ? "Resolving episode stream…" : "Loading episode details…"}
       />
     );
   }

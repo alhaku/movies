@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Crown, Smartphone, Sparkles } from "lucide-react";
+import { ArrowLeft, Check, Crown, Smartphone, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { plansQuery } from "@/lib/catalog";
@@ -217,13 +217,28 @@ export function Paywall({
 export function PlayerLoading({
   backdrop,
   title,
+  subtitle,
+  stage = "Resolving video stream…",
+  backTo,
+  onCancel,
 }: {
   backdrop?: string | undefined;
   title?: string | undefined;
+  subtitle?: string | undefined;
+  stage?: string | undefined;
+  backTo?: string | undefined;
+  onCancel?: (() => void) | undefined;
 } = {}) {
   return (
-    <div className="relative flex h-[100dvh] flex-col items-center justify-center overflow-hidden bg-black p-6 text-center">
-      {backdrop && (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      data-testid="player-resolving-skeleton"
+      className="relative flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-black text-white select-none"
+    >
+      {/* Ambient backdrop + subtle shimmer sweep */}
+      {backdrop ? (
         <img
           src={toCdnAssetUrl(backdrop)}
           alt=""
@@ -233,20 +248,101 @@ export function PlayerLoading({
               e.currentTarget.style.display = "none";
             }
           }}
-          className="absolute inset-0 size-full scale-105 object-cover opacity-30 blur-sm"
+          className="pointer-events-none absolute inset-0 size-full scale-105 object-cover opacity-25 blur-md"
         />
-      )}
-      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/60 to-black/70" />
-      <div className="relative z-10 flex flex-col items-center gap-4">
-        <div className="size-14 animate-spin rounded-full border-4 border-white/20 border-t-primary" />
-        {title && (
-          <p className="max-w-md truncate font-display text-2xl tracking-wide text-white sm:text-3xl">
-            {title}
-          </p>
+      ) : null}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 shimmer opacity-25"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/85 via-black/45 to-black/95"
+      />
+
+      {/* Top player bar skeleton */}
+      <div className="ms-player-safe-top relative z-10 flex items-center gap-3 pb-6 sm:gap-4">
+        {onCancel ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Back"
+            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
+          >
+            <ArrowLeft className="size-5 sm:size-6" />
+          </button>
+        ) : backTo ? (
+          <Link
+            to={backTo}
+            aria-label="Back"
+            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
+          >
+            <ArrowLeft className="size-5 sm:size-6" />
+          </Link>
+        ) : (
+          <div aria-hidden="true" className="size-11 shrink-0 rounded-full shimmer opacity-60" />
         )}
-        <span className="rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white/85">
-          Starting playback…
-        </span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          {title ? (
+            <p className="truncate font-display text-xl leading-none tracking-wide text-white sm:text-2xl md:text-3xl">
+              {title}
+            </p>
+          ) : (
+            <div aria-hidden="true" className="h-6 w-48 max-w-[65%] rounded-md shimmer sm:h-7" />
+          )}
+          {subtitle ? (
+            <p className="truncate text-xs text-white/70 sm:text-sm">{subtitle}</p>
+          ) : (
+            <div aria-hidden="true" className="h-3.5 w-28 rounded shimmer opacity-70" />
+          )}
+        </div>
+      </div>
+
+      {/* Center stage loading indicator */}
+      <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-6 text-center">
+        <div className="relative flex size-16 items-center justify-center sm:size-20">
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 rounded-full bg-primary/20 blur-xl"
+          />
+          <div className="absolute inset-0 rounded-full border-[3px] border-white/15" />
+          <div className="size-full animate-spin rounded-full border-[3px] border-transparent border-t-primary border-r-primary/60" />
+        </div>
+        <p className="mt-5 text-sm font-semibold tracking-wide text-white sm:text-base">
+          {stage}
+        </p>
+        <p className="mt-1 text-xs text-white/60">
+          Preparing high-speed playback
+        </p>
+        <div
+          aria-hidden="true"
+          className="mt-4 h-1.5 w-44 overflow-hidden rounded-full bg-white/15 sm:w-56"
+        >
+          <div className="h-full w-full rounded-full shimmer bg-primary/60" />
+        </div>
+      </div>
+
+      {/* Bottom player controls skeleton matching VideoPlayer layout */}
+      <div
+        aria-hidden="true"
+        className="ms-player-safe-bottom relative z-10 space-y-3 pt-10 sm:pt-14"
+      >
+        <div className="relative py-1">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+            <div className="h-full w-1/3 rounded-full shimmer bg-white/30" />
+          </div>
+        </div>
+        <div className="flex items-center gap-2 sm:gap-3">
+          <div className="size-9 rounded-full shimmer opacity-75" />
+          <div className="hidden size-8 rounded-full shimmer opacity-55 sm:block" />
+          <div className="hidden size-8 rounded-full shimmer opacity-55 sm:block" />
+          <div className="size-8 rounded-full shimmer opacity-60" />
+          <div className="ml-1 h-3.5 w-20 rounded shimmer opacity-60" />
+          <div className="ml-auto flex items-center gap-2">
+            <div className="size-8 rounded-full shimmer opacity-60" />
+            <div className="size-8 rounded-full shimmer opacity-70" />
+          </div>
+        </div>
       </div>
     </div>
   );
