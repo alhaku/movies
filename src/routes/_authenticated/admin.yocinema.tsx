@@ -319,11 +319,20 @@ function AdminYocinema() {
               <dd className="min-w-0 sm:text-right">
                 <span className={supabaseStatus?.drizzleHealthy ? "text-success" : "text-warning"}>
                   {supabaseStatus?.drizzleHealthy
-                    ? "Connected"
+                    ? supabaseStatus.drizzleUsedPoolerFallback
+                      ? "Connected (IPv4 Pooler)"
+                      : "Connected"
                     : supabaseStatus?.drizzleDbConfigured
                       ? "Direct PG error (using Supabase REST)"
                       : "Not set (using Supabase REST)"}
                 </span>
+                {supabaseStatus?.drizzleHealthy &&
+                  supabaseStatus.drizzleUsedPoolerFallback &&
+                  supabaseStatus.drizzleResolvedHost && (
+                    <p className="mt-1 break-words font-mono text-xs text-muted-foreground">
+                      Auto-routed via {supabaseStatus.drizzleResolvedHost}:6543
+                    </p>
+                  )}
                 {!supabaseStatus?.drizzleHealthy &&
                   supabaseStatus?.drizzleDbConfigured &&
                   supabaseStatus?.drizzleError && (

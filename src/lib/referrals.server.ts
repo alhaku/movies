@@ -3,8 +3,7 @@
 // SECURITY: Never import this file in client/browser code.
 
 import crypto from "node:crypto";
-import postgres from "postgres";
-import { formatDrizzleConnectionError, getDatabaseUrl } from "./db.server";
+import { executeDatabaseSql, getDatabaseUrl } from "./db.server";
 import {
   buildReferralCodeCandidate,
   buildReferralLink,
@@ -226,29 +225,6 @@ function isMissingTableError(error: { code?: string; message?: string } | null |
   );
 }
 
-function isLocalDbHost(connectionString: string): boolean {
-  try {
-    const host = new URL(connectionString).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1";
-  } catch {
-    return false;
-  }
-}
-
-function stripBracketedPassword(connectionString: string): string | null {
-  try {
-    const parsed = new URL(connectionString);
-    const decodedPass = decodeURIComponent(parsed.password || "");
-    if (decodedPass.length > 2 && decodedPass.startsWith("[") && decodedPass.endsWith("]")) {
-      parsed.password = decodedPass.slice(1, -1);
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 async function getAdminClient() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -296,38 +272,6 @@ async function probeReferralTablesViaSupabase(): Promise<{
   }
 }
 
-async function executeReferralSetupSqlViaPostgres(dbUrl: string): Promise<void> {
-  const runOnce = async (url: string) => {
-    const sqlClient = postgres(url, {
-      prepare: false,
-      max: 1,
-      connect_timeout: 8,
-      idle_timeout: 5,
-      ssl: isLocalDbHost(url) ? false : "require",
-    });
-    try {
-      await sqlClient.unsafe(REFERRAL_SETUP_SQL);
-    } finally {
-      await sqlClient.end({ timeout: 2 }).catch(() => {});
-    }
-  };
-
-  try {
-    await runOnce(dbUrl);
-  } catch (err) {
-    const rawMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    const altUrl = stripBracketedPassword(dbUrl);
-    if (
-      altUrl &&
-      (rawMsg.includes("password authentication failed") || rawMsg.includes("auth_failed"))
-    ) {
-      await runOnce(altUrl);
-      return;
-    }
-    throw err;
-  }
-}
-
 export async function ensureReferralSchema(options?: { force?: boolean }): Promise<boolean> {
   const force = Boolean(options?.force);
 
@@ -355,9 +299,8 @@ export async function ensureReferralSchema(options?: { force?: boolean }): Promi
 
     _missingTables = initialProbe.missingTables;
 
-    // 2. Attempt automatic PostgreSQL sync via DATABASE_URL (subject to brief cooldown unless forced)
-    const dbUrl = getDatabaseUrl();
-    if (!dbUrl) {
+    // 2. Attempt automatic PostgreSQL sync via DATABASE_URL (with automatic IPv4 Supavisor pooler fallback)
+    if (!getDatabaseUrl()) {
       _tablesAvailable = false;
       _lastSyncError =
         "DATABASE_URL is not configured on the server, so automatic SQL sync could not connect to PostgreSQL. Either set DATABASE_URL (Supabase Transaction Pooler URI) or run the Referral Setup SQL once in Supabase SQL Editor.";
@@ -369,38 +312,38 @@ export async function ensureReferralSchema(options?: { force?: boolean }): Promi
       return false;
     }
 
-    try {
-      await executeReferralSetupSqlViaPostgres(dbUrl);
-      _lastPgFailureAt = 0;
-
-      // Give Supabase PostgREST a moment to process `NOTIFY pgrst, 'reload schema'` and re-probe
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const postProbe = await probeReferralTablesViaSupabase();
-        if (postProbe.ready) {
-          _schemaVerified = true;
-          _tablesAvailable = true;
-          _missingTables = [];
-          _lastSyncError = null;
-          return true;
-        }
-        _missingTables = postProbe.missingTables;
-        if (attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 350));
-        }
-      }
-
-      // SQL ran cleanly in Postgres, PostgREST schema cache may still be refreshing
-      _schemaVerified = true;
-      _tablesAvailable = true;
-      _missingTables = [];
-      _lastSyncError = null;
-      return true;
-    } catch (err) {
+    const sqlResult = await executeDatabaseSql(REFERRAL_SETUP_SQL);
+    if (!sqlResult.ok) {
       _lastPgFailureAt = Date.now();
       _tablesAvailable = false;
-      _lastSyncError = formatDrizzleConnectionError(err, dbUrl);
+      _lastSyncError = sqlResult.error;
       return false;
     }
+
+    _lastPgFailureAt = 0;
+
+    // Give Supabase PostgREST a moment to process `NOTIFY pgrst, 'reload schema'` and re-probe
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const postProbe = await probeReferralTablesViaSupabase();
+      if (postProbe.ready) {
+        _schemaVerified = true;
+        _tablesAvailable = true;
+        _missingTables = [];
+        _lastSyncError = null;
+        return true;
+      }
+      _missingTables = postProbe.missingTables;
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    }
+
+    // SQL ran cleanly in Postgres, PostgREST schema cache may still be refreshing
+    _schemaVerified = true;
+    _tablesAvailable = true;
+    _missingTables = [];
+    _lastSyncError = null;
+    return true;
   })();
 
   if (!force) {

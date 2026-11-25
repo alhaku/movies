@@ -45,6 +45,8 @@ export type SupabaseConnectivityReport = SupabaseEnvAudit & {
   serviceRoleError: string | null;
   drizzleHealthy: boolean;
   drizzleError: string | null;
+  drizzleResolvedHost?: string | null;
+  drizzleUsedPoolerFallback?: boolean;
   discoveredProjectHost: string | null;
   discoveredPublicTables: string[];
 };
@@ -403,6 +405,8 @@ export async function diagnoseSupabaseConnection(): Promise<SupabaseConnectivity
     serviceRoleError,
     drizzleHealthy: drizzleCheck.healthy,
     drizzleError: drizzleCheck.error,
+    drizzleResolvedHost: drizzleCheck.resolvedHost ?? null,
+    drizzleUsedPoolerFallback: Boolean(drizzleCheck.usedPoolerFallback),
     discoveredProjectHost,
     discoveredPublicTables:
       drizzleCheck.tables.length > 0 ? drizzleCheck.tables : discoveredPublicTables,

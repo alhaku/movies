@@ -2,8 +2,7 @@
 // SECURITY: Enforces limits, session revocation, and temporary blocks exclusively on the backend.
 
 import crypto from "node:crypto";
-import postgres from "postgres";
-import { getDatabaseUrl } from "./db.server";
+import { executeDatabaseSql } from "./db.server";
 import { getServerEnv } from "./env.server";
 import {
   buildConnectedDevicesSummary,
@@ -66,7 +65,9 @@ CREATE TABLE IF NOT EXISTS public.device_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_device_events_time ON public.device_events (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_device_events_user ON public.device_events (user_id, created_at DESC);`;
+CREATE INDEX IF NOT EXISTS idx_device_events_user ON public.device_events (user_id, created_at DESC);
+
+NOTIFY pgrst, 'reload schema';`;
 
 // Ephemeral fallback secret if none configured in env (never hardcoded or logged)
 const EPHEMERAL_DEVICE_SECRET = crypto.randomBytes(32).toString("hex");
@@ -160,8 +161,9 @@ export function verifyDeviceSwapToken(token: string | null | undefined): { userI
 // Schema readiness & per-user serialization lock (prevents race conditions)
 // ---------------------------------------------------------------------------
 
-let _pgDisabled = false;
-let _schemaCheckedPromise: Promise<boolean> | null = null;
+let _schemaVerified = false;
+let _inFlightDeviceCheck: Promise<boolean> | null = null;
+let _lastPgFailureAt = 0;
 let _tablesAvailable = true;
 
 const deviceLocks = new Map<string, Promise<unknown>>();
@@ -191,18 +193,10 @@ function isMissingTableError(error: { code?: string; message?: string } | null |
   return (
     error.code === "42P01" ||
     error.code === "PGRST205" ||
+    error.code === "PGRST204" ||
     msg.includes("does not exist") ||
     msg.includes("schema cache")
   );
-}
-
-function isLocalDbHost(connectionString: string): boolean {
-  try {
-    const host = new URL(connectionString).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1";
-  } catch {
-    return false;
-  }
 }
 
 async function getAdminClient() {
@@ -212,17 +206,15 @@ async function getAdminClient() {
 }
 
 export async function ensureDeviceSchema(): Promise<boolean> {
-  if (_schemaCheckedPromise) return _schemaCheckedPromise;
+  if (_schemaVerified && _tablesAvailable) return true;
+  if (_inFlightDeviceCheck) return _inFlightDeviceCheck;
 
-  _schemaCheckedPromise = (async () => {
+  const runCheck = (async (): Promise<boolean> => {
     try {
       const admin = await getAdminClient();
       const probe = await admin.from("device_settings").select("id").limit(1);
-      if (!probe.error) {
-        _tablesAvailable = true;
-        return true;
-      }
-      if (!isMissingTableError(probe.error)) {
+      if (!probe.error || !isMissingTableError(probe.error)) {
+        _schemaVerified = true;
         _tablesAvailable = true;
         return true;
       }
@@ -230,46 +222,36 @@ export async function ensureDeviceSchema(): Promise<boolean> {
       // fall through
     }
 
-    if (_pgDisabled) {
+    if (_lastPgFailureAt > 0 && Date.now() - _lastPgFailureAt < 30_000) {
       _tablesAvailable = false;
       return false;
     }
 
-    const dbUrl = getDatabaseUrl();
-    if (!dbUrl) {
-      _tablesAvailable = false;
-      return false;
-    }
-
-    let sqlClient: ReturnType<typeof postgres> | null = null;
-    try {
-      sqlClient = postgres(dbUrl, {
-        prepare: false,
-        max: 1,
-        connect_timeout: 5,
-        idle_timeout: 5,
-        ssl: isLocalDbHost(dbUrl) ? false : "require",
-      });
-      await sqlClient.unsafe(DEVICE_SETUP_SQL);
+    const res = await executeDatabaseSql(DEVICE_SETUP_SQL);
+    if (res.ok) {
+      _schemaVerified = true;
       _tablesAvailable = true;
+      _lastPgFailureAt = 0;
       return true;
-    } catch {
-      _pgDisabled = true;
-      _tablesAvailable = false;
-      return false;
-    } finally {
-      if (sqlClient) {
-        await sqlClient.end({ timeout: 2 }).catch(() => {});
-      }
     }
+
+    _lastPgFailureAt = Date.now();
+    _tablesAvailable = false;
+    return false;
   })();
 
-  return _schemaCheckedPromise;
+  _inFlightDeviceCheck = runCheck.finally(() => {
+    if (_inFlightDeviceCheck === runCheck) {
+      _inFlightDeviceCheck = null;
+    }
+  });
+  return _inFlightDeviceCheck;
 }
 
 export function _resetDeviceSchemaCacheForTests(): void {
-  _schemaCheckedPromise = null;
-  _pgDisabled = false;
+  _schemaVerified = false;
+  _inFlightDeviceCheck = null;
+  _lastPgFailureAt = 0;
   _tablesAvailable = true;
 }
 

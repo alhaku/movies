@@ -26,7 +26,7 @@ import {
   type PublicAndroidAppRelease,
 } from "./android-app-helpers";
 import { catalogCache } from "./cache.server";
-import { getDatabaseUrl } from "./db.server";
+import { executeDatabaseSql, getResolvedDatabaseUrl } from "./db.server";
 import { getServerEnv } from "./env.server";
 
 const SUPABASE_APK_BUCKET = "android-apks";
@@ -243,7 +243,7 @@ function isLocalDbHost(connectionString: string): boolean {
 
 function getDirectPgClient(): ReturnType<typeof postgres> | null {
   if (_pgDisabled) return null;
-  const url = getDatabaseUrl();
+  const url = getResolvedDatabaseUrl();
   if (!url) return null;
   if (!_pgClient) {
     _pgClient = postgres(url, {
@@ -291,21 +291,11 @@ export async function ensureAndroidAppSchema(): Promise<boolean> {
         // Fall through to optional DATABASE_URL bootstrap attempt
       }
 
-      // 2. Tables are missing in Supabase — try a one-time direct PG bootstrap if DATABASE_URL is valid
-      const sql = getDirectPgClient();
-      if (!sql) return false;
-
-      try {
-        await sql.unsafe(ANDROID_APP_SETUP_SQL);
-        // Trigger PostgREST schema cache reload so Supabase REST sees the new tables immediately
-        await sql.unsafe("NOTIFY pgrst, 'reload schema'").catch(() => {});
-        return true;
-      } catch {
-        // DATABASE_URL credentials may be unset, expired, or mismatched (e.g. pooler auth_failed).
-        // Disable direct PG cleanly and fall back to Supabase REST + Admin SQL setup guidance.
-        await disableDirectPgClient();
-        return false;
-      }
+      // 2. Tables are missing in Supabase — try a one-time direct PG bootstrap (with IPv4 pooler fallback)
+      const res = await executeDatabaseSql(`${ANDROID_APP_SETUP_SQL}\nNOTIFY pgrst, 'reload schema';`);
+      if (res.ok) return true;
+      await disableDirectPgClient();
+      return false;
     })();
   }
   return _schemaReadyPromise;
