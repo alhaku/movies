@@ -1,5 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { Mic2, Radio, Tv } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -9,6 +11,7 @@ import {
   MOVIE_CARD_SELECT,
   type HomepageCatalog,
 } from "@/lib/catalog";
+import { getMunowatchPublicShowcase } from "@/lib/munowatch.functions";
 import { useAuth } from "@/hooks/use-auth";
 
 const EMPTY_HOME: HomepageCatalog = {
@@ -35,9 +38,17 @@ export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "MovieStream — Watch Movies & Series Online in HD" },
-      { name: "description", content: "Trending, latest and African movies streaming in HD. Plans from UGX 3,000 a week." },
+      {
+        name: "description",
+        content:
+          "Trending, latest and African movies streaming in HD. Plans from UGX 3,000 a week.",
+      },
       { property: "og:title", content: "MovieStream — Watch Movies & Series Online" },
-      { property: "og:description", content: "Trending, latest and African movies streaming in HD. Plans from UGX 3,000 a week." },
+      {
+        property: "og:description",
+        content:
+          "Trending, latest and African movies streaming in HD. Plans from UGX 3,000 a week.",
+      },
     ],
   }),
   component: Home,
@@ -59,7 +70,10 @@ function useContinueWatching() {
         .order("updated_at", { ascending: false })
         .limit(15);
       return (data ?? [])
-        .filter((r) => r.movies && (r.duration_seconds === 0 || r.position_seconds < r.duration_seconds - 30))
+        .filter(
+          (r) =>
+            r.movies && (r.duration_seconds === 0 || r.position_seconds < r.duration_seconds - 30),
+        )
         .map((r) => normaliseMovie(r.movies));
     },
   });
@@ -67,6 +81,13 @@ function useContinueWatching() {
 
 function Home() {
   const { data, isLoading } = useQuery(homepageCatalogQuery());
+  const fetchShowcase = useServerFn(getMunowatchPublicShowcase);
+  const { data: showcase } = useQuery({
+    queryKey: ["munowatch-public-showcase"],
+    queryFn: () => fetchShowcase(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
   const rows: HomepageCatalog =
     data && typeof data === "object" && !Array.isArray(data)
       ? { ...EMPTY_HOME, ...data }
@@ -83,7 +104,12 @@ function Home() {
   const featuredMovies =
     rows.featuredList && rows.featuredList.length > 0
       ? rows.featuredList
-      : [rows.featured, ...rows.trending.slice(0, 5)].filter((m): m is NonNullable<typeof m> => Boolean(m));
+      : [rows.featured, ...rows.trending.slice(0, 5)].filter((m): m is NonNullable<typeof m> =>
+          Boolean(m),
+        );
+  const topVjs = showcase?.vjs?.slice(0, 14) ?? [];
+  const liveChannels = showcase?.channels ?? [];
+  const addedToday = showcase?.today?.totalAddedToday ?? 0;
 
   return (
     <div>
@@ -108,6 +134,78 @@ function Home() {
                 >
                   {cat.name}
                   <span className="ml-1.5 text-[11px] opacity-70">{cat.count}</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {(liveChannels.length > 0 || addedToday > 0) && (
+          <section
+            className="mx-auto max-w-[1600px] px-4 md:px-8"
+            aria-label="Live TV and Today's Updates"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/80 bg-surface/90 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
+                <Link
+                  to="/munowatch"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1 font-semibold text-primary hover:bg-primary hover:text-primary-foreground"
+                >
+                  <Radio className="size-3.5 animate-pulse" />
+                  <span>Live TV ({liveChannels.length})</span>
+                </Link>
+                {addedToday > 0 && (
+                  <span className="text-muted-foreground">
+                    <strong className="text-foreground">{addedToday}</strong> new additions synced
+                    today
+                  </span>
+                )}
+                <div className="hidden items-center gap-2 md:flex">
+                  {liveChannels.slice(0, 3).map((ch) => (
+                    <Link
+                      key={ch.id}
+                      to="/munowatch"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/80 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
+                    >
+                      <Tv className="size-3 text-primary" />
+                      <span>{ch.name}</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+              <Link
+                to="/munowatch"
+                className="text-xs font-medium text-primary hover:underline sm:text-sm"
+              >
+                Open Live &amp; Daily Stats &rarr;
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {topVjs.length > 0 && (
+          <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Browse by VJ">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 font-display text-lg tracking-wide text-foreground sm:text-xl">
+                <Mic2 className="size-4 text-primary" /> Browse by VJ
+              </h2>
+              <Link
+                to="/munowatch"
+                className="text-xs text-muted-foreground hover:text-primary sm:text-sm"
+              >
+                All VJs
+              </Link>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+              {topVjs.map((vj) => (
+                <Link
+                  key={vj.name}
+                  to="/movies"
+                  search={{ vj: vj.name }}
+                  className="shrink-0 rounded-md border border-border/70 bg-surface/90 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground sm:text-sm"
+                >
+                  VJ {vj.name}
+                  <span className="ml-1.5 text-[11px] opacity-70">{vj.totalCount}</span>
                 </Link>
               ))}
             </div>
@@ -188,12 +286,7 @@ function Home() {
           defer
           action={seeAll({ category: "african" })}
         />
-        <MovieRow
-          title="Recommended For You"
-          movies={rows.recommended}
-          loading={isLoading}
-          defer
-        />
+        <MovieRow title="Recommended For You" movies={rows.recommended} loading={isLoading} defer />
       </div>
     </div>
   );

@@ -73,11 +73,11 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
         // Resolve movie UUID defensively even if a client passes a slug
         let resolvedMovieId = body.movieId ?? null;
-        let movieRowFallback: { id: string; yocinema_id: string | null } | null = null;
+        let movieRowFallback: { id: string; yocinema_id: string | null; munowatch_id?: string | null } | null = null;
         if (resolvedMovieId && !/^[0-9a-f-]{36}$/i.test(resolvedMovieId)) {
           const { data: bySlug } = await supabaseAdmin
             .from("movies")
-            .select("id, yocinema_id")
+            .select("id, yocinema_id, munowatch_id")
             .eq("slug", resolvedMovieId)
             .maybeSingle();
           if (bySlug) {
@@ -138,12 +138,52 @@ export const Route = createFileRoute("/api/mobile/stream")({
         );
         const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
+        const munoMod = await import("@/lib/munowatch.server");
+        const munoVideoRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
+        let munowatchId: string | null =
+          src?.munowatch_movie_id ??
+          (munoVideoRef && munoVideoRef.kind !== "series" ? munoVideoRef.id : null) ??
+          movieRowFallback?.munowatch_id ??
+          null;
+        let munowatchSeriesCode: string | null =
+          src?.munowatch_series_code ??
+          (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
+          null;
+        let munowatchSeasonNum: number | null = null;
+        let munowatchEpisodeNum: number | null = null;
+
+        if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
+          if (resolvedMovieId) {
+            const { data: movieRow } = await supabaseAdmin
+              .from("movies")
+              .select("munowatch_id, munowatch_series_code")
+              .eq("id", resolvedMovieId)
+              .maybeSingle();
+            if (movieRow?.munowatch_id) munowatchId = movieRow.munowatch_id;
+            if (!munowatchSeriesCode && movieRow?.munowatch_series_code) {
+              munowatchSeriesCode = movieRow.munowatch_series_code;
+            }
+          } else if (body.episodeId) {
+            const { data: epRow } = await supabaseAdmin
+              .from("episodes")
+              .select("season_number, episode_number, munowatch_episode_id, munowatch_series_code")
+              .eq("id", body.episodeId)
+              .maybeSingle();
+            if (epRow?.munowatch_episode_id) munowatchId = epRow.munowatch_episode_id;
+            if (!munowatchSeriesCode && epRow?.munowatch_series_code) {
+              munowatchSeriesCode = epRow.munowatch_series_code;
+            }
+            munowatchSeasonNum = epRow?.season_number ?? null;
+            munowatchEpisodeNum = epRow?.episode_number ?? null;
+          }
+        }
+
         // Fallback to yocinema_id on movies or episodes/series only when Bunny Stream is not configured on media_sources
         let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
         let yocinemaSeason: number | null = src?.yocinema_season ?? null;
         let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-        if (!bunnyRef && !hasBunnyCdnFallback && !yocinemaMovieId) {
+        if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId && !yocinemaMovieId) {
           yocinemaMovieId = movieRowFallback?.yocinema_id ?? null;
           if (!yocinemaMovieId && resolvedMovieId) {
             const { data: movieRow } = await supabaseAdmin
@@ -169,7 +209,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
         }
 
-        if (!src && !bunnyRef && !yocinemaMovieId) {
+        if (!src && !bunnyRef && !munowatchId && !munowatchSeriesCode && !yocinemaMovieId) {
           return mobileJson(
             { ok: false, reason: "not-found", message: "No playable stream found for this title." },
             404,
@@ -177,12 +217,12 @@ export const Route = createFileRoute("/api/mobile/stream")({
           );
         }
 
-        let url = src?.video_url ?? "";
+        let url = src?.video_url && !src.video_url.startsWith("munowatch://") ? src.video_url : "";
         let embedUrl: string | null = null;
         let bunnyLibraryId: string | null = null;
         let bunnyVideoId: string | null = null;
         let fallbackUrl: string | null = null;
-        let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
+        let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
 
         if (bunnyRef) {
           provider = "bunny";
@@ -228,6 +268,30 @@ export const Route = createFileRoute("/api/mobile/stream")({
               tokenAuthKey: bunnyCfg.tokenAuthKey,
               expiresUnixSec,
             }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
+        } else if (munowatchId || munowatchSeriesCode) {
+          provider = "munowatch";
+          const ticketTtl = premium
+            ? 60 * 60 * 4
+            : Math.max(
+                25,
+                Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+              );
+          const ticket = munoMod.signMunowatchTicket({
+            kind: munowatchId ? (body.episodeId ? "episode" : "movie") : "series",
+            munowatchId: munowatchId ?? munowatchSeriesCode!,
+            season: munowatchSeasonNum,
+            episode: munowatchEpisodeNum,
+            userId: authUser.userId,
+            isFreePreview: !premium,
+            exp: Math.floor(Date.now() / 1000) + ticketTtl,
+          });
+          url = resolveMobileAssetUrl(
+            `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`,
+            request,
+          );
+          if (munowatchId) {
+            void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
+          }
         } else if (yocinemaMovieId) {
           const yo = await import("@/lib/yocinema.server");
           if (!yo.yocinemaConfigured()) {

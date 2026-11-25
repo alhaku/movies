@@ -33,7 +33,7 @@ export type DownloadTicketPayload = {
 export type ResolvedDownloadSource =
   | {
       ok: true;
-      provider: "yocinema" | "storage" | "bunny" | "direct";
+      provider: "yocinema" | "munowatch" | "storage" | "bunny" | "direct";
       filename: string;
       sizeBytes: number | null;
       /** For YOCINEMA this is the authoritative API endpoint (/download.mp4?type=...) */
@@ -263,26 +263,39 @@ export async function resolveDownloadSource(
   let yocinemaId = src?.yocinema_movie_id ?? null;
   let yocinemaSeason = src?.yocinema_season ?? null;
   let yocinemaEpisode = src?.yocinema_episode ?? null;
+  const munoMod = await import("./munowatch.server");
+  const munoRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
+  let munowatchId: string | null =
+    src?.munowatch_movie_id ?? (munoRef && munoRef.kind !== "series" ? munoRef.id : null) ?? null;
+  let munowatchSeriesCode: string | null =
+    src?.munowatch_series_code ?? (munoRef && munoRef.kind === "series" ? munoRef.code : null) ?? null;
+  let munowatchFallbackSizeBytes: number | null = null;
 
   if ("movieId" in target) {
     const { data: m } = await admin
       .from("movies")
-      .select("title, slug, yocinema_id")
+      .select("title, slug, yocinema_id, munowatch_id, munowatch_series_code, munowatch_size")
       .eq("id", target.movieId)
       .maybeSingle();
     if (m) {
       filename = sanitizeDownloadFilename(m.title || m.slug, "moviestream-movie");
       if (!yocinemaId && m.yocinema_id) yocinemaId = m.yocinema_id;
+      if (!munowatchId && m.munowatch_id) munowatchId = m.munowatch_id;
+      if (!munowatchSeriesCode && m.munowatch_series_code) munowatchSeriesCode = m.munowatch_series_code;
+      munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(m.munowatch_size);
     }
   } else {
     const { data: ep } = await admin
       .from("episodes")
-      .select("title, season_number, episode_number, series_id")
+      .select("title, season_number, episode_number, series_id, munowatch_episode_id, munowatch_series_code, munowatch_size")
       .eq("id", target.episodeId)
       .maybeSingle();
     if (ep) {
       const sNum = ep.season_number ?? yocinemaSeason ?? 1;
       const eNum = ep.episode_number ?? yocinemaEpisode ?? 1;
+      if (!munowatchId && ep.munowatch_episode_id) munowatchId = ep.munowatch_episode_id;
+      if (!munowatchSeriesCode && ep.munowatch_series_code) munowatchSeriesCode = ep.munowatch_series_code;
+      munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(ep.munowatch_size);
       const pad = (n: number) => String(n).padStart(2, "0");
       let seriesTitle = "";
       if (ep.series_id) {
@@ -392,6 +405,56 @@ export async function resolveDownloadSource(
     }
   }
 
+  // 2b. Munowatch resolved CDN MP4 download (always fetched server-side without Referer)
+  if (munowatchId) {
+    const munoUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+    if (munoUrl && munoMod.isSafeMunowatchMediaUrl(munoUrl)) {
+      if (!probeUpstream) {
+        return {
+          ok: true,
+          provider: "munowatch",
+          filename,
+          sizeBytes: munowatchFallbackSizeBytes,
+          upstreamUrl: munoUrl,
+          requiresYocinemaKey: false,
+          contentType: "video/mp4",
+        };
+      }
+      try {
+        const res = await fetch(munoUrl, {
+          method: "HEAD",
+          signal: AbortSignal.timeout(7000),
+        });
+        const ct = res.headers.get("content-type") || "video/mp4";
+        const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
+        const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) ?? munowatchFallbackSizeBytes : null;
+        await res.body?.cancel().catch(() => {});
+        if (ok) {
+          return {
+            ok: true,
+            provider: "munowatch",
+            filename,
+            sizeBytes,
+            upstreamUrl: munoUrl,
+            requiresYocinemaKey: false,
+            contentType: ct,
+          };
+        }
+      } catch {
+        // Still allow download with cached size metadata
+        return {
+          ok: true,
+          provider: "munowatch",
+          filename,
+          sizeBytes: munowatchFallbackSizeBytes,
+          upstreamUrl: munoUrl,
+          requiresYocinemaKey: false,
+          contentType: "video/mp4",
+        };
+      }
+    }
+  }
+
   // 3. YOCINEMA fallback full movie / episode download endpoint:
   //    Movie:   GET {YOCINEMA_API_BASE_URL}/movies/{id}/download.mp4?type=translated (with X-API-Key)
   //    Episode: GET {YOCINEMA_API_BASE_URL}/movies/{id}/episodes/{season}/{episode}/download.mp4?type=translated (with X-API-Key)
@@ -478,8 +541,13 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 4. Direct MP4 URL (exclude HLS playlists and Bunny embed HTML pages)
-  if (src?.video_url && !/\.m3u8($|\?)/i.test(src.video_url) && !parseBunnyEmbedUrl(src.video_url)) {
+  // 4. Direct MP4 URL (exclude HLS playlists, munowatch:// refs, and Bunny embed HTML pages)
+  if (
+    src?.video_url &&
+    !src.video_url.startsWith("munowatch://") &&
+    !/\.m3u8($|\?)/i.test(src.video_url) &&
+    !parseBunnyEmbedUrl(src.video_url)
+  ) {
     return {
       ok: true,
       provider: "direct",

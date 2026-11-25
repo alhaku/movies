@@ -19,7 +19,7 @@ export type StreamResult =
       previewRemaining: number | null;
       /** Server-fetched resume position in seconds so the watch route avoids an extra client DB round-trip. */
       resumePosition?: number;
-      provider?: "yocinema" | "bunny" | "storage" | "direct";
+      provider?: "yocinema" | "munowatch" | "bunny" | "storage" | "direct";
     }
   | { ok: false; reason: "preview-used" | "promo-expired" | "not-found" | "provider-error"; message?: string };
 
@@ -84,7 +84,9 @@ export const warmStreamSource = createServerFn({ method: "POST" })
 
       const srcQuery = supabaseAdmin
         .from("media_sources")
-        .select("yocinema_movie_id, yocinema_season, yocinema_episode, bunny_video_id, video_url");
+        .select(
+          "yocinema_movie_id, yocinema_season, yocinema_episode, munowatch_movie_id, munowatch_series_code, bunny_video_id, video_url",
+        );
 
       const [srcRes, fallbackRes] = await Promise.all([
         ("movieId" in data
@@ -92,10 +94,10 @@ export const warmStreamSource = createServerFn({ method: "POST" })
           : srcQuery.eq("episode_id", data.episodeId)
         ).maybeSingle(),
         "movieId" in data
-          ? supabaseAdmin.from("movies").select("yocinema_id").eq("id", data.movieId).maybeSingle()
+          ? supabaseAdmin.from("movies").select("yocinema_id, munowatch_id").eq("id", data.movieId).maybeSingle()
           : supabaseAdmin
               .from("episodes")
-              .select("season_number, episode_number, series(yocinema_id)")
+              .select("season_number, episode_number, munowatch_episode_id, series(yocinema_id, munowatch_series_code)")
               .eq("id", data.episodeId)
               .maybeSingle(),
       ]);
@@ -163,7 +165,31 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         return { ok: true, preconnectOrigin, isHls };
       }
 
-      if (src?.video_url) {
+      const munoMod = await import("./munowatch.server");
+      const munoUrlRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
+      let munowatchId: string | null =
+        src?.munowatch_movie_id ??
+        (munoUrlRef && munoUrlRef.kind !== "series" ? munoUrlRef.id : null) ??
+        null;
+      if (!munowatchId && fallbackRes.data) {
+        if ("movieId" in data) {
+          munowatchId = (fallbackRes.data as { munowatch_id?: string | null }).munowatch_id ?? null;
+        } else {
+          munowatchId =
+            (fallbackRes.data as { munowatch_episode_id?: string | null }).munowatch_episode_id ?? null;
+        }
+      }
+
+      if (munowatchId) {
+        const resolvedUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(resolvedUrl),
+          isHls: Boolean(resolvedUrl && /\.m3u8($|\?)/i.test(resolvedUrl)),
+        };
+      }
+
+      if (src?.video_url && !src.video_url.startsWith("munowatch://")) {
         return {
           ok: true,
           preconnectOrigin: yo.extractSafePreconnectOrigin(src.video_url),
@@ -210,6 +236,7 @@ export const getStream = createServerFn({ method: "POST" })
     // Resolve slug -> movieId in parallel with subscription & preview checks when movieSlug is provided
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
     let movieYocinemaFallback: string | null = null;
+    let movieMunowatchFallback: string | null = null;
     const episodeId: string | null = "episodeId" in data ? data.episodeId : null;
 
     const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
@@ -218,7 +245,7 @@ export const getStream = createServerFn({ method: "POST" })
     if ("movieSlug" in data) {
       const { data: bySlug } = await supabaseAdmin
         .from("movies")
-        .select("id, yocinema_id")
+        .select("id, yocinema_id, munowatch_id")
         .eq("slug", data.movieSlug)
         .maybeSingle();
       if (!bySlug) {
@@ -226,6 +253,7 @@ export const getStream = createServerFn({ method: "POST" })
       }
       resolvedMovieId = bySlug.id;
       movieYocinemaFallback = bySlug.yocinema_id ?? null;
+      movieMunowatchFallback = bySlug.munowatch_id ?? null;
     }
 
     const srcQuery = supabaseAdmin.from("media_sources").select("*");
@@ -274,11 +302,51 @@ export const getStream = createServerFn({ method: "POST" })
     );
     const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
+    const munoMod = await import("./munowatch.server");
+    const munoVideoRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
+    let munowatchId: string | null =
+      src?.munowatch_movie_id ??
+      (munoVideoRef && munoVideoRef.kind !== "series" ? munoVideoRef.id : null) ??
+      movieMunowatchFallback ??
+      null;
+    let munowatchSeriesCode: string | null =
+      src?.munowatch_series_code ??
+      (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
+      null;
+    let munowatchSeasonNum: number | null = null;
+    let munowatchEpisodeNum: number | null = null;
+
+    if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
+      if (resolvedMovieId) {
+        const { data: movieRow } = await supabaseAdmin
+          .from("movies")
+          .select("munowatch_id, munowatch_series_code")
+          .eq("id", resolvedMovieId)
+          .maybeSingle();
+        if (movieRow?.munowatch_id) munowatchId = movieRow.munowatch_id;
+        if (!munowatchSeriesCode && movieRow?.munowatch_series_code) {
+          munowatchSeriesCode = movieRow.munowatch_series_code;
+        }
+      } else if (episodeId) {
+        const { data: epRow } = await supabaseAdmin
+          .from("episodes")
+          .select("season_number, episode_number, munowatch_episode_id, munowatch_series_code")
+          .eq("id", episodeId)
+          .maybeSingle();
+        if (epRow?.munowatch_episode_id) munowatchId = epRow.munowatch_episode_id;
+        if (!munowatchSeriesCode && epRow?.munowatch_series_code) {
+          munowatchSeriesCode = epRow.munowatch_series_code;
+        }
+        munowatchSeasonNum = epRow?.season_number ?? null;
+        munowatchEpisodeNum = epRow?.episode_number ?? null;
+      }
+    }
+
     let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
     let yocinemaSeason: number | null = src?.yocinema_season ?? null;
     let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-    if (!bunnyRef && !hasBunnyCdnFallback && !yocinemaMovieId) {
+    if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId && !yocinemaMovieId) {
       yocinemaMovieId = movieYocinemaFallback ?? null;
       if (!yocinemaMovieId && resolvedMovieId) {
         const { data: movieRow } = await supabaseAdmin
@@ -304,14 +372,16 @@ export const getStream = createServerFn({ method: "POST" })
       }
     }
 
-    if (!src && !bunnyRef && !yocinemaMovieId) return { ok: false, reason: "not-found" };
+    if (!src && !bunnyRef && !munowatchId && !munowatchSeriesCode && !yocinemaMovieId) {
+      return { ok: false, reason: "not-found" };
+    }
 
-    let url = src?.video_url ?? "";
+    let url = src?.video_url && !src.video_url.startsWith("munowatch://") ? src.video_url : "";
     let embedUrl: string | null = null;
     let bunnyLibraryId: string | null = null;
     let bunnyVideoId: string | null = null;
     let fallbackUrl: string | null = null;
-    let provider: "yocinema" | "bunny" | "storage" | "direct" = "direct";
+    let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
 
     if (bunnyRef) {
       provider = "bunny";
@@ -357,6 +427,28 @@ export const getStream = createServerFn({ method: "POST" })
           tokenAuthKey: bunnyCfg.tokenAuthKey,
           expiresUnixSec,
         }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
+    } else if (munowatchId || munowatchSeriesCode) {
+      provider = "munowatch";
+      const ticketTtl = premium
+        ? 60 * 60 * 4
+        : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+      const ticket = munoMod.signMunowatchTicket({
+        kind: munowatchId ? (episodeId ? "episode" : "movie") : "series",
+        munowatchId: munowatchId ?? munowatchSeriesCode!,
+        season: munowatchSeasonNum,
+        episode: munowatchEpisodeNum,
+        userId: context.userId,
+        isFreePreview: !premium,
+        exp: Math.floor(Date.now() / 1000) + ticketTtl,
+      });
+      // Always serve Munowatch streams via our proxy so Referer-protected CDNs never 403 in browser
+      url = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
+
+      const isWorkersRuntime =
+        typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+      if (!isWorkersRuntime && munowatchId) {
+        void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
+      }
     } else if (yocinemaMovieId) {
       const yo = await import("./yocinema.server");
       if (!yo.yocinemaConfigured()) {

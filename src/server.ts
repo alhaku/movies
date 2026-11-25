@@ -107,6 +107,8 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/download",
   "/api/yocinema/play",
   "/api/yocinema/download",
+  "/api/munowatch/play",
+  "/api/munowatch/download",
   "/api/public/marzpay/",
   "/api/cron/",
   "/api/local-db",
@@ -190,6 +192,9 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureLocalEnvLoaded();
     hydrateRuntimeEnv(env);
+    void import("./lib/munowatch-sync.server")
+      .then(({ ensureMunowatchScheduler }) => ensureMunowatchScheduler())
+      .catch(() => {});
     try {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

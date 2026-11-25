@@ -35,6 +35,8 @@ interface LocalDbState {
   yocinema_sync_logs: Row[];
   yocinema_error_logs: Row[];
   yocinema_api_config: Row[];
+  munowatch_sync_logs: Row[];
+  munowatch_live_channels: Row[];
   android_app_releases: Row[];
   android_apk_downloads: Row[];
   referral_codes: Row[];
@@ -210,6 +212,8 @@ function createInitialState(): LocalDbState {
         updated_at: new Date().toISOString(),
       },
     ],
+    munowatch_sync_logs: [],
+    munowatch_live_channels: [],
     android_app_releases: [],
     android_apk_downloads: [],
     referral_codes: [],
@@ -433,6 +437,7 @@ function defaultCols(table: string, row: Row): Row {
       "free_previews",
       "profiles",
       "yocinema_sync_logs",
+      "munowatch_sync_logs",
     ].includes(table)
   ) {
     base["created_at"] = now;
@@ -449,6 +454,7 @@ function defaultCols(table: string, row: Row): Row {
       "profiles",
       "watch_history",
       "yocinema_api_config",
+      "munowatch_live_channels",
     ].includes(table)
   ) {
     base["updated_at"] = now;
@@ -472,6 +478,12 @@ function defaultCols(table: string, row: Row): Row {
     base["stills_url"] ??= "";
     base["cast_details"] ??= [];
     base["crew"] ??= {};
+    base["munowatch_id"] ??= null;
+    base["munowatch_series_code"] ??= null;
+    base["munowatch_section"] ??= "";
+    base["munowatch_quality"] ??= "";
+    base["munowatch_size"] ??= "";
+    base["munowatch_synced_at"] ??= null;
   }
   if (table === "series") {
     base["cast_members"] ??= [];
@@ -486,11 +498,24 @@ function defaultCols(table: string, row: Row): Row {
     base["imdb_rating_count"] ??= 0;
     base["cast_details"] ??= [];
     base["crew"] ??= {};
+    base["munowatch_id"] ??= null;
+    base["munowatch_series_code"] ??= null;
+    base["munowatch_synced_at"] ??= null;
   }
   if (table === "seasons") {
     base["title"] ??= `Season ${base["season_number"] ?? 1}`;
     base["description"] ??= "";
     base["poster_url"] ??= "";
+  }
+  if (table === "episodes") {
+    base["munowatch_episode_id"] ??= null;
+    base["munowatch_series_code"] ??= null;
+    base["munowatch_size"] ??= "";
+    base["munowatch_synced_at"] ??= null;
+  }
+  if (table === "media_sources") {
+    base["munowatch_movie_id"] ??= null;
+    base["munowatch_series_code"] ??= null;
   }
   if (table === "yocinema_sync_logs") {
     base["started_at"] ??= now;
@@ -502,6 +527,31 @@ function defaultCols(table: string, row: Row): Row {
     base["episodes_synced"] ??= 0;
     base["newly_added"] ??= 0;
     base["errors"] ??= [];
+  }
+  if (table === "munowatch_sync_logs") {
+    base["started_at"] ??= now;
+    base["status"] ??= "running";
+    base["trigger_type"] ??= "manual";
+    base["movies_synced"] ??= 0;
+    base["series_synced"] ??= 0;
+    base["seasons_synced"] ??= 0;
+    base["episodes_synced"] ??= 0;
+    base["channels_synced"] ??= 0;
+    base["newly_added"] ??= 0;
+    base["new_titles"] ??= [];
+    base["stats_snapshot"] ??= {};
+    base["errors"] ??= [];
+  }
+  if (table === "munowatch_live_channels") {
+    base["category"] ??= "";
+    base["bitrate"] ??= "";
+    base["resolution"] ??= "";
+    base["current_show"] ??= "";
+    base["vj_name"] ??= "";
+    base["viewers"] ??= "";
+    base["thumbnail_url"] ??= "";
+    base["playing_url"] ??= "";
+    base["synced_at"] ??= now;
   }
   if (table === "yocinema_error_logs") {
     base["context"] ??= {};

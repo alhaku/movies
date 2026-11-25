@@ -38,13 +38,17 @@ export type Database = {
         }
         Relationships: []
       }
-      episodes: {
+          episodes: {
         Row: {
           created_at: string
           description: string
           duration_minutes: number
           episode_number: number
           id: string
+          munowatch_episode_id: string | null
+          munowatch_series_code: string | null
+          munowatch_size: string
+          munowatch_synced_at: string | null
           season_id: string | null
           season_number: number
           series_id: string
@@ -60,6 +64,10 @@ export type Database = {
           duration_minutes?: number
           episode_number?: number
           id?: string
+          munowatch_episode_id?: string | null
+          munowatch_series_code?: string | null
+          munowatch_size?: string
+          munowatch_synced_at?: string | null
           season_id?: string | null
           season_number?: number
           series_id: string
@@ -75,6 +83,10 @@ export type Database = {
           duration_minutes?: number
           episode_number?: number
           id?: string
+          munowatch_episode_id?: string | null
+          munowatch_series_code?: string | null
+          munowatch_size?: string
+          munowatch_synced_at?: string | null
           season_id?: string | null
           season_number?: number
           series_id?: string
@@ -160,6 +172,8 @@ export type Database = {
           episode_id: string | null
           id: string
           movie_id: string | null
+          munowatch_movie_id: string | null
+          munowatch_series_code: string | null
           subtitle_label: string | null
           subtitle_url: string | null
           updated_at: string
@@ -179,6 +193,8 @@ export type Database = {
           episode_id?: string | null
           id?: string
           movie_id?: string | null
+          munowatch_movie_id?: string | null
+          munowatch_series_code?: string | null
           subtitle_label?: string | null
           subtitle_url?: string | null
           updated_at?: string
@@ -198,6 +214,8 @@ export type Database = {
           episode_id?: string | null
           id?: string
           movie_id?: string | null
+          munowatch_movie_id?: string | null
+          munowatch_series_code?: string | null
           subtitle_label?: string | null
           subtitle_url?: string | null
           updated_at?: string
@@ -299,6 +317,12 @@ export type Database = {
           id: string
           imdb_rating_count: number
           is_featured: boolean
+          munowatch_id: string | null
+          munowatch_quality: string
+          munowatch_section: string
+          munowatch_series_code: string | null
+          munowatch_size: string
+          munowatch_synced_at: string | null
           poster_url: string
           published: boolean
           qualities: string[]
@@ -328,6 +352,12 @@ export type Database = {
           id?: string
           imdb_rating_count?: number
           is_featured?: boolean
+          munowatch_id?: string | null
+          munowatch_quality?: string
+          munowatch_section?: string
+          munowatch_series_code?: string | null
+          munowatch_size?: string
+          munowatch_synced_at?: string | null
           poster_url?: string
           published?: boolean
           qualities?: string[]
@@ -357,6 +387,12 @@ export type Database = {
           id?: string
           imdb_rating_count?: number
           is_featured?: boolean
+          munowatch_id?: string | null
+          munowatch_quality?: string
+          munowatch_section?: string
+          munowatch_series_code?: string | null
+          munowatch_size?: string
+          munowatch_synced_at?: string | null
           poster_url?: string
           published?: boolean
           qualities?: string[]
@@ -527,6 +563,9 @@ export type Database = {
           id: string
           imdb_rating_count: number
           is_featured: boolean
+          munowatch_id: string | null
+          munowatch_series_code: string | null
+          munowatch_synced_at: string | null
           poster_url: string
           published: boolean
           rating: number
@@ -552,6 +591,9 @@ export type Database = {
           id?: string
           imdb_rating_count?: number
           is_featured?: boolean
+          munowatch_id?: string | null
+          munowatch_series_code?: string | null
+          munowatch_synced_at?: string | null
           poster_url?: string
           published?: boolean
           rating?: number
@@ -577,6 +619,9 @@ export type Database = {
           id?: string
           imdb_rating_count?: number
           is_featured?: boolean
+          munowatch_id?: string | null
+          munowatch_series_code?: string | null
+          munowatch_synced_at?: string | null
           poster_url?: string
           published?: boolean
           rating?: number
@@ -911,6 +956,111 @@ export type Database = {
           seasons_synced?: number
           series_synced?: number
           started_at?: string
+          status?: string
+          trigger_type?: string
+        }
+        Relationships: []
+      }
+      munowatch_live_channels: {
+        Row: {
+          bitrate: string
+          category: string
+          current_show: string
+          external_id: string
+          id: string
+          name: string
+          playing_url: string
+          resolution: string
+          synced_at: string
+          thumbnail_url: string
+          updated_at: string
+          viewers: string
+          vj_name: string
+        }
+        Insert: {
+          bitrate?: string
+          category?: string
+          current_show?: string
+          external_id: string
+          id?: string
+          name: string
+          playing_url?: string
+          resolution?: string
+          synced_at?: string
+          thumbnail_url?: string
+          updated_at?: string
+          viewers?: string
+          vj_name?: string
+        }
+        Update: {
+          bitrate?: string
+          category?: string
+          current_show?: string
+          external_id?: string
+          id?: string
+          name?: string
+          playing_url?: string
+          resolution?: string
+          synced_at?: string
+          thumbnail_url?: string
+          updated_at?: string
+          viewers?: string
+          vj_name?: string
+        }
+        Relationships: []
+      }
+      munowatch_sync_logs: {
+        Row: {
+          channels_synced: number
+          created_at: string
+          episodes_synced: number
+          errors: Json
+          finished_at: string | null
+          id: string
+          last_error: string | null
+          movies_synced: number
+          new_titles: Json
+          newly_added: number
+          seasons_synced: number
+          series_synced: number
+          started_at: string
+          stats_snapshot: Json
+          status: string
+          trigger_type: string
+        }
+        Insert: {
+          channels_synced?: number
+          created_at?: string
+          episodes_synced?: number
+          errors?: Json
+          finished_at?: string | null
+          id?: string
+          last_error?: string | null
+          movies_synced?: number
+          new_titles?: Json
+          newly_added?: number
+          seasons_synced?: number
+          series_synced?: number
+          started_at?: string
+          stats_snapshot?: Json
+          status?: string
+          trigger_type?: string
+        }
+        Update: {
+          channels_synced?: number
+          created_at?: string
+          episodes_synced?: number
+          errors?: Json
+          finished_at?: string | null
+          id?: string
+          last_error?: string | null
+          movies_synced?: number
+          new_titles?: Json
+          newly_added?: number
+          seasons_synced?: number
+          series_synced?: number
+          started_at?: string
+          stats_snapshot?: Json
           status?: string
           trigger_type?: string
         }

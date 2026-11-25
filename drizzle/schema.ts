@@ -101,6 +101,12 @@ export const movies = pgTable(
     published: boolean("published").notNull().default(true),
     yocinemaId: text("yocinema_id").unique(),
     yocinemaSyncedAt: timestamp("yocinema_synced_at", { withTimezone: true }),
+    munowatchId: text("munowatch_id"),
+    munowatchSeriesCode: text("munowatch_series_code"),
+    munowatchSection: text("munowatch_section").notNull().default(""),
+    munowatchQuality: text("munowatch_quality").notNull().default(""),
+    munowatchSize: text("munowatch_size").notNull().default(""),
+    munowatchSyncedAt: timestamp("munowatch_synced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -108,6 +114,9 @@ export const movies = pgTable(
     uniqueIndex("movies_yocinema_id_uq")
       .on(t.yocinemaId)
       .where(sql`${t.yocinemaId} IS NOT NULL`),
+    uniqueIndex("movies_munowatch_id_uq")
+      .on(t.munowatchId)
+      .where(sql`${t.munowatchId} IS NOT NULL`),
     index("movies_published_created_idx").on(t.published, t.createdAt),
     index("movies_vj_name_idx")
       .on(t.vjName)
@@ -174,6 +183,9 @@ export const series = pgTable(
     published: boolean("published").notNull().default(true),
     yocinemaId: text("yocinema_id").unique(),
     yocinemaSyncedAt: timestamp("yocinema_synced_at", { withTimezone: true }),
+    munowatchId: text("munowatch_id"),
+    munowatchSeriesCode: text("munowatch_series_code"),
+    munowatchSyncedAt: timestamp("munowatch_synced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -181,6 +193,9 @@ export const series = pgTable(
     uniqueIndex("series_yocinema_id_uq")
       .on(t.yocinemaId)
       .where(sql`${t.yocinemaId} IS NOT NULL`),
+    uniqueIndex("series_munowatch_id_uq")
+      .on(t.munowatchId)
+      .where(sql`${t.munowatchId} IS NOT NULL`),
     index("series_published_created_idx").on(t.published, t.createdAt),
   ],
 );
@@ -228,6 +243,10 @@ export const episodes = pgTable(
     thumbnailUrl: text("thumbnail_url").notNull().default(""),
     yocinemaEpisodeId: text("yocinema_episode_id"),
     yocinemaSyncedAt: timestamp("yocinema_synced_at", { withTimezone: true }),
+    munowatchEpisodeId: text("munowatch_episode_id"),
+    munowatchSeriesCode: text("munowatch_series_code"),
+    munowatchSize: text("munowatch_size").notNull().default(""),
+    munowatchSyncedAt: timestamp("munowatch_synced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -240,6 +259,9 @@ export const episodes = pgTable(
     uniqueIndex("episodes_yocinema_episode_id_uq")
       .on(t.yocinemaEpisodeId)
       .where(sql`${t.yocinemaEpisodeId} IS NOT NULL`),
+    uniqueIndex("episodes_munowatch_episode_id_uq")
+      .on(t.munowatchEpisodeId)
+      .where(sql`${t.munowatchEpisodeId} IS NOT NULL`),
     index("episodes_series_season_idx").on(t.seriesId, t.seasonNumber, t.episodeNumber),
     index("episodes_season_id_idx").on(t.seasonId),
     check("episodes_season_number_check", sql`${t.seasonNumber} >= 1`),
@@ -269,6 +291,8 @@ export const mediaSources = pgTable(
     yocinemaMovieId: text("yocinema_movie_id"),
     yocinemaSeason: integer("yocinema_season"),
     yocinemaEpisode: integer("yocinema_episode"),
+    munowatchMovieId: text("munowatch_movie_id"),
+    munowatchSeriesCode: text("munowatch_series_code"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -276,6 +300,9 @@ export const mediaSources = pgTable(
     index("media_sources_yocinema_movie_idx")
       .on(t.yocinemaMovieId)
       .where(sql`${t.yocinemaMovieId} IS NOT NULL`),
+    index("media_sources_munowatch_movie_idx")
+      .on(t.munowatchMovieId)
+      .where(sql`${t.munowatchMovieId} IS NOT NULL`),
     check(
       "media_sources_target_check",
       sql`(${t.movieId} IS NOT NULL) <> (${t.episodeId} IS NOT NULL)`,
@@ -479,3 +506,52 @@ export const yocinemaApiConfig = pgTable(
     ),
   ],
 );
+
+export const munowatchSyncLogs = pgTable(
+  "munowatch_sync_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    status: text("status").notNull().default("running"),
+    triggerType: text("trigger_type").notNull().default("manual"),
+    moviesSynced: integer("movies_synced").notNull().default(0),
+    seriesSynced: integer("series_synced").notNull().default(0),
+    seasonsSynced: integer("seasons_synced").notNull().default(0),
+    episodesSynced: integer("episodes_synced").notNull().default(0),
+    channelsSynced: integer("channels_synced").notNull().default(0),
+    newlyAdded: integer("newly_added").notNull().default(0),
+    newTitles: jsonb("new_titles").notNull().default(sql`'[]'::jsonb`),
+    statsSnapshot: jsonb("stats_snapshot").notNull().default(sql`'{}'::jsonb`),
+    errors: jsonb("errors").notNull().default(sql`'[]'::jsonb`),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("munowatch_sync_logs_started_idx").on(t.startedAt),
+    check(
+      "munowatch_sync_logs_status_check",
+      sql`${t.status} IN ('running', 'success', 'partial', 'failed')`,
+    ),
+    check(
+      "munowatch_sync_logs_trigger_check",
+      sql`${t.triggerType} IN ('manual', 'scheduled', 'boot', 'search')`,
+    ),
+  ],
+);
+
+export const munowatchLiveChannels = pgTable("munowatch_live_channels", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  externalId: text("external_id").notNull().unique(),
+  name: text("name").notNull(),
+  category: text("category").notNull().default(""),
+  bitrate: text("bitrate").notNull().default(""),
+  resolution: text("resolution").notNull().default(""),
+  currentShow: text("current_show").notNull().default(""),
+  vjName: text("vj_name").notNull().default(""),
+  viewers: text("viewers").notNull().default(""),
+  thumbnailUrl: text("thumbnail_url").notNull().default(""),
+  playingUrl: text("playing_url").notNull().default(""),
+  syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

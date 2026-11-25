@@ -10,6 +10,7 @@ import {
   LogOut,
   Menu,
   MonitorSmartphone,
+  Radio,
   Search,
   Shield,
   Smartphone,
@@ -22,7 +23,12 @@ import { Logo } from "./Logo";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuLabel,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/hooks/use-auth";
 import { PremiumCrown, usePremium } from "./Premium";
@@ -36,6 +42,7 @@ const NAV = [
   { to: "/movies", label: "Movies", icon: Clapperboard },
   { to: "/series", label: "Series", icon: ListVideo },
   { to: "/categories", label: "Categories", icon: FolderTree },
+  { to: "/munowatch", label: "Live & Stats", icon: Radio },
   { to: "/plans", label: "Plans", icon: Tags },
   { to: "/app", label: "Android App", icon: Smartphone },
 ] as const;
@@ -74,7 +81,9 @@ export function SiteHeader() {
     <header
       className={cn(
         "fixed inset-x-0 top-0 z-50 transition-all duration-300",
-        scrolled ? "border-b border-border bg-background/95 backdrop-blur-xl" : "bg-gradient-to-b from-background/95 to-transparent",
+        scrolled
+          ? "border-b border-border bg-background/95 backdrop-blur-xl"
+          : "bg-gradient-to-b from-background/95 to-transparent",
       )}
     >
       <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-2 px-3 sm:gap-4 sm:px-4 md:px-8 lg:gap-6">
@@ -101,7 +110,12 @@ export function SiteHeader() {
           {user ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="glass" size="icon" aria-label="Account menu" className="relative size-10">
+                <Button
+                  variant="glass"
+                  size="icon"
+                  aria-label="Account menu"
+                  className="relative size-10"
+                >
                   <User className="size-5" />
                   {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
                 </Button>
@@ -115,10 +129,14 @@ export function SiteHeader() {
                 <DropdownMenuItem onClick={() => navigate({ to: "/account" })}>
                   <LayoutDashboard className="mr-2 size-4" /> My account
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => navigate({ to: "/account", search: { tab: "referrals" } })}>
+                <DropdownMenuItem
+                  onClick={() => navigate({ to: "/account", search: { tab: "referrals" } })}
+                >
                   <Gift className="mr-2 size-4 text-primary" /> Refer &amp; Earn
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => navigate({ to: "/account", search: { tab: "devices" } })}>
+                <DropdownMenuItem
+                  onClick={() => navigate({ to: "/account", search: { tab: "devices" } })}
+                >
                   <MonitorSmartphone className="mr-2 size-4" /> My Devices
                 </DropdownMenuItem>
                 {isAdmin && (
@@ -139,7 +157,12 @@ export function SiteHeader() {
           )}
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-10 lg:hidden" aria-label="Open menu">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-10 lg:hidden"
+                aria-label="Open menu"
+              >
                 <Menu className="size-5" />
               </Button>
             </SheetTrigger>
@@ -154,7 +177,10 @@ export function SiteHeader() {
                   </p>
                 )}
               </div>
-              <nav className="flex flex-1 flex-col gap-1 overflow-y-auto" aria-label="Mobile navigation">
+              <nav
+                className="flex flex-1 flex-col gap-1 overflow-y-auto"
+                aria-label="Mobile navigation"
+              >
                 {NAV.map((n) => (
                   <Link
                     onClick={close}
@@ -237,7 +263,9 @@ export function SiteHeader() {
                   </Button>
                 ) : (
                   <Button asChild variant="hero" className="min-h-[44px] w-full">
-                    <Link onClick={close} to="/auth">Login / Register</Link>
+                    <Link onClick={close} to="/auth">
+                      Login / Register
+                    </Link>
                   </Button>
                 )}
               </div>
