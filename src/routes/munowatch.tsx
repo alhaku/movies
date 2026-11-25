@@ -1,43 +1,35 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   Activity,
   CalendarPlus,
   Clapperboard,
   Database,
-  Eye,
   Film,
   Flame,
   FolderTree,
   HardDrive,
   ListVideo,
   Mic2,
-  Play,
   Radio,
   RefreshCw,
   Search,
   Sparkles,
-  Tv,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  getChannelStreamFn,
   getMunowatchPublicShowcase,
   searchMunowatchLiveFn,
   triggerMunowatchSyncFn,
 } from "@/lib/munowatch.functions";
-import { previewHeartbeat } from "@/lib/stream.functions";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { formatDateTime } from "@/lib/format";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { VideoPlayer } from "@/components/ms/VideoPlayer";
-import { Paywall, PlayerLoading, SubscriptionRequiredModal, type PaywallVariant } from "@/components/ms/WatchGate";
 import { Spinner } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/munowatch")({
@@ -52,11 +44,11 @@ export const Route = createFileRoute("/munowatch")({
   },
   head: () => ({
     meta: [
-      { title: "Munowatch Live TV & Daily Stats — MovieStream" },
+      { title: "VJs & Daily Catalog — MovieStream" },
       {
         name: "description",
         content:
-          "Live TV channels, today's newly added translated movies & series, VJ directory, and live Munowatch catalog updates.",
+          "Today's newly added translated movies & series, VJ directory, and Munowatch catalog updates.",
       },
     ],
   }),
@@ -88,24 +80,12 @@ function StatTile({
   );
 }
 
-type ActiveChannelStream = {
-  externalId: string;
-  name: string;
-  subtitle: string;
-  thumbnail: string;
-  url: string;
-  previewRemaining: number | null;
-};
-
 function MunowatchLivePage() {
-  const { user, isAdmin } = useAuth();
-  const navigate = useNavigate();
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
 
   const fetchShowcase = useServerFn(getMunowatchPublicShowcase);
   const runLiveSearch = useServerFn(searchMunowatchLiveFn);
-  const fetchChannelStream = useServerFn(getChannelStreamFn);
-  const runBeat = useServerFn(previewHeartbeat);
   const runSync = useServerFn(triggerMunowatchSyncFn);
 
   const { data, isLoading, refetch, isFetching } = useQuery({
@@ -117,78 +97,11 @@ function MunowatchLivePage() {
 
   const [searchInput, setSearchInput] = useState("");
   const [searchType, setSearchType] = useState<"all" | "movie" | "series">("all");
-  const [activeChannel, setActiveChannel] = useState<ActiveChannelStream | null>(null);
-  const [resolvingChannel, setResolvingChannel] = useState<{
-    externalId: string;
-    name: string;
-    subtitle: string;
-    thumbnail: string;
-  } | null>(null);
-  const resolvingExternalIdRef = useRef<string | null>(null);
-  const [paywall, setPaywall] = useState<{ variant: PaywallVariant; title: string } | null>(null);
-
-  useEffect(() => {
-    if (!activeChannel && !resolvingChannel && !paywall) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        resolvingExternalIdRef.current = null;
-        setResolvingChannel(null);
-        setActiveChannel(null);
-        setPaywall(null);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [activeChannel, resolvingChannel, paywall]);
 
   const searchMut = useMutation({
     mutationFn: (payload: { query: string; type: "all" | "movie" | "series" }) =>
       runLiveSearch({ data: payload }),
     onError: (err: Error) => toast.error(err.message || "Search failed"),
-  });
-
-  const channelMut = useMutation({
-    mutationFn: async (ch: {
-      external_id: string;
-      name: string;
-      current_show: string;
-      vj_name: string;
-      thumbnail_url: string;
-      resolution: string;
-    }) => {
-      const res = await fetchChannelStream({ data: { externalId: ch.external_id } });
-      return { res, ch };
-    },
-    onSuccess: ({ res, ch }) => {
-      if (resolvingExternalIdRef.current !== ch.external_id) return;
-      resolvingExternalIdRef.current = null;
-      setResolvingChannel(null);
-      if (!res.ok) {
-        setPaywall({
-          variant: res.reason === "promo-expired" ? "promo-expired" : "preview-ended",
-          title: ch.name,
-        });
-        return;
-      }
-      const subtitleParts = [
-        ch.resolution || "HD",
-        ch.vj_name ? `VJ ${ch.vj_name}` : null,
-        ch.current_show || null,
-      ].filter(Boolean);
-      setActiveChannel({
-        externalId: ch.external_id,
-        name: ch.name,
-        subtitle: subtitleParts.join(" · "),
-        thumbnail: ch.thumbnail_url,
-        url: res.url,
-        previewRemaining: res.previewRemaining,
-      });
-    },
-    onError: (err: Error) => {
-      resolvingExternalIdRef.current = null;
-      setResolvingChannel(null);
-      toast.error(err.message || "Could not start live channel");
-    },
   });
 
   const adminSyncMut = useMutation({
@@ -215,34 +128,6 @@ function MunowatchLivePage() {
     onError: (err: Error) => toast.error(err.message || "Sync failed"),
   });
 
-  function handleWatchChannel(ch: {
-    external_id: string;
-    name: string;
-    current_show: string;
-    vj_name: string;
-    thumbnail_url: string;
-    resolution: string;
-  }) {
-    if (!user) {
-      toast.info("Sign in to watch Live TV channels.");
-      navigate({ to: "/auth" });
-      return;
-    }
-    const subtitleParts = [
-      ch.resolution || "HD",
-      ch.vj_name ? `VJ ${ch.vj_name}` : null,
-      ch.current_show || null,
-    ].filter(Boolean);
-    resolvingExternalIdRef.current = ch.external_id;
-    setResolvingChannel({
-      externalId: ch.external_id,
-      name: ch.name,
-      subtitle: subtitleParts.join(" · "),
-      thumbnail: ch.thumbnail_url,
-    });
-    channelMut.mutate(ch);
-  }
-
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const q = searchInput.trim();
@@ -261,86 +146,12 @@ function MunowatchLivePage() {
   const today = data?.today;
   const totals = data?.totals;
   const scheduler = data?.scheduler;
-  const channels = data?.channels ?? [];
   const vjs = data?.vjs ?? [];
   const sections = data?.sections ?? [];
   const newTitlesToday = today?.newTitlesToday ?? [];
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-10 px-4 pb-16 pt-24 md:px-8">
-      {/* Resolving Live Stream Skeleton Modal */}
-      {resolvingChannel && !activeChannel && (
-        <div className="fixed inset-0 z-50 bg-black">
-          <button
-            type="button"
-            onClick={() => {
-              resolvingExternalIdRef.current = null;
-              setResolvingChannel(null);
-            }}
-            aria-label="Close live player"
-            className="fixed right-4 top-4 z-[60] flex items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black"
-          >
-            <X className="size-4" /> Close Live
-          </button>
-          <PlayerLoading
-            title={resolvingChannel.name}
-            subtitle={resolvingChannel.subtitle}
-            backdrop={resolvingChannel.thumbnail || undefined}
-            stage="Resolving live Munowatch stream…"
-            onCancel={() => {
-              resolvingExternalIdRef.current = null;
-              setResolvingChannel(null);
-            }}
-          />
-        </div>
-      )}
-
-      {/* Live Player Modal */}
-      {activeChannel && (
-        <div className="fixed inset-0 z-50 bg-black">
-          <button
-            type="button"
-            onClick={() => setActiveChannel(null)}
-            aria-label="Close live player"
-            className="fixed right-4 top-4 z-[60] flex items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-black"
-          >
-            <X className="size-4" /> Close Live
-          </button>
-          <VideoPlayer
-            src={activeChannel.url}
-            title={activeChannel.name}
-            subtitle={activeChannel.subtitle}
-            poster={activeChannel.thumbnail ? toCdnAssetUrl(activeChannel.thumbnail) : undefined}
-            backTo="/munowatch"
-            preview={
-              activeChannel.previewRemaining !== null
-                ? {
-                    remaining: activeChannel.previewRemaining,
-                    beat: (action) => runBeat({ data: { action } }),
-                  }
-                : undefined
-            }
-          />
-        </div>
-      )}
-
-      {/* Paywall Overlay */}
-      {paywall && !activeChannel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          {paywall.variant === "promo-expired" ? (
-            <SubscriptionRequiredModal
-              title={paywall.title}
-              variant="promo-expired"
-              onMaybeLater={() => setPaywall(null)}
-            />
-          ) : (
-            <div className="w-full max-w-md">
-              <Paywall title={paywall.title} backTo="/munowatch" variant={paywall.variant} />
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Hero / Header & Auto-Updater Banner (Admin-only) */}
       {isAdmin && (
         <section className="relative overflow-hidden rounded-3xl border border-border bg-surface p-6 sm:p-8">
@@ -352,15 +163,14 @@ function MunowatchLivePage() {
             <div className="max-w-2xl space-y-2">
               <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
                 <Radio className="size-3.5 animate-pulse" />
-                <span>Munowatch Auto-Sync &amp; Live Hub</span>
+                <span>Munowatch Auto-Sync Hub</span>
               </div>
               <h1 className="font-display text-3xl tracking-wide sm:text-5xl">
-                Live TV, VJs &amp; Today&apos;s Additions
+                VJs &amp; Today&apos;s Additions
               </h1>
               <p className="text-sm text-muted-foreground sm:text-base">
-                Real-time Ugandan VJ translated movies, full series seasons, Live TV streams, and
-                daily catalog analytics automatically synchronized every{" "}
-                {scheduler?.intervalMinutes ?? 15} minutes.
+                Real-time Ugandan VJ translated movies, full series seasons, and daily catalog
+                analytics automatically synchronized every {scheduler?.intervalMinutes ?? 15} minutes.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -430,7 +240,7 @@ function MunowatchLivePage() {
             </Badge>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <StatTile
               label="Added Today"
               value={today?.totalAddedToday ?? 0}
@@ -456,12 +266,6 @@ function MunowatchLivePage() {
               icon={Mic2}
             />
             <StatTile
-              label="Live Channels"
-              value={totals?.liveChannelsCount ?? channels.length}
-              sub={`${totals?.totalLiveViewers ?? 0} live viewers`}
-              icon={Tv}
-            />
-            <StatTile
               label="Catalog Volume"
               value={`${totals?.estimatedTotalGb ?? 0} GB`}
               sub={`${totals?.totalMovies ?? 0} movies · ${totals?.totalSeries ?? 0} series`}
@@ -470,105 +274,6 @@ function MunowatchLivePage() {
           </div>
         </section>
       )}
-
-      {/* Live TV Channels */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Tv className="size-5 text-primary" />
-            <h2 className="font-display text-2xl sm:text-3xl">Live TV Channels</h2>
-          </div>
-          <span className="text-xs text-muted-foreground sm:text-sm">
-            {channels.length} channels · {totals?.totalLiveViewers ?? 0} watching now
-          </span>
-        </div>
-
-        {channels.length === 0 ? (
-          <div className="rounded-2xl border border-border bg-surface p-8 text-center text-sm text-muted-foreground">
-            Live TV channels are synchronizing from Munowatch. Refresh in a few moments.
-          </div>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {channels.map((ch) => (
-              <div
-                key={ch.id}
-                className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-border bg-surface transition-colors hover:border-primary/50"
-              >
-                <div>
-                  <div className="relative aspect-video w-full overflow-hidden bg-background">
-                    {ch.thumbnail_url ? (
-                      <img
-                        src={toCdnAssetUrl(ch.thumbnail_url)}
-                        alt={ch.name}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          if (!applyCdnImageFallback(e.currentTarget)) {
-                            e.currentTarget.style.display = "none";
-                          }
-                        }}
-                        className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex size-full items-center justify-center text-muted-foreground">
-                        <Tv className="size-10 opacity-40" />
-                      </div>
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent" />
-                    <div className="absolute left-3 top-3 flex items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded bg-destructive/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                        <span className="size-1.5 animate-pulse rounded-full bg-white" /> Live
-                      </span>
-                      {ch.resolution && (
-                        <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white">
-                          {ch.resolution}
-                        </span>
-                      )}
-                      {ch.bitrate && (
-                        <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] text-white/80">
-                          {ch.bitrate}
-                        </span>
-                      )}
-                    </div>
-                    {ch.viewers && (
-                      <div className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 rounded bg-black/70 px-2 py-0.5 text-xs text-white">
-                        <Eye className="size-3 text-primary" /> {ch.viewers}
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-1 p-4">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="truncate font-semibold text-foreground">{ch.name}</h3>
-                      {ch.category && (
-                        <span className="shrink-0 rounded bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
-                          {ch.category}
-                        </span>
-                      )}
-                    </div>
-                    <p className="line-clamp-1 text-xs text-muted-foreground">
-                      {ch.current_show || "Live Broadcast"}
-                    </p>
-                    {ch.vj_name && (
-                      <p className="text-xs font-medium text-primary">VJ {ch.vj_name}</p>
-                    )}
-                  </div>
-                </div>
-                <div className="px-4 pb-4">
-                  <Button
-                    type="button"
-                    variant="hero"
-                    size="sm"
-                    className="w-full"
-                    disabled={channelMut.isPending}
-                    onClick={() => handleWatchChannel(ch)}
-                  >
-                    <Play className="size-3.5 fill-current" /> Watch Live
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
 
       {/* Today's New Additions */}
       {newTitlesToday.length > 0 && (

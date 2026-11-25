@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   ServerCrash,
-  Tv,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -77,7 +76,7 @@ function AdminMunowatch() {
           toast.error(res.errors?.[0] || "Munowatch sync failed");
         } else {
           toast.success(
-            `Synced ${res.moviesSynced} movies, ${res.seriesSynced} series (${res.episodesSynced} episodes), ${res.channelsSynced} channels, ${res.newlyAdded} new.`,
+            `Synced ${res.moviesSynced} movies, ${res.seriesSynced} series (${res.episodesSynced} episodes), ${res.newlyAdded} new.`,
           );
         }
       }
@@ -114,7 +113,7 @@ function AdminMunowatch() {
   }
 
   const { analytics, diagnostics } = data;
-  const { today, totals, vjs, sections, channels, scheduler, logs } = analytics;
+  const { today, totals, vjs, sections, scheduler, logs } = analytics;
   const lastLog = logs[0];
 
   return (
@@ -125,7 +124,7 @@ function AdminMunowatch() {
           <h1 className="text-3xl sm:text-5xl">Munowatch Auto-Sync</h1>
           <p className="text-sm text-muted-foreground">
             Manage automatic Munowatch syncing, today&apos;s ingestion stats, VJ &amp; section
-            indexes, Live TV channels, and upstream endpoint health.
+            indexes, and upstream endpoint health.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -303,15 +302,9 @@ function AdminMunowatch() {
               <dt className="text-muted-foreground">Latest Upstream Timestamp</dt>
               <dd className="font-mono text-xs">{today.latestUpstreamTimestamp ?? "—"}</dd>
             </div>
-            <div className="flex justify-between gap-4 border-b border-border pb-2">
+            <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Updated Today</dt>
               <dd>{today.itemsUpdatedToday} titles</dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted-foreground">Live TV Channels / Viewers</dt>
-              <dd>
-                {totals.liveChannelsCount} channels · {totals.totalLiveViewers} viewers
-              </dd>
             </div>
           </dl>
         </div>
@@ -405,45 +398,6 @@ function AdminMunowatch() {
             </div>
           )}
         </div>
-      </div>
-
-      {/* Live TV Channels Table */}
-      <div className="rounded-2xl border border-border bg-surface p-5">
-        <h2 className="mb-3 flex items-center gap-2 text-xl">
-          <Tv className="size-5 text-primary" /> Live TV Channels ({channels.length})
-        </h2>
-        {channels.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">No channels synced yet.</p>
-        ) : (
-          <div className="overflow-x-auto rounded-xl border border-border">
-            <table className="w-full min-w-[640px] text-sm">
-              <thead className="bg-background text-left text-muted-foreground">
-                <tr>
-                  <th className="p-3">Channel</th>
-                  <th className="p-3">Category</th>
-                  <th className="p-3">Quality</th>
-                  <th className="p-3">Current Show</th>
-                  <th className="p-3">VJ</th>
-                  <th className="p-3">Viewers</th>
-                </tr>
-              </thead>
-              <tbody>
-                {channels.map((c) => (
-                  <tr key={c.id} className="border-t border-border">
-                    <td className="p-3 font-medium text-foreground">{c.name}</td>
-                    <td className="p-3 text-muted-foreground">{c.category || "—"}</td>
-                    <td className="p-3 font-mono text-xs">
-                      {[c.resolution, c.bitrate].filter(Boolean).join(" · ") || "HD"}
-                    </td>
-                    <td className="p-3 text-muted-foreground">{c.current_show || "—"}</td>
-                    <td className="p-3">{c.vj_name ? `VJ ${c.vj_name}` : "—"}</td>
-                    <td className="p-3">{c.viewers || "0"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
 
       {/* Synchronization History */}

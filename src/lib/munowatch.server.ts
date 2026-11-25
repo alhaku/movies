@@ -782,6 +782,27 @@ export async function resolveMunowatchSeriesPlayUrl(
   return resolved;
 }
 
+export async function seedMunowatchChannelPlayUrlCache(
+  channelId: string,
+  directUrl: string,
+): Promise<void> {
+  const cleanId = channelId.trim();
+  const cleanUrl = directUrl.trim();
+  if (!cleanId || !isSafeMunowatchMediaUrl(cleanUrl)) return;
+  const { playUrlCache } = await import("./cache.server");
+  const cacheKey = `munowatch:channel:v1:${cleanId}`;
+  playUrlCache.invalidate(cacheKey);
+  await playUrlCache.getOrLoad<string | null>(
+    cacheKey,
+    async () => cleanUrl,
+    {
+      ttlMs: 1000 * 60 * 10,
+      staleTtlMs: 1000 * 60 * 20,
+      estimateBytes: (val) => (typeof val === "string" ? val.length * 2 + 64 : 64),
+    },
+  );
+}
+
 export async function resolveMunowatchChannelPlayUrl(
   channelId: string,
   options: { forceRefresh?: boolean } = {},
@@ -804,7 +825,7 @@ export async function resolveMunowatchChannelPlayUrl(
       }
       return null;
     },
-    { ttlMs: 1000 * 60 * 3, staleTtlMs: 0 },
+    { ttlMs: 1000 * 60 * 10, staleTtlMs: 1000 * 60 * 20 },
   );
 
   if (!resolved) {

@@ -162,6 +162,19 @@ export const getChannelStreamFn = createServerFn({ method: "POST" })
       return { ok: false as const, reason: "preview-used" as const };
     }
 
+    // Subscribers with unlimited access get direct Bunny CDN edge playback for instant high-speed Live TV;
+    // free-preview accounts always stream through the server-enforced signed proxy so the 2-minute cap is strictly enforced.
+    if (premium) {
+      const directUrl = await resolveMunowatchChannelPlayUrl(data.externalId).catch(() => null);
+      if (directUrl) {
+        return {
+          ok: true as const,
+          url: directUrl,
+          previewRemaining: null,
+        };
+      }
+    }
+
     const ttl = premium
       ? 60 * 60 * 4
       : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, remaining + 20));
@@ -181,6 +194,13 @@ export const getChannelStreamFn = createServerFn({ method: "POST" })
       previewRemaining: premium ? null : remaining,
     };
   });
+
+/** Syncs the latest Live TV channels immediately from upstream Munowatch and refreshes the public showcase cache. */
+export const syncLiveChannelsNowFn = createServerFn({ method: "POST" }).handler(async () => {
+  const { getSyncedMunowatchChannels } = await import("./munowatch-sync.server");
+  const channels = await getSyncedMunowatchChannels(undefined, { forceRefresh: true });
+  return { ok: true as const, count: channels.length, channels };
+});
 
 /** Admin: full Munowatch dashboard analytics, auto-sync status, endpoints diagnostics, and logs. */
 export const getMunowatchAdminDashboard = createServerFn({ method: "POST" })

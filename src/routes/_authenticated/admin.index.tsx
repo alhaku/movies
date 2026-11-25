@@ -113,8 +113,8 @@ function Overview() {
               />
               <span className="min-w-0 flex-1 break-words">
                 Munowatch: {munoAnalytics.totals.munowatchMovies}m,{" "}
-                {munoAnalytics.totals.munowatchSeries}s, {munoAnalytics.totals.liveChannelsCount}{" "}
-                live · {munoAnalytics.today.totalAddedToday} today
+                {munoAnalytics.totals.munowatchSeries}s · {munoAnalytics.today.totalAddedToday}{" "}
+                today
               </span>
               <Button asChild size="sm" variant="secondary" className="shrink-0">
                 <Link to="/admin/munowatch">

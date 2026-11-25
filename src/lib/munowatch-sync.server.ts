@@ -22,6 +22,7 @@ import {
   resolveMunowatchPlayUrl,
   sanitizeMunowatchImageUrl,
   searchMunowatch,
+  seedMunowatchChannelPlayUrlCache,
   seedMunowatchPlayUrlCache,
   type MunowatchChannel,
   type MunowatchDashboardItem,
@@ -228,33 +229,122 @@ async function runPool<T>(
   await Promise.all(workers);
 }
 
+export type SyncedLiveChannelRow = MunowatchAnalytics["channels"][number];
+
+function mapUpstreamChannelToRow(c: MunowatchChannel, syncedAt: string): SyncedLiveChannelRow {
+  const externalId = String(c.id);
+  return {
+    id: externalId,
+    external_id: externalId,
+    name: c.name || `Channel ${externalId}`,
+    category: c.category ?? "",
+    bitrate: c.bitrate ?? "",
+    resolution: c.resolution ?? "",
+    current_show: c.currentShow ?? "",
+    vj_name: normalizeVjName(c.vj),
+    viewers: c.viewers ?? "",
+    thumbnail_url: sanitizeMunowatchImageUrl(c.thumbnail),
+    playing_url: c.playingurl && isSafeMunowatchMediaUrl(c.playingurl) ? c.playingurl.trim() : "",
+    synced_at: syncedAt,
+  };
+}
+
+const LIVE_CHANNELS_CACHE_KEY = "munowatch:live-channels:v1";
+
 export async function syncMunowatchChannelsOnly(
   admin?: SupabaseClient<Database>,
 ): Promise<MunowatchChannel[]> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { catalogCache } = await import("./cache.server");
   const db = admin ?? supabaseAdmin;
   const channels = await fetchMunowatchChannels();
   const nowIso = new Date().toISOString();
 
+  // Pre-warm playUrlCache so clicking Watch Live starts immediately
+  await Promise.all(
+    channels.map((c) =>
+      c.playingurl && isSafeMunowatchMediaUrl(c.playingurl)
+        ? seedMunowatchChannelPlayUrlCache(String(c.id), c.playingurl)
+        : Promise.resolve(),
+    ),
+  );
+
+  const syncedRows = channels.map((c) => mapUpstreamChannelToRow(c, nowIso));
+
   const { error: checkErr } = await db.from("munowatch_live_channels").select("id").limit(1);
-  if (!checkErr && channels.length > 0) {
-    const rows = channels.map((c) => ({
-      external_id: String(c.id),
-      name: c.name || `Channel ${c.id}`,
-      category: c.category ?? "",
-      bitrate: c.bitrate ?? "",
-      resolution: c.resolution ?? "",
-      current_show: c.currentShow ?? "",
-      vj_name: normalizeVjName(c.vj),
-      viewers: c.viewers ?? "",
-      thumbnail_url: sanitizeMunowatchImageUrl(c.thumbnail),
-      playing_url: c.playingurl ?? "",
+  if (!checkErr && syncedRows.length > 0) {
+    const dbRows = syncedRows.map((row) => ({
+      external_id: row.external_id,
+      name: row.name,
+      category: row.category,
+      bitrate: row.bitrate,
+      resolution: row.resolution,
+      current_show: row.current_show,
+      vj_name: row.vj_name,
+      viewers: row.viewers,
+      thumbnail_url: row.thumbnail_url,
+      playing_url: row.playing_url,
       synced_at: nowIso,
       updated_at: nowIso,
     }));
-    await db.from("munowatch_live_channels").upsert(rows, { onConflict: "external_id" });
+    await db.from("munowatch_live_channels").upsert(dbRows, { onConflict: "external_id" });
   }
+
+  // Always update shared SWR cache so Live TV is immediately available even before optional DB migration
+  catalogCache.invalidate(LIVE_CHANNELS_CACHE_KEY);
+  catalogCache.invalidate("munowatch:public-showcase:v1");
+  await catalogCache.getOrLoad(
+    LIVE_CHANNELS_CACHE_KEY,
+    async () => syncedRows,
+    { ttlMs: 1000 * 60 * 2, staleTtlMs: 1000 * 60 * 15 },
+  );
+
   return channels;
+}
+
+/**
+ * Returns synced Live TV channels from `munowatch_live_channels` when populated,
+ * seamlessly syncing & SWR-caching from Munowatch `/api/channels` when the table
+ * is empty or not yet created in Supabase.
+ */
+export async function getSyncedMunowatchChannels(
+  admin?: SupabaseClient<Database>,
+  opts: { forceRefresh?: boolean; hasChannelsTable?: boolean } = {},
+): Promise<SyncedLiveChannelRow[]> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { catalogCache } = await import("./cache.server");
+  const db = admin ?? supabaseAdmin;
+
+  if (opts.forceRefresh) {
+    catalogCache.invalidate(LIVE_CHANNELS_CACHE_KEY);
+    const live = await syncMunowatchChannelsOnly(db);
+    const nowIso = new Date().toISOString();
+    return live.map((c) => mapUpstreamChannelToRow(c, nowIso));
+  }
+
+  if (opts.hasChannelsTable !== false) {
+    const { data, error } = await db
+      .from("munowatch_live_channels")
+      .select("*")
+      .order("external_id");
+    if (!error && data && data.length > 0) {
+      return (data as unknown as SyncedLiveChannelRow[]).map((row) => ({
+        ...row,
+        vj_name: normalizeVjName(row.vj_name),
+        thumbnail_url: sanitizeMunowatchImageUrl(row.thumbnail_url),
+      }));
+    }
+  }
+
+  return catalogCache.getOrLoad(
+    LIVE_CHANNELS_CACHE_KEY,
+    async () => {
+      const live = await syncMunowatchChannelsOnly(db).catch(() => [] as MunowatchChannel[]);
+      const nowIso = new Date().toISOString();
+      return live.map((c) => mapUpstreamChannelToRow(c, nowIso));
+    },
+    { ttlMs: 1000 * 60 * 2, staleTtlMs: 1000 * 60 * 15 },
+  );
 }
 
 type CollectedItem = {
@@ -667,10 +757,7 @@ export async function syncMunowatchCatalog(
         existingSeriesRes,
       ] = await Promise.all([
         fetchMunowatchDashboard(),
-        syncMunowatchChannelsOnly(supabaseAdmin).catch((err) => {
-          errors.push(`Channels sync: ${err instanceof Error ? err.message : String(err)}`);
-          return [] as MunowatchChannel[];
-        }),
+        Promise.resolve([] as MunowatchChannel[]),
         supabaseAdmin.from("genres").select("id, name, slug"),
         supabaseAdmin.from("categories").select("id, name, slug"),
         supabaseAdmin
@@ -1483,9 +1570,7 @@ export async function getMunowatchAnalytics(): Promise<MunowatchAnalytics> {
           : "id, created_at, updated_at",
       ),
     supabaseAdmin.from("categories").select("id, name, slug"),
-    schemaSupport.hasChannelsTable
-      ? supabaseAdmin.from("munowatch_live_channels").select("*").order("external_id")
-      : Promise.resolve({ data: [] as MunowatchAnalytics["channels"] }),
+    Promise.resolve({ data: [] as MunowatchAnalytics["channels"] }),
     schemaSupport.hasLogsTable
       ? supabaseAdmin
           .from("munowatch_sync_logs")
@@ -1752,9 +1837,8 @@ export function ensureMunowatchScheduler() {
   void (async () => {
     try {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const [mRes, cRes, stubTitleRes, stubDescRes] = await Promise.all([
+      const [mRes, stubTitleRes, stubDescRes] = await Promise.all([
         supabaseAdmin.from("movies").select("id", { head: true, count: "exact" }),
-        supabaseAdmin.from("munowatch_live_channels").select("id", { head: true, count: "exact" }),
         supabaseAdmin
           .from("movies")
           .select("id", { head: true, count: "exact" })
@@ -1767,17 +1851,13 @@ export function ensureMunowatchScheduler() {
           .ilike("description", "%Available for instant high-speed streaming%"),
       ]);
       const movieCount = mRes.count ?? 0;
-      const channelCount = cRes.count ?? 0;
       const stubCount = (stubTitleRes.count ?? 0) + (stubDescRes.count ?? 0);
-      if (movieCount === 0 || channelCount === 0 || stubCount > 0) {
+      if (movieCount === 0 || stubCount > 0) {
         await syncMunowatchCatalog({
           triggerType: "boot",
           discoverViaSearch: movieCount === 0,
           includeSeriesDetails: true,
         });
-      } else {
-        // Quick channel refresh on server restart
-        await syncMunowatchChannelsOnly(supabaseAdmin).catch(() => {});
       }
     } catch (err) {
       console.error(

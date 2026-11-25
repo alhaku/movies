@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Mic2, Radio, Tv } from "lucide-react";
+import { Mic2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -108,8 +108,6 @@ function Home() {
           Boolean(m),
         );
   const topVjs = showcase?.vjs?.slice(0, 14) ?? [];
-  const liveChannels = showcase?.channels ?? [];
-  const addedToday = showcase?.today?.totalAddedToday ?? 0;
 
   return (
     <div>
@@ -136,49 +134,6 @@ function Home() {
                   <span className="ml-1.5 text-[11px] opacity-70">{cat.count}</span>
                 </Link>
               ))}
-            </div>
-          </section>
-        )}
-
-        {(liveChannels.length > 0 || addedToday > 0) && (
-          <section
-            className="mx-auto max-w-[1600px] px-4 md:px-8"
-            aria-label="Live TV and Today's Updates"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/80 bg-surface/90 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
-                <Link
-                  to="/munowatch"
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1 font-semibold text-primary hover:bg-primary hover:text-primary-foreground"
-                >
-                  <Radio className="size-3.5 animate-pulse" />
-                  <span>Live TV ({liveChannels.length})</span>
-                </Link>
-                {addedToday > 0 && (
-                  <span className="text-muted-foreground">
-                    <strong className="text-foreground">{addedToday}</strong> new additions synced
-                    today
-                  </span>
-                )}
-                <div className="hidden items-center gap-2 md:flex">
-                  {liveChannels.slice(0, 3).map((ch) => (
-                    <Link
-                      key={ch.id}
-                      to="/munowatch"
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/80 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
-                    >
-                      <Tv className="size-3 text-primary" />
-                      <span>{ch.name}</span>
-                    </Link>
-                  ))}
-                </div>
-              </div>
-              <Link
-                to="/munowatch"
-                className="text-xs font-medium text-primary hover:underline sm:text-sm"
-              >
-                Open Live &amp; Daily Stats &rarr;
-              </Link>
             </div>
           </section>
         )}

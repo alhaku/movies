@@ -43,7 +43,7 @@ const NAV = [
   { to: "/movies", label: "Movies", icon: Clapperboard },
   { to: "/series", label: "Series", icon: ListVideo },
   { to: "/categories", label: "Categories", icon: FolderTree },
-  { to: "/munowatch", label: "Live & Stats", icon: Radio },
+  { to: "/munowatch", label: "VJs & Stats", icon: Radio },
   { to: "/plans", label: "Plans", icon: Tags },
   { to: "/app", label: "Android App", icon: Smartphone },
 ] as const;
