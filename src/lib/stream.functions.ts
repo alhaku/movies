@@ -21,7 +21,7 @@ export type StreamResult =
       resumePosition?: number;
       provider?: "yocinema" | "bunny" | "storage" | "direct";
     }
-  | { ok: false; reason: "preview-used" | "not-found" | "provider-error"; message?: string };
+  | { ok: false; reason: "preview-used" | "promo-expired" | "not-found" | "provider-error"; message?: string };
 
 export type WarmStreamResult = {
   ok: boolean;
@@ -33,7 +33,8 @@ export type WarmStreamResult = {
 
 export type ViewingAccessStatus = {
   hasUnlimitedAccess: boolean;
-  reason: "admin" | "active" | "expired" | "unconfirmed-payment" | "none";
+  reason: "admin" | "active" | "promotional" | "expired" | "promo-expired" | "unconfirmed-payment" | "none";
+  accessType?: "admin" | "paid" | "promotional" | "none";
   expiresAt: string | null;
   previewRemaining: number | null;
   previewLimitSeconds: number;
@@ -191,6 +192,7 @@ export const getViewingAccessStatus = createServerFn({ method: "POST" })
     return {
       hasUnlimitedAccess: verification.hasUnlimitedAccess,
       reason: verification.reason,
+      accessType: verification.accessType ?? (verification.hasUnlimitedAccess ? "paid" : "none"),
       expiresAt: verification.expiresAt,
       previewRemaining,
       previewLimitSeconds: FREE_PREVIEW_SECONDS,
@@ -248,6 +250,10 @@ export const getStream = createServerFn({ method: "POST" })
     const premium = verification.hasUnlimitedAccess;
     const previewRemaining = premium ? null : rawPreviewRemaining;
     const resumePosition = computeResumeSeconds(historyRes.data);
+
+    if (!premium && verification.reason === "promo-expired") {
+      return { ok: false, reason: "promo-expired" };
+    }
 
     if (!premium && (previewRemaining ?? 0) <= 0) {
       return { ok: false, reason: "preview-used" };

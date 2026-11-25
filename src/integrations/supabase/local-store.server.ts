@@ -46,10 +46,23 @@ interface LocalDbState {
   user_devices: Row[];
   device_settings: Row[];
   device_events: Row[];
+  promo_codes: Row[];
+  promo_code_redemptions: Row[];
+  promo_redemption_attempts: Row[];
+  user_promo_onboarding: Row[];
 }
 
 function getDbFile() {
-  return process.env["MOVIESTREAM_LOCAL_DB_FILE"] || path.join("/tmp", "moviestream-local-db.json");
+  if (process.env["MOVIESTREAM_LOCAL_DB_FILE"]) {
+    return process.env["MOVIESTREAM_LOCAL_DB_FILE"];
+  }
+  if (process.env["VITEST"]) {
+    return path.join(
+      "/tmp",
+      `moviestream-local-db-vitest-${process.pid}-${process.env["VITEST_POOL_ID"] ?? "0"}.json`,
+    );
+  }
+  return path.join("/tmp", "moviestream-local-db.json");
 }
 const TOKEN_SECRET = process.env["LOCAL_AUTH_SECRET"]?.trim() || crypto.randomBytes(32).toString("hex");
 
@@ -229,6 +242,30 @@ function createInitialState(): LocalDbState {
       },
     ],
     device_events: [],
+    promo_codes: [
+      {
+        id: uuid(),
+        code: "WIRELESS",
+        description: "7 days of complimentary MovieStream Premium access for new users",
+        benefit_type: "free_premium",
+        access_duration_days: 7,
+        discount_percentage: null,
+        custom_reward_label: null,
+        start_date: null,
+        expiration_date: null,
+        max_redemptions: null,
+        redemption_count: 0,
+        new_users_only: true,
+        is_active: true,
+        deleted_at: null,
+        created_by: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    promo_code_redemptions: [],
+    promo_redemption_attempts: [],
+    user_promo_onboarding: [],
   };
 }
 
@@ -522,6 +559,32 @@ export function executeLocalQuery(q: QueryOp): {
   if (q.action === "insert") {
     const rawList = (Array.isArray(q.payload) ? q.payload : [q.payload]) as Row[];
     const items = rawList.map((item) => defaultCols(String(q.table), item));
+    if (q.table === "promo_code_redemptions") {
+      for (const item of items) {
+        const dup = tableRows.some(
+          (r) => r["promo_code_id"] === item["promo_code_id"] && r["user_id"] === item["user_id"],
+        );
+        if (dup) {
+          return {
+            data: null,
+            error: { message: "duplicate key value violates unique constraint", code: "23505" },
+          };
+        }
+      }
+    }
+    if (q.table === "promo_codes") {
+      for (const item of items) {
+        const dup = tableRows.some(
+          (r) => String(r["code"] ?? "").toUpperCase() === String(item["code"] ?? "").toUpperCase(),
+        );
+        if (dup) {
+          return {
+            data: null,
+            error: { message: "duplicate key value violates unique constraint", code: "23505" },
+          };
+        }
+      }
+    }
     tableRows.push(...items);
     saveState(state);
     const enriched = items.map((r) => enrichRow(state, String(q.table), r, q.select));

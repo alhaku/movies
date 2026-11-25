@@ -19,10 +19,35 @@ export const initiatePayment = createServerFn({ method: "POST" })
     const { data: plan } = await supabaseAdmin.from("subscription_plans").select("*").eq("code", data.planCode).eq("active", true).maybeSingle();
     if (!plan) throw new Error("Plan not found");
 
+    // Apply any active server-verified subscription_discount promo code (never trusting client price)
+    const { getActiveUserDiscountPromoServer } = await import("./promo.server");
+    const { computeDiscountedUgxPrice } = await import("./promo-rules");
+    const discountPromo = await getActiveUserDiscountPromoServer(context.userId).catch(() => null);
+    const chargeAmountUgx = discountPromo
+      ? computeDiscountedUgxPrice(plan.price_ugx, discountPromo.discountPercentage)
+      : plan.price_ugx;
+
     const reference = crypto.randomUUID();
+    const promoMeta = discountPromo
+      ? {
+          appliedPromoRedemptionId: discountPromo.redemptionId,
+          appliedPromoCode: discountPromo.promoCode,
+          discountPercentage: discountPromo.discountPercentage,
+          originalAmountUgx: plan.price_ugx,
+        }
+      : null;
+
     const { data: payment, error } = await supabaseAdmin
       .from("payments")
-      .insert({ user_id: context.userId, plan_id: plan.id, amount_ugx: plan.price_ugx, phone, reference, status: "pending" })
+      .insert({
+        user_id: context.userId,
+        plan_id: plan.id,
+        amount_ugx: chargeAmountUgx,
+        phone,
+        reference,
+        status: "pending",
+        ...(promoMeta ? { raw: promoMeta } : {}),
+      })
       .select("*")
       .single();
     if (error || !payment) throw new Error("Could not start payment");
@@ -31,13 +56,18 @@ export const initiatePayment = createServerFn({ method: "POST" })
     const origin = getPublicSiteOrigin(getRequest());
     try {
       const res = await marzCollect({
-        amount: plan.price_ugx,
+        amount: chargeAmountUgx,
         phone,
         reference: payment.reference || reference,
-        description: `MovieStream ${plan.name} plan`,
+        description: discountPromo
+          ? `MovieStream ${plan.name} plan (${discountPromo.discountPercentage}% off - ${discountPromo.promoCode})`
+          : `MovieStream ${plan.name} plan`,
         callbackUrl: `${origin}/api/public/marzpay/webhook`,
       });
-      await supabaseAdmin.from("payments").update({ provider_uuid: res.uuid ?? null, provider_reference: res.providerReference ?? null, raw: res.raw }).eq("id", payment.id);
+      const mergedRaw = promoMeta
+        ? { ...(typeof res.raw === "object" && res.raw ? (res.raw as Record<string, unknown>) : {}), ...promoMeta }
+        : res.raw;
+      await supabaseAdmin.from("payments").update({ provider_uuid: res.uuid ?? null, provider_reference: res.providerReference ?? null, raw: mergedRaw }).eq("id", payment.id);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Payment request failed";
       const raw = e instanceof MarzPayError ? e.raw : null;
@@ -47,7 +77,7 @@ export const initiatePayment = createServerFn({ method: "POST" })
         .eq("id", payment.id);
       throw new Error(msg);
     }
-    return { paymentId: payment.id };
+    return { paymentId: payment.id, chargedAmountUgx: chargeAmountUgx };
   });
 
 export const checkPayment = createServerFn({ method: "POST" })

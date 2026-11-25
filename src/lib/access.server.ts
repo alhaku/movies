@@ -15,130 +15,337 @@ export type PreviewBeatAction = "start" | "tick" | "pause";
 
 export type SubscriptionVerification = {
   hasUnlimitedAccess: boolean;
-  reason: "admin" | "active" | "expired" | "unconfirmed-payment" | "none";
+  reason: "admin" | "active" | "promotional" | "expired" | "promo-expired" | "unconfirmed-payment" | "none";
+  accessType?: "admin" | "paid" | "promotional" | "none";
   subscriptionId: string | null;
   planName: string | null;
+  promoCode?: string | null;
   expiresAt: string | null;
   paymentConfirmed: boolean;
 };
 
 type SubscriptionRow = {
   id: string;
-  plan_id: string;
+  plan_id: string | null;
   plan_name: string;
   payment_id: string | null;
   starts_at: string;
   expires_at: string;
   cancelled_at: string | null;
+  subscription_type?: string | null;
+  subscription_status?: string | null;
+  promo_code_id?: string | null;
+  payment_reference?: string | null;
 };
+
+type PromoRedemptionAccessRow = {
+  id: string;
+  promo_code_id: string;
+  promo_code_text: string;
+  benefit_type: string;
+  access_duration_days: number;
+  access_start_at: string;
+  access_expires_at: string;
+  redemption_status: string;
+  subscription_id: string | null;
+  revoked_at: string | null;
+};
+
+function isPromotionalSubscriptionRow(row: SubscriptionRow): boolean {
+  return (
+    row.subscription_type === "promotional" ||
+    Boolean(row.promo_code_id) ||
+    Boolean(row.payment_reference && row.payment_reference.startsWith("PROMO:"))
+  );
+}
 
 /**
  * Authoritative server-side subscription verification.
  *
- * A subscription grants unlimited viewing ONLY when:
- * - The user is an admin, OR
- * - There is a subscription row in `public.subscriptions` whose start date has passed
- *   (`starts_at <= now`) and whose expiry date is in the future (`expires_at > now`), AND
- * - If the subscription is linked to a payment (`payment_id != null`), that payment's
- *   status in `public.payments` is confirmed `"successful"`.
- *
- * Cancelled subscriptions (`cancelled_at != null`) remain valid until their original `expires_at`.
+ * Priority & enforcement rules:
+ * 1. Admins always have unlimited access.
+ * 2. Active confirmed PAID subscriptions ALWAYS take priority over promotional access.
+ *    (Cancelled paid subscriptions remain valid until their original `expires_at`.)
+ * 3. If no active paid subscription exists, active non-revoked PROMOTIONAL access
+ *    (`starts_at <= now < expires_at`) grants temporary unlimited premium access.
+ * 4. Expired promotional access is automatically marked `"expired"` server-side,
+ *    immediately removes premium access, and returns `reason: "promo-expired"`.
  */
 export async function verifyActiveSubscription(
   admin: Admin,
   userId: string,
   now = new Date(),
 ): Promise<SubscriptionVerification> {
-  const [{ data: isAdmin }, { data: subs }] = await Promise.all([
+  // Query subscriptions with graceful fallback for mocks/older schemas without promo columns
+  const fetchSubscriptions = async (): Promise<SubscriptionRow[]> => {
+    try {
+      const first = await admin
+        .from("subscriptions")
+        .select(
+          "id, plan_id, plan_name, payment_id, starts_at, expires_at, cancelled_at, subscription_type, subscription_status, promo_code_id, payment_reference",
+        )
+        .eq("user_id", userId)
+        .order("expires_at", { ascending: false })
+        .limit(20);
+      if (!first.error) {
+        return (first.data ?? []) as unknown as SubscriptionRow[];
+      }
+      const fallback = await admin
+        .from("subscriptions")
+        .select("id, plan_id, plan_name, payment_id, starts_at, expires_at, cancelled_at")
+        .eq("user_id", userId)
+        .order("expires_at", { ascending: false })
+        .limit(20);
+      return (fallback.data ?? []) as SubscriptionRow[];
+    } catch {
+      return [];
+    }
+  };
+
+  const fetchPromoRedemptions = async (): Promise<PromoRedemptionAccessRow[]> => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const res = await (admin as any)
+        .from("promo_code_redemptions")
+        .select(
+          "id, promo_code_id, promo_code_text, benefit_type, access_duration_days, access_start_at, access_expires_at, redemption_status, subscription_id, revoked_at",
+        )
+        .eq("user_id", userId)
+        .order("access_expires_at", { ascending: false })
+        .limit(20);
+      if (res?.error) return [];
+      return (res?.data ?? []) as PromoRedemptionAccessRow[];
+    } catch {
+      return [];
+    }
+  };
+
+  const [{ data: isAdmin }, rows, promoRedemptions] = await Promise.all([
     admin.rpc("has_role", { _user_id: userId, _role: "admin" }),
-    admin
-      .from("subscriptions")
-      .select("id, plan_id, plan_name, payment_id, starts_at, expires_at, cancelled_at")
-      .eq("user_id", userId)
-      .order("expires_at", { ascending: false })
-      .limit(20),
+    fetchSubscriptions(),
+    fetchPromoRedemptions(),
   ]);
 
   if (isAdmin) {
     return {
       hasUnlimitedAccess: true,
       reason: "admin",
+      accessType: "admin",
       subscriptionId: null,
       planName: null,
+      promoCode: null,
       expiresAt: null,
       paymentConfirmed: true,
-    };
-  }
-
-  const rows = (subs ?? []) as SubscriptionRow[];
-  if (rows.length === 0) {
-    return {
-      hasUnlimitedAccess: false,
-      reason: "none",
-      subscriptionId: null,
-      planName: null,
-      expiresAt: null,
-      paymentConfirmed: false,
     };
   }
 
   const nowMs = now.getTime();
-  const inWindow = rows.filter((row) => {
+
+  // Auto-mark any expired promotional records as `"expired"` asynchronously without blocking verification
+  const staleRedemptions = promoRedemptions.filter(
+    (r) =>
+      r.redemption_status === "active" &&
+      !r.revoked_at &&
+      Number.isFinite(new Date(r.access_expires_at).getTime()) &&
+      new Date(r.access_expires_at).getTime() <= nowMs,
+  );
+  if (staleRedemptions.length > 0) {
+    void Promise.all(
+      staleRedemptions.map(async (r) => {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          await (admin as any)
+            .from("promo_code_redemptions")
+            .update({ redemption_status: "expired" })
+            .eq("id", r.id)
+            .eq("redemption_status", "active");
+          if (r.subscription_id) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await (admin as any)
+              .from("subscriptions")
+              .update({ subscription_status: "expired" })
+              .eq("id", r.subscription_id);
+          }
+        } catch {
+          // ignore
+        }
+      }),
+    );
+  }
+
+  const paidRows = rows.filter((r) => !isPromotionalSubscriptionRow(r));
+  const promoSubRows = rows.filter((r) => isPromotionalSubscriptionRow(r));
+
+  const paidInWindow = paidRows.filter((row) => {
     const expiresMs = new Date(row.expires_at).getTime();
     const startsMs = row.starts_at ? new Date(row.starts_at).getTime() : 0;
-    return Number.isFinite(expiresMs) && expiresMs > nowMs && (!Number.isFinite(startsMs) || startsMs <= nowMs);
+    return (
+      Number.isFinite(expiresMs) &&
+      expiresMs > nowMs &&
+      (!Number.isFinite(startsMs) || startsMs <= nowMs)
+    );
   });
 
-  if (inWindow.length === 0) {
-    const latest = rows[0]!;
+  // 1. Check active PAID subscriptions first (paid ALWAYS takes priority over promotional)
+  let unconfirmedPaidRow: SubscriptionRow | null = null;
+  if (paidInWindow.length > 0) {
+    const linkedPaymentIds = Array.from(
+      new Set(paidInWindow.map((sub) => sub.payment_id).filter((id): id is string => Boolean(id))),
+    );
+    const confirmedPaymentIds = new Set<string>();
+    if (linkedPaymentIds.length > 0) {
+      const { data: payments } = await admin
+        .from("payments")
+        .select("id, status")
+        .in("id", linkedPaymentIds);
+      for (const p of payments ?? []) {
+        if (p.status === "successful") {
+          confirmedPaymentIds.add(p.id);
+        }
+      }
+    }
+
+    const validPaid = paidInWindow.find(
+      (sub) => !sub.payment_id || confirmedPaymentIds.has(sub.payment_id),
+    );
+    if (validPaid) {
+      return {
+        hasUnlimitedAccess: true,
+        reason: "active",
+        accessType: "paid",
+        subscriptionId: validPaid.id,
+        planName: validPaid.plan_name,
+        promoCode: null,
+        expiresAt: validPaid.expires_at,
+        paymentConfirmed: true,
+      };
+    }
+    unconfirmedPaidRow = paidInWindow[0] ?? null;
+  }
+
+  // 2. Check active non-revoked PROMOTIONAL access (from promo_code_redemptions OR promotional subscriptions)
+  const activePromoRedemption = promoRedemptions.find((r) => {
+    if (r.revoked_at || r.redemption_status === "revoked" || r.redemption_status === "expired") {
+      return false;
+    }
+    const grantsPremium = r.benefit_type === "free_premium" || r.access_duration_days > 0;
+    if (!grantsPremium) return false;
+    const startMs = new Date(r.access_start_at).getTime();
+    const expMs = new Date(r.access_expires_at).getTime();
+    return Number.isFinite(expMs) && expMs > nowMs && (!Number.isFinite(startMs) || startMs <= nowMs);
+  });
+
+  if (activePromoRedemption) {
     return {
-      hasUnlimitedAccess: false,
-      reason: "expired",
-      subscriptionId: latest.id,
-      planName: latest.plan_name,
-      expiresAt: latest.expires_at,
+      hasUnlimitedAccess: true,
+      reason: "promotional",
+      accessType: "promotional",
+      subscriptionId: activePromoRedemption.subscription_id ?? activePromoRedemption.id,
+      planName: `Promotional Access (${activePromoRedemption.promo_code_text})`,
+      promoCode: activePromoRedemption.promo_code_text,
+      expiresAt: activePromoRedemption.access_expires_at,
       paymentConfirmed: false,
     };
   }
 
-  // Verify linked payments on the server in a single batched query so unconfirmed/pending/failed payments never grant access.
-  const linkedPaymentIds = Array.from(
-    new Set(inWindow.map((sub) => sub.payment_id).filter((id): id is string => Boolean(id))),
-  );
-  const confirmedPaymentIds = new Set<string>();
-  if (linkedPaymentIds.length > 0) {
-    const { data: payments } = await admin
-      .from("payments")
-      .select("id, status")
-      .in("id", linkedPaymentIds);
-    for (const p of payments ?? []) {
-      if (p.status === "successful") {
-        confirmedPaymentIds.add(p.id);
-      }
+  const activePromoSub = promoSubRows.find((row) => {
+    if (row.subscription_status === "revoked" || row.subscription_status === "expired") {
+      return false;
     }
-  }
+    const expiresMs = new Date(row.expires_at).getTime();
+    const startsMs = row.starts_at ? new Date(row.starts_at).getTime() : 0;
+    return (
+      Number.isFinite(expiresMs) &&
+      expiresMs > nowMs &&
+      (!Number.isFinite(startsMs) || startsMs <= nowMs)
+    );
+  });
 
-  const valid = inWindow.find(
-    (sub) => !sub.payment_id || confirmedPaymentIds.has(sub.payment_id),
-  );
-  if (valid) {
+  if (activePromoSub) {
+    const codeFromRef = activePromoSub.payment_reference?.startsWith("PROMO:")
+      ? activePromoSub.payment_reference.slice(6)
+      : null;
     return {
       hasUnlimitedAccess: true,
-      reason: "active",
-      subscriptionId: valid.id,
-      planName: valid.plan_name,
-      expiresAt: valid.expires_at,
-      paymentConfirmed: true,
+      reason: "promotional",
+      accessType: "promotional",
+      subscriptionId: activePromoSub.id,
+      planName: activePromoSub.plan_name || "Promotional Access",
+      promoCode: codeFromRef,
+      expiresAt: activePromoSub.expires_at,
+      paymentConfirmed: false,
     };
   }
 
-  const unconfirmed = inWindow[0]!;
+  // 3. Unconfirmed payment pending
+  if (unconfirmedPaidRow) {
+    return {
+      hasUnlimitedAccess: false,
+      reason: "unconfirmed-payment",
+      accessType: "none",
+      subscriptionId: unconfirmedPaidRow.id,
+      planName: unconfirmedPaidRow.plan_name,
+      promoCode: null,
+      expiresAt: unconfirmedPaidRow.expires_at,
+      paymentConfirmed: false,
+    };
+  }
+
+  // 4. Determine whether expired promotional access or expired paid subscription applies
+  const expiredPromoRedemption = promoRedemptions.find(
+    (r) =>
+      (r.benefit_type === "free_premium" || r.access_duration_days > 0) &&
+      (r.revoked_at ||
+        r.redemption_status === "revoked" ||
+        r.redemption_status === "expired" ||
+        new Date(r.access_expires_at).getTime() <= nowMs),
+  );
+  const latestPaid = paidRows[0] ?? null;
+  const latestPromoSub = promoSubRows[0] ?? null;
+
+  const promoExpiryMs = expiredPromoRedemption
+    ? new Date(expiredPromoRedemption.access_expires_at).getTime()
+    : latestPromoSub
+      ? new Date(latestPromoSub.expires_at).getTime()
+      : -1;
+  const paidExpiryMs = latestPaid ? new Date(latestPaid.expires_at).getTime() : -1;
+
+  if (promoExpiryMs > 0 && promoExpiryMs >= paidExpiryMs) {
+    return {
+      hasUnlimitedAccess: false,
+      reason: "promo-expired",
+      accessType: "none",
+      subscriptionId: expiredPromoRedemption?.subscription_id ?? latestPromoSub?.id ?? null,
+      planName: expiredPromoRedemption
+        ? `Promotional Access (${expiredPromoRedemption.promo_code_text})`
+        : latestPromoSub?.plan_name ?? "Promotional Access",
+      promoCode: expiredPromoRedemption?.promo_code_text ?? null,
+      expiresAt: expiredPromoRedemption?.access_expires_at ?? latestPromoSub?.expires_at ?? null,
+      paymentConfirmed: false,
+    };
+  }
+
+  if (latestPaid) {
+    return {
+      hasUnlimitedAccess: false,
+      reason: "expired",
+      accessType: "none",
+      subscriptionId: latestPaid.id,
+      planName: latestPaid.plan_name,
+      promoCode: null,
+      expiresAt: latestPaid.expires_at,
+      paymentConfirmed: false,
+    };
+  }
+
   return {
     hasUnlimitedAccess: false,
-    reason: "unconfirmed-payment",
-    subscriptionId: unconfirmed.id,
-    planName: unconfirmed.plan_name,
-    expiresAt: unconfirmed.expires_at,
+    reason: "none",
+    accessType: "none",
+    subscriptionId: null,
+    planName: null,
+    promoCode: null,
+    expiresAt: null,
     paymentConfirmed: false,
   };
 }
@@ -199,7 +406,7 @@ export async function checkFreePreviewPlaybackAllowed(
   ]);
 
   const unlimited = access.hasUnlimitedAccess;
-  const allowed = unlimited || remaining > 0;
+  const allowed = unlimited || (remaining > 0 && access.reason !== "promo-expired");
 
   if (useBurstCache && allowed && (unlimited || remaining > PREVIEW_GATE_SAFE_MARGIN_SECONDS)) {
     const ttlMs = unlimited

@@ -1,10 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Check } from "lucide-react";
+import { Check, Ticket } from "lucide-react";
 import { plansQuery } from "@/lib/catalog";
 import { formatUGX } from "@/lib/format";
+import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { PageHeader, Spinner } from "@/components/ms/PageHeader";
+import { PromoRedeemForm } from "@/components/ms/PromoRedeemForm";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/plans")({
@@ -20,6 +22,7 @@ export const Route = createFileRoute("/plans")({
 });
 
 function Plans() {
+  const { user } = useAuth();
   const { data: plans = [], isLoading } = useQuery(plansQuery());
   const activePlans = plans.filter((p) => p.active);
   return (
@@ -66,7 +69,32 @@ function Plans() {
             ))}
           </div>
         )}
-        <p className="mt-10 text-center text-xs text-muted-foreground">Your subscription is activated only after your mobile money payment is confirmed.</p>
+
+        <div className="mx-auto mt-10 max-w-2xl rounded-2xl border border-border bg-surface p-5 sm:p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <Ticket className="size-4 text-primary" />
+            <span>Have a promo code?</span>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
+            Enter an eligible promotional code to unlock complimentary premium access or a subscription discount.
+          </p>
+          <div className="mt-4">
+            {user ? (
+              <PromoRedeemForm />
+            ) : (
+              <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-border bg-background/60 p-4 sm:flex-row sm:items-center">
+                <p className="text-sm text-muted-foreground">
+                  Sign in or create an account to redeem a promo code.
+                </p>
+                <Button asChild variant="secondary" size="sm">
+                  <Link to="/auth" search={{ redirect: "/plans" }}>Sign in to redeem</Link>
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <p className="mt-8 text-center text-xs text-muted-foreground">Your subscription is activated only after your mobile money payment is confirmed.</p>
       </div>
     </>
   );

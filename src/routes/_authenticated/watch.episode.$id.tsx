@@ -64,8 +64,15 @@ function WatchEpisode() {
   if (!e || !e.series) return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
   const s = stream.data;
   if (!s || stream.error) return <div className="p-20 text-center">Couldn't start playback. Please try again.</div>;
-  if (!s.ok && s.reason === "preview-used") {
-    return <Paywall title={e.series.title} backdrop={e.series.backdrop_url} backTo={`/series/${e.series.slug}`} />;
+  if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
+    return (
+      <Paywall
+        title={e.series.title}
+        backdrop={e.series.backdrop_url}
+        backTo={`/series/${e.series.slug}`}
+        variant={s.reason === "promo-expired" ? "promo-expired" : "preview-ended"}
+      />
+    );
   }
   if (!s.ok && s.reason === "provider-error") return <div className="p-20 text-center text-muted-foreground">{s.message || "Streaming provider error."}</div>;
   if (!s.ok) return <div className="p-20 text-center">This episode isn't available to stream yet.</div>;

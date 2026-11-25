@@ -2,18 +2,21 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, User } from "lucide-react";
+import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, Ticket, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
 import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/subscription-rules";
+import { formatRemainingPromoTime, getSubscriptionStateLabel } from "@/lib/promo-rules";
 import { useServerFn } from "@tanstack/react-start";
 import { cancelSubscription } from "@/lib/subscription.functions";
+import { getMyPromoStatusFn } from "@/lib/promo.functions";
 import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
 import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import { warmEpisodeStream, warmMovieStream } from "@/lib/stream-warm";
 import { PremiumCrown } from "@/components/ms/Premium";
+import { PromoRedeemForm } from "@/components/ms/PromoRedeemForm";
 import { ReferAndEarnPanel } from "@/components/ms/ReferAndEarnPanel";
 import { MyDevicesPanel } from "@/components/ms/MyDevicesPanel";
 import { useSubscription } from "@/hooks/use-auth";
@@ -48,14 +51,33 @@ function Account() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { data: sub } = useSubscription();
-  const active = isSubscriptionActive(sub?.expires_at);
-  const daysLeft = sub ? remainingDays(sub.expires_at) : 0;
-  const cancelled = !!sub?.cancelled_at;
+  const fetchPromoStatus = useServerFn(getMyPromoStatusFn);
+  const promoStatusQuery = useQuery({
+    queryKey: ["promo-status", userId],
+    queryFn: () => fetchPromoStatus(),
+  });
+  const promoStatus = promoStatusQuery.data;
+  const accountState = promoStatus?.accountState ?? (isSubscriptionActive(sub?.expires_at) ? "active_paid" : sub ? "paid_expired" : "free");
+  const activePaid = promoStatus ? promoStatus.accountState === "active_paid" : isSubscriptionActive(sub?.expires_at);
+  const activePromo = promoStatus?.accountState === "promotional_active" ? promoStatus.promotionalAccess : null;
+  const active = activePaid || Boolean(activePromo);
+  const paidSub = promoStatus?.paidSubscription ?? null;
+  const daysLeft = activePaid
+    ? remainingDays(paidSub?.expiresAt ?? sub?.expires_at ?? new Date())
+    : activePromo
+      ? remainingDays(activePromo.expiresAt)
+      : 0;
+  const cancelled = activePaid && Boolean(paidSub?.cancelledAt ?? sub?.cancelled_at);
+  const [showPromoBox, setShowPromoBox] = useState(false);
   const cancelFn = useServerFn(cancelSubscription);
   const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
   const cancel = useMutation({
     mutationFn: () => cancelFn(),
-    onSuccess: () => { toast.success("Subscription cancelled. You keep access until it expires."); qc.invalidateQueries({ queryKey: ["subscription"] }); },
+    onSuccess: () => {
+      toast.success("Subscription cancelled. You keep access until it expires.");
+      void qc.invalidateQueries({ queryKey: ["subscription"] });
+      void qc.invalidateQueries({ queryKey: ["promo-status"] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -135,40 +157,181 @@ function Account() {
 
       <div className="mb-8 grid gap-4 md:grid-cols-3">
         <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5 md:col-span-2">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarClock className="size-4" /> Subscription</div>
-          {sub ? (
-            <div className="mt-2 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <CalendarClock className="size-4" /> Subscription &amp; Promotional Access
+            </div>
+            <Badge
+              className={
+                accountState === "active_paid"
+                  ? cancelled
+                    ? "bg-warning/15 text-warning"
+                    : "bg-success/15 text-success"
+                  : accountState === "promotional_active"
+                    ? "bg-primary/15 text-primary"
+                    : accountState === "promo_expired" || accountState === "paid_expired"
+                      ? "bg-destructive/15 text-destructive"
+                      : "bg-muted text-muted-foreground"
+              }
+            >
+              {getSubscriptionStateLabel(accountState)}
+            </Badge>
+          </div>
+
+          {accountState === "active_paid" && (paidSub || sub) ? (
+            <div className="mt-3 space-y-3">
               <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                <span className="font-display text-3xl sm:text-4xl">{sub.plan_name || (sub.subscription_plans as { name: string } | null)?.name || ""} plan</span>
-                <Badge className={!active ? "bg-destructive/15 text-destructive" : cancelled ? "bg-warning/15 text-warning" : "bg-success/15 text-success"}>
-                  {!active ? "EXPIRED · FREE PLAN" : cancelled ? "CANCELLED" : "ACTIVE"}
-                </Badge>
-                {active && <span className="flex items-center gap-1 text-sm text-warning"><PremiumCrown /> Premium</span>}
+                <span className="font-display text-3xl sm:text-4xl">
+                  {paidSub?.planName || sub?.plan_name || (sub?.subscription_plans as { name: string } | null)?.name || "Premium"} plan
+                </span>
+                <span className="flex items-center gap-1 text-sm text-warning">
+                  <PremiumCrown /> Premium
+                </span>
               </div>
               <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-                <div><dt className="text-muted-foreground">Started</dt><dd>{formatDate(sub.starts_at)}</dd></div>
-                <div><dt className="text-muted-foreground">{active ? "Expires" : "Expired"}</dt><dd>{formatDate(sub.expires_at)}</dd></div>
-                <div><dt className="text-muted-foreground">Days left</dt><dd className="font-semibold">{daysLeft}</dd></div>
-                {cancelled && <div><dt className="text-muted-foreground">Cancelled</dt><dd>{formatDate(sub.cancelled_at!)}</dd></div>}
+                <div>
+                  <dt className="text-muted-foreground">Started</dt>
+                  <dd>{formatDate(paidSub?.startsAt ?? sub!.starts_at)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Expires</dt>
+                  <dd>{formatDate(paidSub?.expiresAt ?? sub!.expires_at)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Days left</dt>
+                  <dd className="font-semibold">{daysLeft}</dd>
+                </div>
+                {cancelled && (
+                  <div>
+                    <dt className="text-muted-foreground">Cancelled</dt>
+                    <dd>{formatDate(paidSub?.cancelledAt ?? sub!.cancelled_at!)}</dd>
+                  </div>
+                )}
               </dl>
-              {active && cancelled && (
+              {cancelled && (
                 <p className="rounded-lg bg-warning/10 p-3 text-sm text-warning">
                   Your subscription has been cancelled. You can continue watching premium content for {daysLeft} more {daysLeft === 1 ? "day" : "days"}.
                 </p>
               )}
-              {!active && <p className="text-sm text-muted-foreground">You're on the free plan: 2-minute previews, no downloads.</p>}
+            </div>
+          ) : accountState === "promotional_active" && activePromo ? (
+            <div className="mt-3 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <span className="font-display text-3xl sm:text-4xl">Premium Access – Promotional</span>
+                <span className="flex items-center gap-1 text-sm text-warning">
+                  <PremiumCrown /> Active
+                </span>
+              </div>
+              <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                <div>
+                  <dt className="text-muted-foreground">Promo code</dt>
+                  <dd className="font-mono font-semibold uppercase tracking-wider text-primary">
+                    {activePromo.promoCode}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Redeemed</dt>
+                  <dd>{formatDateTime(activePromo.redeemedAt)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Expires</dt>
+                  <dd>{formatDateTime(activePromo.expiresAt)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Remaining time</dt>
+                  <dd className="font-semibold text-success">
+                    {formatRemainingPromoTime(activePromo.expiresAt)}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ) : accountState === "promo_expired" ? (
+            <div className="mt-3 space-y-3">
+              <p className="rounded-xl border border-destructive/30 bg-destructive/10 p-3.5 text-sm text-foreground">
+                Your promotional access has expired. Subscribe to continue watching premium content.
+              </p>
+              {promoStatus?.promotionalAccess && (
+                <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+                  <div>
+                    <dt className="text-muted-foreground">Promo code used</dt>
+                    <dd className="font-mono font-semibold uppercase">
+                      {promoStatus.promotionalAccess.promoCode}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Redeemed</dt>
+                    <dd>{formatDateTime(promoStatus.promotionalAccess.redeemedAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Expired</dt>
+                    <dd>{formatDateTime(promoStatus.promotionalAccess.expiresAt)}</dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+          ) : accountState === "paid_expired" && (paidSub || sub) ? (
+            <div className="mt-3 space-y-2">
+              <p className="font-display text-2xl sm:text-3xl">
+                {paidSub?.planName || sub?.plan_name || "Premium"} plan (Expired)
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Expired on {formatDate(paidSub?.expiresAt ?? sub!.expires_at)}. You're on the free plan: 2-minute previews, no downloads.
+              </p>
             </div>
           ) : (
-            <p className="mt-2 text-muted-foreground">You're on the free plan: 2-minute previews, no downloads.</p>
+            <p className="mt-3 text-sm text-muted-foreground">
+              You're on the free plan: 2-minute previews, no downloads. Subscribe or redeem an eligible promo code for full premium access.
+            </p>
           )}
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button asChild variant="hero"><Link to="/plans">{active ? "Extend plan" : "Subscribe now"}</Link></Button>
-            {active && !cancelled && (
-              <Button variant="ghost" disabled={cancel.isPending} onClick={() => { if (confirm("Cancel your subscription? You keep premium until it expires.")) cancel.mutate(); }}>
+
+          {promoStatus?.activeDiscountPromo && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-xs sm:text-sm">
+              <span>
+                Discount active: <strong className="font-mono">{promoStatus.activeDiscountPromo.promoCode}</strong> ({promoStatus.activeDiscountPromo.discountPercentage}% off your next plan)
+              </span>
+              <Link to="/plans" className="font-semibold text-primary hover:underline">
+                Apply at checkout →
+              </Link>
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button asChild variant="hero">
+              <Link to="/plans">
+                {activePaid ? "Extend plan" : activePromo ? "Upgrade to Paid Plan" : "Subscribe now"}
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setShowPromoBox((v) => !v)}
+            >
+              <Ticket className="size-4" />
+              {showPromoBox ? "Hide Promo Code" : "Redeem Promo Code"}
+            </Button>
+            {activePaid && !cancelled && (
+              <Button
+                variant="ghost"
+                disabled={cancel.isPending}
+                onClick={() => {
+                  if (confirm("Cancel your subscription? You keep premium until it expires.")) {
+                    cancel.mutate();
+                  }
+                }}
+              >
                 Cancel subscription
               </Button>
             )}
           </div>
+
+          {showPromoBox && (
+            <div className="mt-4 rounded-xl border border-border bg-background/60 p-4">
+              <p className="mb-2.5 text-xs font-medium text-muted-foreground">
+                Have an eligible promo code? Enter it below to unlock promotional access or a subscription discount.
+              </p>
+              <PromoRedeemForm compact onRedeemed={() => setShowPromoBox(false)} />
+            </div>
+          )}
         </div>
         <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">
           <div className="flex items-center gap-2 text-sm text-muted-foreground"><User className="size-4" /> Account</div>

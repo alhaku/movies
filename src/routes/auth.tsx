@@ -16,6 +16,7 @@ import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { normalizeReferralCode } from "@/lib/referral-rules";
 import { claimReferralAtSignupFn, validateReferralCodeFn } from "@/lib/referrals.functions";
 import { registerOrVerifyDeviceFn, removeMyDeviceFn } from "@/lib/devices.functions";
+import { markPromoOnboardingPendingFn } from "@/lib/promo.functions";
 import type { PublicDeviceItem } from "@/lib/devices.server";
 import {
   getOrCreateWebDeviceId,
@@ -86,6 +87,7 @@ function AuthPage() {
   const claimRefFn = useServerFn(claimReferralAtSignupFn);
   const registerDeviceFn = useServerFn(registerOrVerifyDeviceFn);
   const removeDeviceFn = useServerFn(removeMyDeviceFn);
+  const markPromoPendingFn = useServerFn(markPromoOnboardingPendingFn);
 
   const dest = search.redirect ?? "/";
 
@@ -287,6 +289,8 @@ function AuthPage() {
           await claimRefFn({ data: { referralCode: cleanRef, phone } }).catch(() => {});
           savePendingReferralCode(null);
         }
+        // Queue the optional welcome promo popup after registration (never auto-applies any code)
+        await markPromoPendingFn().catch(() => {});
         const allowed = await enforceWebDeviceRegistration();
         if (allowed) {
           toast.success("Account created! Welcome to MovieStream.");

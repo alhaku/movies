@@ -36,16 +36,21 @@ export async function settlePayment(paymentId: string) {
     .select("id");
   if (!flipped?.length || status !== "successful") return status;
 
-  const { data: latest } = await supabaseAdmin
+  const { data: existingSubs } = await supabaseAdmin
     .from("subscriptions")
-    .select("expires_at")
+    .select("expires_at, payment_id")
     .eq("user_id", payment.user_id)
     .order("expires_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(10);
+  // Only stack onto prior paid subscriptions so promotional access never delays or alters paid subscription dates
+  const latestPaid = (existingSubs ?? []).find((s) => Boolean(s.payment_id)) ?? null;
   const planRow = payment.subscription_plans as { duration_days: number; name: string; code?: string } | null;
   const days = planRow?.duration_days ?? 30;
-  const { startsAt, expiresAt } = computeSubscriptionPeriod(latest ? new Date(latest.expires_at) : null, new Date(), days);
+  const { startsAt, expiresAt } = computeSubscriptionPeriod(
+    latestPaid ? new Date(latestPaid.expires_at) : null,
+    new Date(),
+    days,
+  );
   const { data: insertedSub, error: subError } = await supabaseAdmin
     .from("subscriptions")
     .insert({
@@ -66,6 +71,21 @@ export async function settlePayment(paymentId: string) {
       code: subError.code ?? null,
     });
     throw new Error("Payment confirmed but subscription activation failed; retrying.");
+  }
+
+  // If a subscription_discount promo code was applied to this payment, mark it as used now that payment succeeded.
+  const rawMeta = payment.raw as Record<string, unknown> | null;
+  const appliedPromoRedemptionId =
+    rawMeta && typeof rawMeta["appliedPromoRedemptionId"] === "string"
+      ? rawMeta["appliedPromoRedemptionId"]
+      : null;
+  if (appliedPromoRedemptionId) {
+    try {
+      const { markDiscountPromoAppliedServer } = await import("./promo.server");
+      await markDiscountPromoAppliedServer(appliedPromoRedemptionId);
+    } catch {
+      // Non-fatal
+    }
   }
 
   // Issue referral reward ONLY after MarzPay confirms payment and subscription is activated.

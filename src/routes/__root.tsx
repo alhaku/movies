@@ -16,6 +16,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/hooks/use-auth";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
+import { PromoWelcomePopup } from "@/components/ms/PromoWelcomePopup";
 import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
@@ -233,6 +234,7 @@ function RootComponent() {
           <Outlet />
         </main>
         {!bare && <SiteFooter />}
+        <PromoWelcomePopup />
         <Toaster richColors position="top-center" />
       </AuthProvider>
     </QueryClientProvider>
