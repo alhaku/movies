@@ -95,11 +95,7 @@ export const warmStreamSource = createServerFn({ method: "POST" })
       const yo = await import("./yocinema.server");
       const { getServerEnv } = await import("./env.server");
 
-      const srcQuery = supabaseAdmin
-        .from("media_sources")
-        .select(
-          "yocinema_movie_id, yocinema_season, yocinema_episode, munowatch_movie_id, munowatch_series_code, bunny_video_id, video_url",
-        );
+      const srcQuery = supabaseAdmin.from("media_sources").select("*");
 
       const [srcRes, fallbackRes] = await Promise.all([
         ("movieId" in data
@@ -107,10 +103,10 @@ export const warmStreamSource = createServerFn({ method: "POST" })
           : srcQuery.eq("episode_id", data.episodeId)
         ).maybeSingle(),
         "movieId" in data
-          ? supabaseAdmin.from("movies").select("yocinema_id, munowatch_id").eq("id", data.movieId).maybeSingle()
+          ? supabaseAdmin.from("movies").select("*").eq("id", data.movieId).maybeSingle()
           : supabaseAdmin
               .from("episodes")
-              .select("season_number, episode_number, munowatch_episode_id, series(yocinema_id, munowatch_series_code)")
+              .select("*, series(*)")
               .eq("id", data.episodeId)
               .maybeSingle(),
       ]);
@@ -277,8 +273,10 @@ export const getStream = createServerFn({ method: "POST" })
     // Resolve slug or ID & published state in parallel with subscription & preview checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
     let moviePublished: boolean | null = null;
+    let movieSlugFallback: string | null = "movieSlug" in data ? data.movieSlug : null;
     let movieYocinemaFallback: string | null = null;
     let movieMunowatchFallback: string | null = null;
+    let movieMunowatchSeriesFallback: string | null = null;
     const episodeId: string | null = "episodeId" in data ? data.episodeId : null;
 
     const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
@@ -287,7 +285,7 @@ export const getStream = createServerFn({ method: "POST" })
     if ("movieSlug" in data || resolvedMovieId) {
       const { data: movieMeta } = await supabaseAdmin
         .from("movies")
-        .select("id, published, yocinema_id, munowatch_id")
+        .select("*")
         .eq("movieSlug" in data ? "slug" : "id", "movieSlug" in data ? data.movieSlug : resolvedMovieId!)
         .maybeSingle();
       if (!movieMeta) {
@@ -295,8 +293,14 @@ export const getStream = createServerFn({ method: "POST" })
       }
       resolvedMovieId = movieMeta.id;
       moviePublished = movieMeta.published;
+      movieSlugFallback = movieMeta.slug ?? movieSlugFallback;
       movieYocinemaFallback = movieMeta.yocinema_id ?? null;
-      movieMunowatchFallback = movieMeta.munowatch_id ?? null;
+      const munoMeta = movieMeta as {
+        munowatch_id?: string | null;
+        munowatch_series_code?: string | null;
+      };
+      movieMunowatchFallback = munoMeta.munowatch_id ?? null;
+      movieMunowatchSeriesFallback = munoMeta.munowatch_series_code ?? null;
     }
 
     const srcQuery = supabaseAdmin.from("media_sources").select("*");
@@ -390,33 +394,38 @@ export const getStream = createServerFn({ method: "POST" })
     let munowatchSeriesCode: string | null =
       src?.munowatch_series_code ??
       (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
+      movieMunowatchSeriesFallback ??
       null;
     let munowatchSeasonNum: number | null = null;
     let munowatchEpisodeNum: number | null = null;
 
     if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
       if (resolvedMovieId) {
-        const { data: movieRow } = await supabaseAdmin
-          .from("movies")
-          .select("munowatch_id, munowatch_series_code")
-          .eq("id", resolvedMovieId)
-          .maybeSingle();
-        if (movieRow?.munowatch_id) munowatchId = movieRow.munowatch_id;
-        if (!munowatchSeriesCode && movieRow?.munowatch_series_code) {
-          munowatchSeriesCode = movieRow.munowatch_series_code;
+        if (!munowatchId && !munowatchSeriesCode && movieSlugFallback) {
+          const slugMwMatch = /-mw-(\d+)$/i.exec(movieSlugFallback.trim());
+          if (slugMwMatch?.[1]) {
+            munowatchId = slugMwMatch[1];
+          }
         }
       } else if (episodeId) {
         const { data: epRow } = await supabaseAdmin
           .from("episodes")
-          .select("season_number, episode_number, munowatch_episode_id, munowatch_series_code")
+          .select("*, series(*)")
           .eq("id", episodeId)
           .maybeSingle();
-        if (epRow?.munowatch_episode_id) munowatchId = epRow.munowatch_episode_id;
-        if (!munowatchSeriesCode && epRow?.munowatch_series_code) {
-          munowatchSeriesCode = epRow.munowatch_series_code;
+        const epAny = epRow as {
+          season_number?: number | null;
+          episode_number?: number | null;
+          munowatch_episode_id?: string | null;
+          munowatch_series_code?: string | null;
+          series?: { munowatch_series_code?: string | null } | null;
+        } | null;
+        if (epAny?.munowatch_episode_id) munowatchId = epAny.munowatch_episode_id;
+        if (!munowatchSeriesCode && (epAny?.munowatch_series_code || epAny?.series?.munowatch_series_code)) {
+          munowatchSeriesCode = epAny.munowatch_series_code ?? epAny.series?.munowatch_series_code ?? null;
         }
-        munowatchSeasonNum = epRow?.season_number ?? null;
-        munowatchEpisodeNum = epRow?.episode_number ?? null;
+        munowatchSeasonNum = epAny?.season_number ?? null;
+        munowatchEpisodeNum = epAny?.episode_number ?? null;
       }
     }
 

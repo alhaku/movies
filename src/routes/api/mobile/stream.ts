@@ -81,15 +81,17 @@ export const Route = createFileRoute("/api/mobile/stream")({
         let resolvedMovieId = body.movieId ?? null;
         let movieRowFallback: {
           id: string;
+          slug?: string | null;
           published?: boolean | null;
           yocinema_id: string | null;
           munowatch_id?: string | null;
+          munowatch_series_code?: string | null;
         } | null = null;
         if (resolvedMovieId) {
           const isUuid = /^[0-9a-f-]{36}$/i.test(resolvedMovieId);
           const { data: movieMeta } = await supabaseAdmin
             .from("movies")
-            .select("id, published, yocinema_id, munowatch_id")
+            .select("*")
             .eq(isUuid ? "id" : "slug", resolvedMovieId)
             .maybeSingle();
           if (movieMeta) {
@@ -233,33 +235,38 @@ export const Route = createFileRoute("/api/mobile/stream")({
         let munowatchSeriesCode: string | null =
           src?.munowatch_series_code ??
           (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
+          movieRowFallback?.munowatch_series_code ??
           null;
         let munowatchSeasonNum: number | null = null;
         let munowatchEpisodeNum: number | null = null;
 
         if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
           if (resolvedMovieId) {
-            const { data: movieRow } = await supabaseAdmin
-              .from("movies")
-              .select("munowatch_id, munowatch_series_code")
-              .eq("id", resolvedMovieId)
-              .maybeSingle();
-            if (movieRow?.munowatch_id) munowatchId = movieRow.munowatch_id;
-            if (!munowatchSeriesCode && movieRow?.munowatch_series_code) {
-              munowatchSeriesCode = movieRow.munowatch_series_code;
+            if (!munowatchId && !munowatchSeriesCode && movieRowFallback?.slug) {
+              const slugMwMatch = /-mw-(\d+)$/i.exec(movieRowFallback.slug.trim());
+              if (slugMwMatch?.[1]) {
+                munowatchId = slugMwMatch[1];
+              }
             }
           } else if (body.episodeId) {
             const { data: epRow } = await supabaseAdmin
               .from("episodes")
-              .select("season_number, episode_number, munowatch_episode_id, munowatch_series_code")
+              .select("*, series(*)")
               .eq("id", body.episodeId)
               .maybeSingle();
-            if (epRow?.munowatch_episode_id) munowatchId = epRow.munowatch_episode_id;
-            if (!munowatchSeriesCode && epRow?.munowatch_series_code) {
-              munowatchSeriesCode = epRow.munowatch_series_code;
+            const epAny = epRow as {
+              season_number?: number | null;
+              episode_number?: number | null;
+              munowatch_episode_id?: string | null;
+              munowatch_series_code?: string | null;
+              series?: { munowatch_series_code?: string | null } | null;
+            } | null;
+            if (epAny?.munowatch_episode_id) munowatchId = epAny.munowatch_episode_id;
+            if (!munowatchSeriesCode && (epAny?.munowatch_series_code || epAny?.series?.munowatch_series_code)) {
+              munowatchSeriesCode = epAny.munowatch_series_code ?? epAny.series?.munowatch_series_code ?? null;
             }
-            munowatchSeasonNum = epRow?.season_number ?? null;
-            munowatchEpisodeNum = epRow?.episode_number ?? null;
+            munowatchSeasonNum = epAny?.season_number ?? null;
+            munowatchEpisodeNum = epAny?.episode_number ?? null;
           }
         }
 

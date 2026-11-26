@@ -272,28 +272,49 @@ export async function resolveDownloadSource(
   if ("movieId" in target) {
     const { data: m } = await admin
       .from("movies")
-      .select("title, slug, yocinema_id, munowatch_id, munowatch_series_code, munowatch_size")
+      .select("*")
       .eq("id", target.movieId)
       .maybeSingle();
     if (m) {
-      filename = sanitizeDownloadFilename(m.title || m.slug, "moviestream-movie");
-      if (!yocinemaId && m.yocinema_id) yocinemaId = m.yocinema_id;
-      if (!munowatchId && m.munowatch_id) munowatchId = m.munowatch_id;
-      if (!munowatchSeriesCode && m.munowatch_series_code) munowatchSeriesCode = m.munowatch_series_code;
-      munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(m.munowatch_size);
+      const mAny = m as {
+        title?: string | null;
+        slug?: string | null;
+        yocinema_id?: string | null;
+        munowatch_id?: string | null;
+        munowatch_series_code?: string | null;
+        munowatch_size?: string | null;
+      };
+      filename = sanitizeDownloadFilename(mAny.title || mAny.slug, "moviestream-movie");
+      if (!yocinemaId && mAny.yocinema_id) yocinemaId = mAny.yocinema_id;
+      if (!munowatchId && mAny.munowatch_id) munowatchId = mAny.munowatch_id;
+      if (!munowatchSeriesCode && mAny.munowatch_series_code) munowatchSeriesCode = mAny.munowatch_series_code;
+      if (!munowatchId && !munowatchSeriesCode && mAny.slug) {
+        const slugMwMatch = /-mw-(\d+)$/i.exec(mAny.slug.trim());
+        if (slugMwMatch?.[1]) munowatchId = slugMwMatch[1];
+      }
+      munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(mAny.munowatch_size);
     }
   } else {
     const { data: ep } = await admin
       .from("episodes")
-      .select("title, season_number, episode_number, series_id, munowatch_episode_id, munowatch_series_code, munowatch_size")
+      .select("*")
       .eq("id", target.episodeId)
       .maybeSingle();
     if (ep) {
-      const sNum = ep.season_number ?? yocinemaSeason ?? 1;
-      const eNum = ep.episode_number ?? yocinemaEpisode ?? 1;
-      if (!munowatchId && ep.munowatch_episode_id) munowatchId = ep.munowatch_episode_id;
-      if (!munowatchSeriesCode && ep.munowatch_series_code) munowatchSeriesCode = ep.munowatch_series_code;
-      munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(ep.munowatch_size);
+      const epAny = ep as {
+        title?: string | null;
+        season_number?: number | null;
+        episode_number?: number | null;
+        series_id?: string | null;
+        munowatch_episode_id?: string | null;
+        munowatch_series_code?: string | null;
+        munowatch_size?: string | null;
+      };
+      const sNum = epAny.season_number ?? yocinemaSeason ?? 1;
+      const eNum = epAny.episode_number ?? yocinemaEpisode ?? 1;
+      if (!munowatchId && epAny.munowatch_episode_id) munowatchId = epAny.munowatch_episode_id;
+      if (!munowatchSeriesCode && epAny.munowatch_series_code) munowatchSeriesCode = epAny.munowatch_series_code;
+      munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(epAny.munowatch_size);
       const pad = (n: number) => String(n).padStart(2, "0");
       let seriesTitle = "";
       if (ep.series_id) {
