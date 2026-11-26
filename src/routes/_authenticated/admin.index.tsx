@@ -12,8 +12,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Clapperboard, DollarSign, Radio, RefreshCw, UserCheck, UserX, Users } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { Clapperboard, DollarSign, Radio, RefreshCw, Shield, UserCheck, UserX, Users } from "lucide-react";
+import { getAdminOverviewFn } from "@/lib/admin.functions";
 import { getMunowatchAdminDashboard } from "@/lib/munowatch.functions";
 import { getYocinemaDashboard } from "@/lib/yocinema.functions";
 import { formatDateTime, formatUGX } from "@/lib/format";
@@ -43,52 +43,14 @@ function Stat({
 }
 
 function Overview() {
+  const fetchOverview = useServerFn(getAdminOverviewFn);
   const fetchYo = useServerFn(getYocinemaDashboard);
   const fetchMuno = useServerFn(getMunowatchAdminDashboard);
   const yo = useQuery({ queryKey: ["admin-yocinema"], queryFn: () => fetchYo() });
   const muno = useQuery({ queryKey: ["admin-munowatch"], queryFn: () => fetchMuno() });
   const { data, isLoading } = useQuery({
     queryKey: ["admin-stats"],
-    queryFn: async () => {
-      const now = new Date().toISOString();
-      const [users, subs, pays, movies] = await Promise.all([
-        supabase.from("profiles").select("id, created_at", { count: "exact" }),
-        supabase.from("subscriptions").select("user_id, expires_at"),
-        supabase.from("payments").select("amount_ugx, status, created_at"),
-        supabase
-          .from("movies")
-          .select("id, title, view_count")
-          .order("view_count", { ascending: false })
-          .limit(8),
-      ]);
-      const latestByUser = new Map<string, string>();
-      for (const s of subs.data ?? [])
-        if (!latestByUser.has(s.user_id) || latestByUser.get(s.user_id)! < s.expires_at)
-          latestByUser.set(s.user_id, s.expires_at);
-      const active = [...latestByUser.values()].filter((e) => e > now).length;
-      const expired = latestByUser.size - active;
-      const ok = (pays.data ?? []).filter((p) => p.status === "successful");
-      const revenue = ok.reduce((a, p) => a + p.amount_ugx, 0);
-      const days = Array.from({ length: 14 }).map((_, i) => {
-        const d = new Date(Date.now() - (13 - i) * 864e5).toISOString().slice(0, 10);
-        return {
-          day: d.slice(5),
-          revenue: ok
-            .filter((p) => p.created_at?.slice(0, 10) === d)
-            .reduce((a, p) => a + p.amount_ugx, 0),
-          signups: (users.data ?? []).filter((u) => u.created_at?.slice(0, 10) === d).length,
-        };
-      });
-      return {
-        users: users.count ?? 0,
-        active,
-        expired,
-        revenue,
-        days,
-        top: movies.data ?? [],
-        movieCount: movies.data?.length ?? 0,
-      };
-    },
+    queryFn: () => fetchOverview(),
   });
   if (isLoading || !data) return <Spinner />;
   const tip = {
@@ -99,7 +61,8 @@ function Overview() {
     },
   };
   const lastLog = yo.data?.logs?.[0] as
-    { finished_at?: string | null; status?: string } | undefined;
+    | { finished_at?: string | null; status?: string }
+    | undefined;
   const munoAnalytics = muno.data?.analytics;
   return (
     <div className="space-y-6">
@@ -203,6 +166,43 @@ function Overview() {
             <Bar dataKey="view_count" fill="var(--primary)" radius={[0, 4, 4, 0]} />
           </BarChart>
         </ResponsiveContainer>
+      </div>
+      <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
+        <h2 className="mb-4 flex items-center gap-2 text-xl sm:text-2xl">
+          <Shield className="size-5 text-primary" /> Recent admin audit log
+        </h2>
+        {data.recentAuditLogs.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No privileged admin actions recorded yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] text-xs sm:text-sm">
+              <thead className="text-left text-muted-foreground">
+                <tr>
+                  <th className="py-2 pr-3">Time</th>
+                  <th className="py-2 pr-3">Admin</th>
+                  <th className="py-2 pr-3">Action</th>
+                  <th className="py-2 pr-3">Target</th>
+                  <th className="py-2">Auth</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recentAuditLogs.map((log) => (
+                  <tr key={log.id} className="border-t border-border">
+                    <td className="py-2 pr-3 whitespace-nowrap text-muted-foreground">
+                      {formatDateTime(log.created_at)}
+                    </td>
+                    <td className="py-2 pr-3">{log.actor_email || "Admin"}</td>
+                    <td className="py-2 pr-3 font-mono text-xs">{log.action}</td>
+                    <td className="py-2 pr-3 font-mono text-xs text-muted-foreground">
+                      {log.target_type ? `${log.target_type}:${log.target_id.slice(0, 8)}` : "—"}
+                    </td>
+                    <td className="py-2 uppercase text-xs text-muted-foreground">{log.aal}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

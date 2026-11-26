@@ -1,8 +1,8 @@
-// Isomorphic validation, sanitization, and analytics helpers for Movie Room Android APK releases.
+// Isomorphic validation, sanitization, and analytics helpers for Movie Stream Android APK releases.
 // Safe to import in both browser components and server modules.
 
 export const ANDROID_APP_PACKAGE_NAME = "com.moviestream.app";
-export const DEFAULT_ANDROID_APP_NAME = "Movie Room";
+export const DEFAULT_ANDROID_APP_NAME = "Movie Stream";
 export const MAX_APK_FILE_SIZE_BYTES = 300 * 1024 * 1024; // 300 MB
 export const MIN_APK_FILE_SIZE_BYTES = 1024; // 1 KB minimum valid APK archive
 export const APK_MIME_TYPE = "application/vnd.android.package-archive";
@@ -11,10 +11,10 @@ export const APK_MIME_TYPE = "application/vnd.android.package-archive";
 export const APK_ZIP_MAGIC_BYTES = [0x50, 0x4b, 0x03, 0x04] as const;
 
 export const DEFAULT_INSTALLATION_INSTRUCTIONS = [
-  "1. Tap the Download for Android button to download the official Movie Room APK file.",
+  "1. Tap the Download for Android button to download the official Movie Stream APK file.",
   "2. Open the downloaded APK file from your browser downloads or your device Files app.",
   "3. If prompted, enable Install unknown apps for your browser or file manager in Android Settings.",
-  "4. Tap Install and open Movie Room once installation finishes.",
+  "4. Tap Install and open Movie Stream once installation finishes.",
 ].join("\n");
 
 export type AndroidAppRelease = {
@@ -223,11 +223,11 @@ export function formatReleaseDate(dateStr: string): string {
   });
 }
 
-/** Builds a clean download attachment filename such as `MovieRoom-v2.1.0.apk`. */
+/** Builds a clean download attachment filename such as `MovieStream-v2.1.0.apk`. */
 export function buildApkDownloadFilename(appName: string, versionName: string): string {
   const safeApp = (appName || DEFAULT_ANDROID_APP_NAME)
     .replace(/[^a-zA-Z0-9]+/g, "")
-    .slice(0, 32) || "MovieRoom";
+    .slice(0, 32) || "MovieStream";
   const safeVer = versionName.replace(/[^a-zA-Z0-9.-]+/g, "").slice(0, 24) || "latest";
   return `${safeApp}-v${safeVer}.apk`;
 }
@@ -243,7 +243,9 @@ export function isNewerAndroidVersion(latestVersionCode: number, clientVersionCo
 export function detectDownloadPlatform(userAgent: string | null | undefined): "android" | "ios" | "desktop" | "other" {
   const ua = (userAgent ?? "").toLowerCase();
   if (!ua) return "other";
-  if (ua.includes("android") || ua.includes("movieroomandroid")) return "android";
+  if (ua.includes("android") || ua.includes("moviestreamandroid") || ua.includes("movieroomandroid")) {
+    return "android";
+  }
   if (ua.includes("iphone") || ua.includes("ipad") || ua.includes("ios")) return "ios";
   if (ua.includes("windows") || ua.includes("macintosh") || ua.includes("linux") || ua.includes("x11")) {
     return "desktop";

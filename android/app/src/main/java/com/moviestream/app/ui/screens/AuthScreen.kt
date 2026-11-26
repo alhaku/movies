@@ -72,7 +72,7 @@ import com.moviestream.app.ui.viewmodel.AppViewModel
 import com.moviestream.app.util.Validators
 
 /**
- * Screen B: Movie Room Authentication (Sign In, Sign Up, Forgot Password).
+ * Screen B: Movie Stream Authentication (Sign In, Sign Up, Forgot Password).
  * Connects directly to `/api/mobile/auth` backed by Supabase Auth.
  */
 @Composable
@@ -137,7 +137,7 @@ fun AuthScreen(
             MovieStreamWordmark(fontSize = 34.sp)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = if (isRegister) "Create your Movie Room account" else "Sign in to stream movies & series",
+                text = if (isRegister) "Create your Movie Stream account" else "Sign in to stream movies & series",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MsTextSecondary,
                 textAlign = TextAlign.Center
@@ -431,7 +431,7 @@ fun AuthScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isRegister) "Already have an account? " else "New to Movie Room? ",
+                    text = if (isRegister) "Already have an account? " else "New to Movie Stream? ",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MsTextSecondary
                 )

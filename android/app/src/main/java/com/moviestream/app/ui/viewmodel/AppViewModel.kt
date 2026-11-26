@@ -56,15 +56,24 @@ data class AppUiState(
     val hasMoreMovies: Boolean = false,
     val isLoadingMoreMovies: Boolean = false,
     val selectedMovieGenre: String? = null,
+    val selectedMovieCategory: String? = null,
+    val selectedMovieVj: String? = null,
+    val selectedMovieYear: Int? = null,
     val selectedMovieSort: String = "latest",
     val browseSeries: List<SeriesDto> = emptyList(),
     val browseSeriesPage: Int = 1,
     val hasMoreSeries: Boolean = false,
     val isLoadingMoreSeries: Boolean = false,
+    val selectedSeriesGenre: String? = null,
+    val selectedSeriesVj: String? = null,
+    val selectedSeriesYear: Int? = null,
+    val selectedSeriesSort: String = "latest",
     val isSearching: Boolean = false,
     val searchMovies: List<MovieDto> = emptyList(),
     val searchSeries: List<SeriesDto> = emptyList(),
     val account: AccountResponse = AccountResponse(),
+    val isRedeemingPromo: Boolean = false,
+    val promoWelcomeDismissedLocally: Boolean = false,
     val watchlistIds: Set<String> = emptySet(),
     val downloads: List<LocalDownloadItem> = emptyList(),
     val paymentFlow: PaymentFlowState = PaymentFlowState(),
@@ -154,12 +163,21 @@ class AppViewModel(
             val cachedCatalog = repository.loadCachedCatalog()
             if (cachedCatalog != null) {
                 _uiState.update {
+                    val noMovieFilters = it.selectedMovieGenre == null &&
+                        it.selectedMovieCategory == null &&
+                        it.selectedMovieVj == null &&
+                        it.selectedMovieYear == null &&
+                        it.selectedMovieSort == "latest"
+                    val noSeriesFilters = it.selectedSeriesGenre == null &&
+                        it.selectedSeriesVj == null &&
+                        it.selectedSeriesYear == null &&
+                        it.selectedSeriesSort == "latest"
                     it.copy(
                         catalog = cachedCatalog,
-                        browseMovies = if (it.selectedMovieGenre == null) cachedCatalog.movies else it.browseMovies,
-                        browseSeries = cachedCatalog.series,
-                        hasMoreMovies = cachedCatalog.hasMoreMovies || cachedCatalog.totalMovies > cachedCatalog.movies.size,
-                        hasMoreSeries = cachedCatalog.hasMoreSeries || cachedCatalog.totalSeries > cachedCatalog.series.size
+                        browseMovies = if (noMovieFilters) cachedCatalog.movies else it.browseMovies,
+                        browseSeries = if (noSeriesFilters) cachedCatalog.series else it.browseSeries,
+                        hasMoreMovies = if (noMovieFilters) (cachedCatalog.hasMoreMovies || cachedCatalog.totalMovies > cachedCatalog.movies.size) else it.hasMoreMovies,
+                        hasMoreSeries = if (noSeriesFilters) (cachedCatalog.hasMoreSeries || cachedCatalog.totalSeries > cachedCatalog.series.size) else it.hasMoreSeries
                     )
                 }
             }
@@ -175,7 +193,7 @@ class AppViewModel(
                 }
             }
 
-            // 2. Sync live data from Movie Room backend (Vercel + Supabase + YoCinema)
+            // 2. Sync live data from Movie Stream backend
             val catalogJob = launch { refreshCatalog() }
             var loggedIn = false
             if (repository.isLoggedIn()) {
@@ -230,7 +248,7 @@ class AppViewModel(
                     )
                 }
                 if (manual && !hasNewer) {
-                    showMessage("Movie Room v${BuildConfig.VERSION_NAME} is up to date.")
+                    showMessage("Movie Stream v${BuildConfig.VERSION_NAME} is up to date.")
                 }
             }.onFailure {
                 _uiState.update { it.copy(isCheckingUpdate = false) }
@@ -277,15 +295,24 @@ class AppViewModel(
                     _uiState.update { state ->
                         val nextHasMoreMovies = data.hasMoreMovies || data.totalMovies > data.movies.size
                         val nextHasMoreSeries = data.hasMoreSeries || data.totalSeries > data.series.size
+                        val noMovieFilters = state.selectedMovieGenre == null &&
+                            state.selectedMovieCategory == null &&
+                            state.selectedMovieVj == null &&
+                            state.selectedMovieYear == null &&
+                            state.selectedMovieSort == "latest"
+                        val noSeriesFilters = state.selectedSeriesGenre == null &&
+                            state.selectedSeriesVj == null &&
+                            state.selectedSeriesYear == null &&
+                            state.selectedSeriesSort == "latest"
                         state.copy(
                             isLoadingCatalog = false,
                             catalog = data,
-                            browseMovies = if (state.selectedMovieGenre == null) data.movies else state.browseMovies,
-                            browseMoviesPage = if (state.selectedMovieGenre == null) 1 else state.browseMoviesPage,
-                            hasMoreMovies = if (state.selectedMovieGenre == null) nextHasMoreMovies else state.hasMoreMovies,
-                            browseSeries = data.series,
-                            browseSeriesPage = 1,
-                            hasMoreSeries = nextHasMoreSeries
+                            browseMovies = if (noMovieFilters) data.movies else state.browseMovies,
+                            browseMoviesPage = if (noMovieFilters) 1 else state.browseMoviesPage,
+                            hasMoreMovies = if (noMovieFilters) nextHasMoreMovies else state.hasMoreMovies,
+                            browseSeries = if (noSeriesFilters) data.series else state.browseSeries,
+                            browseSeriesPage = if (noSeriesFilters) 1 else state.browseSeriesPage,
+                            hasMoreSeries = if (noSeriesFilters) nextHasMoreSeries else state.hasMoreSeries
                         )
                     }
                 }
@@ -294,7 +321,7 @@ class AppViewModel(
                         state.copy(
                             isLoadingCatalog = false,
                             catalogError = if (state.catalog.movies.isEmpty()) {
-                                err.message ?: "Failed to load Movie Room catalogue"
+                                err.message ?: "Failed to load Movie Stream catalogue"
                             } else {
                                 null
                             }
@@ -316,14 +343,23 @@ class AppViewModel(
         }
     }
 
-    fun selectMovieGenre(genreSlug: String?) {
-        if (_uiState.value.selectedMovieGenre == genreSlug) return
-        val currentSort = _uiState.value.selectedMovieSort
-        if (genreSlug == null && currentSort == "latest") {
+    private fun fetchFilteredMovies(
+        genre: String?,
+        category: String?,
+        vj: String?,
+        year: Int?,
+        sort: String
+    ) {
+        val noFilters = genre == null && category == null && vj == null && year == null && sort == "latest"
+        if (noFilters) {
             val homeCatalog = _uiState.value.catalog
             _uiState.update {
                 it.copy(
                     selectedMovieGenre = null,
+                    selectedMovieCategory = null,
+                    selectedMovieVj = null,
+                    selectedMovieYear = null,
+                    selectedMovieSort = "latest",
                     browseMovies = homeCatalog.movies,
                     browseMoviesPage = 1,
                     hasMoreMovies = homeCatalog.hasMoreMovies || homeCatalog.totalMovies > homeCatalog.movies.size,
@@ -333,23 +369,27 @@ class AppViewModel(
             return
         }
 
-        val immediateLocal = if (genreSlug != null) {
+        val immediateLocal = if (genre != null && category == null && vj == null && year == null && sort == "latest") {
             val fromSection = _uiState.value.catalog.genreSections
-                .firstOrNull { it.slug.equals(genreSlug, ignoreCase = true) }
+                .firstOrNull { it.slug.equals(genre, ignoreCase = true) }
                 ?.movies
                 .orEmpty()
             fromSection.ifEmpty {
                 _uiState.value.catalog.movies.filter { m ->
-                    m.genres.any { it.slug.equals(genreSlug, ignoreCase = true) }
+                    m.genres.any { it.slug.equals(genre, ignoreCase = true) }
                 }
             }
         } else {
-            _uiState.value.catalog.movies
+            emptyList()
         }
 
         _uiState.update {
             it.copy(
-                selectedMovieGenre = genreSlug,
+                selectedMovieGenre = genre,
+                selectedMovieCategory = category,
+                selectedMovieVj = vj,
+                selectedMovieYear = year,
+                selectedMovieSort = sort,
                 browseMovies = immediateLocal,
                 browseMoviesPage = 1,
                 hasMoreMovies = true,
@@ -357,10 +397,23 @@ class AppViewModel(
             )
         }
         viewModelScope.launch {
-            repository.loadMoviesPage(page = 1, limit = 24, genre = genreSlug, sort = currentSort)
+            repository.loadMoviesPage(
+                page = 1,
+                limit = 24,
+                genre = genre,
+                category = category,
+                vj = vj,
+                year = year,
+                sort = sort
+            )
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedMovieGenre != genreSlug || state.selectedMovieSort != currentSort) {
+                        if (state.selectedMovieGenre != genre ||
+                            state.selectedMovieCategory != category ||
+                            state.selectedMovieVj != vj ||
+                            state.selectedMovieYear != year ||
+                            state.selectedMovieSort != sort
+                        ) {
                             return@update state
                         }
                         state.copy(
@@ -377,50 +430,38 @@ class AppViewModel(
         }
     }
 
-    fun selectMovieSort(sort: String) {
-        if (_uiState.value.selectedMovieSort == sort) return
-        val currentGenre = _uiState.value.selectedMovieGenre
-        if (currentGenre == null && sort == "latest") {
-            val homeCatalog = _uiState.value.catalog
-            _uiState.update {
-                it.copy(
-                    selectedMovieSort = sort,
-                    browseMovies = homeCatalog.movies,
-                    browseMoviesPage = 1,
-                    hasMoreMovies = homeCatalog.hasMoreMovies || homeCatalog.totalMovies > homeCatalog.movies.size,
-                    isLoadingMoreMovies = false
-                )
-            }
-            return
-        }
+    fun selectMovieGenre(genreSlug: String?) {
+        val s = _uiState.value
+        if (s.selectedMovieGenre == genreSlug) return
+        fetchFilteredMovies(genreSlug, s.selectedMovieCategory, s.selectedMovieVj, s.selectedMovieYear, s.selectedMovieSort)
+    }
 
-        _uiState.update {
-            it.copy(
-                selectedMovieSort = sort,
-                browseMoviesPage = 1,
-                hasMoreMovies = true,
-                isLoadingMoreMovies = true
-            )
-        }
-        viewModelScope.launch {
-            repository.loadMoviesPage(page = 1, limit = 24, genre = currentGenre, sort = sort)
-                .onSuccess { res ->
-                    _uiState.update { state ->
-                        if (state.selectedMovieGenre != currentGenre || state.selectedMovieSort != sort) {
-                            return@update state
-                        }
-                        state.copy(
-                            browseMovies = res.movies,
-                            browseMoviesPage = 1,
-                            hasMoreMovies = res.hasMoreMovies || res.totalMovies > res.movies.size,
-                            isLoadingMoreMovies = false
-                        )
-                    }
-                }
-                .onFailure {
-                    _uiState.update { it.copy(isLoadingMoreMovies = false, hasMoreMovies = false) }
-                }
-        }
+    fun selectMovieCategory(categorySlug: String?) {
+        val s = _uiState.value
+        if (s.selectedMovieCategory == categorySlug) return
+        fetchFilteredMovies(s.selectedMovieGenre, categorySlug, s.selectedMovieVj, s.selectedMovieYear, s.selectedMovieSort)
+    }
+
+    fun selectMovieVj(vjName: String?) {
+        val s = _uiState.value
+        if (s.selectedMovieVj == vjName) return
+        fetchFilteredMovies(s.selectedMovieGenre, s.selectedMovieCategory, vjName, s.selectedMovieYear, s.selectedMovieSort)
+    }
+
+    fun selectMovieYear(year: Int?) {
+        val s = _uiState.value
+        if (s.selectedMovieYear == year) return
+        fetchFilteredMovies(s.selectedMovieGenre, s.selectedMovieCategory, s.selectedMovieVj, year, s.selectedMovieSort)
+    }
+
+    fun selectMovieSort(sort: String) {
+        val s = _uiState.value
+        if (s.selectedMovieSort == sort) return
+        fetchFilteredMovies(s.selectedMovieGenre, s.selectedMovieCategory, s.selectedMovieVj, s.selectedMovieYear, sort)
+    }
+
+    fun clearMovieFilters() {
+        fetchFilteredMovies(null, null, null, null, "latest")
     }
 
     fun loadMoreMovies() {
@@ -428,14 +469,30 @@ class AppViewModel(
         if (snapshot.isLoadingMoreMovies || !snapshot.hasMoreMovies) return
         val nextPage = snapshot.browseMoviesPage + 1
         val genre = snapshot.selectedMovieGenre
+        val category = snapshot.selectedMovieCategory
+        val vj = snapshot.selectedMovieVj
+        val year = snapshot.selectedMovieYear
         val sort = snapshot.selectedMovieSort
 
         _uiState.update { it.copy(isLoadingMoreMovies = true) }
         viewModelScope.launch {
-            repository.loadMoviesPage(page = nextPage, limit = 24, genre = genre, sort = sort)
+            repository.loadMoviesPage(
+                page = nextPage,
+                limit = 24,
+                genre = genre,
+                category = category,
+                vj = vj,
+                year = year,
+                sort = sort
+            )
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedMovieGenre != genre || state.selectedMovieSort != sort) {
+                        if (state.selectedMovieGenre != genre ||
+                            state.selectedMovieCategory != category ||
+                            state.selectedMovieVj != vj ||
+                            state.selectedMovieYear != year ||
+                            state.selectedMovieSort != sort
+                        ) {
                             return@update state
                         }
                         val merged = (state.browseMovies + res.movies).distinctBy { it.id }
@@ -453,16 +510,130 @@ class AppViewModel(
         }
     }
 
+    private fun fetchFilteredSeries(
+        genre: String?,
+        vj: String?,
+        year: Int?,
+        sort: String
+    ) {
+        val noFilters = genre == null && vj == null && year == null && sort == "latest"
+        if (noFilters) {
+            val homeCatalog = _uiState.value.catalog
+            _uiState.update {
+                it.copy(
+                    selectedSeriesGenre = null,
+                    selectedSeriesVj = null,
+                    selectedSeriesYear = null,
+                    selectedSeriesSort = "latest",
+                    browseSeries = homeCatalog.series,
+                    browseSeriesPage = 1,
+                    hasMoreSeries = homeCatalog.hasMoreSeries || homeCatalog.totalSeries > homeCatalog.series.size,
+                    isLoadingMoreSeries = false
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                selectedSeriesGenre = genre,
+                selectedSeriesVj = vj,
+                selectedSeriesYear = year,
+                selectedSeriesSort = sort,
+                browseSeries = emptyList(),
+                browseSeriesPage = 1,
+                hasMoreSeries = true,
+                isLoadingMoreSeries = true
+            )
+        }
+        viewModelScope.launch {
+            repository.loadSeriesPage(
+                page = 1,
+                limit = 24,
+                genre = genre,
+                vj = vj,
+                year = year,
+                sort = sort
+            )
+                .onSuccess { res ->
+                    _uiState.update { state ->
+                        if (state.selectedSeriesGenre != genre ||
+                            state.selectedSeriesVj != vj ||
+                            state.selectedSeriesYear != year ||
+                            state.selectedSeriesSort != sort
+                        ) {
+                            return@update state
+                        }
+                        state.copy(
+                            browseSeries = res.series,
+                            browseSeriesPage = 1,
+                            hasMoreSeries = res.hasMoreSeries || res.totalSeries > res.series.size,
+                            isLoadingMoreSeries = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingMoreSeries = false, hasMoreSeries = false) }
+                }
+        }
+    }
+
+    fun selectSeriesGenre(genreSlug: String?) {
+        val s = _uiState.value
+        if (s.selectedSeriesGenre == genreSlug) return
+        fetchFilteredSeries(genreSlug, s.selectedSeriesVj, s.selectedSeriesYear, s.selectedSeriesSort)
+    }
+
+    fun selectSeriesVj(vjName: String?) {
+        val s = _uiState.value
+        if (s.selectedSeriesVj == vjName) return
+        fetchFilteredSeries(s.selectedSeriesGenre, vjName, s.selectedSeriesYear, s.selectedSeriesSort)
+    }
+
+    fun selectSeriesYear(year: Int?) {
+        val s = _uiState.value
+        if (s.selectedSeriesYear == year) return
+        fetchFilteredSeries(s.selectedSeriesGenre, s.selectedSeriesVj, year, s.selectedSeriesSort)
+    }
+
+    fun selectSeriesSort(sort: String) {
+        val s = _uiState.value
+        if (s.selectedSeriesSort == sort) return
+        fetchFilteredSeries(s.selectedSeriesGenre, s.selectedSeriesVj, s.selectedSeriesYear, sort)
+    }
+
+    fun clearSeriesFilters() {
+        fetchFilteredSeries(null, null, null, "latest")
+    }
+
     fun loadMoreSeries() {
         val snapshot = _uiState.value
         if (snapshot.isLoadingMoreSeries || !snapshot.hasMoreSeries) return
         val nextPage = snapshot.browseSeriesPage + 1
+        val genre = snapshot.selectedSeriesGenre
+        val vj = snapshot.selectedSeriesVj
+        val year = snapshot.selectedSeriesYear
+        val sort = snapshot.selectedSeriesSort
 
         _uiState.update { it.copy(isLoadingMoreSeries = true) }
         viewModelScope.launch {
-            repository.loadSeriesPage(page = nextPage, limit = 24)
+            repository.loadSeriesPage(
+                page = nextPage,
+                limit = 24,
+                genre = genre,
+                vj = vj,
+                year = year,
+                sort = sort
+            )
                 .onSuccess { res ->
                     _uiState.update { state ->
+                        if (state.selectedSeriesGenre != genre ||
+                            state.selectedSeriesVj != vj ||
+                            state.selectedSeriesYear != year ||
+                            state.selectedSeriesSort != sort
+                        ) {
+                            return@update state
+                        }
                         val merged = (state.browseSeries + res.series).distinctBy { it.id }
                         state.copy(
                             browseSeries = merged,
@@ -683,10 +854,56 @@ class AppViewModel(
                     watchlistIds = emptySet(),
                     referralDashboard = null,
                     myDevices = null,
-                    paymentFlow = PaymentFlowState()
+                    paymentFlow = PaymentFlowState(),
+                    promoWelcomeDismissedLocally = false
                 )
             }
             onDone()
+        }
+    }
+
+    fun redeemPromoCode(code: String, onResult: (Result<String>) -> Unit) {
+        val trimmed = code.trim().uppercase()
+        if (trimmed.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Please enter a promo code.")))
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRedeemingPromo = true) }
+            repository.redeemPromoCode(trimmed)
+                .onSuccess { res ->
+                    val message = res.message ?: "Promo code $trimmed redeemed successfully!"
+                    _uiState.update {
+                        it.copy(
+                            isRedeemingPromo = false,
+                            promoWelcomeDismissedLocally = true,
+                            snackbarMessage = message
+                        )
+                    }
+                    refreshAccount()
+                    onResult(Result.success(message))
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isRedeemingPromo = false) }
+                    onResult(Result.failure(err))
+                }
+        }
+    }
+
+    fun dismissPromoPopup() {
+        _uiState.update {
+            it.copy(
+                promoWelcomeDismissedLocally = true,
+                account = it.account.copy(
+                    promo = it.account.promo.copy(
+                        shouldShowWelcomePopup = false,
+                        onboardingStatus = "skipped"
+                    )
+                )
+            )
+        }
+        viewModelScope.launch {
+            repository.dismissPromoPopup()
         }
     }
 
@@ -848,6 +1065,9 @@ class AppViewModel(
                         }
                         refreshDownloads()
                         showMessage("Downloading \"${movie.title}\" to ${queued.safeLocationLabel}…")
+                    } else if (res.reason == "promo-expired") {
+                        showMessage(res.message ?: "Your promotional access has expired. Subscribe to download movies.")
+                        onRequireSubscription()
                     } else if (res.reason == "premium-required") {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
@@ -893,6 +1113,9 @@ class AppViewModel(
                         }
                         refreshDownloads()
                         showMessage("Downloading S${episode.seasonNumber}E${episode.episodeNumber} to ${queued.safeLocationLabel}…")
+                    } else if (res.reason == "promo-expired") {
+                        showMessage(res.message ?: "Your promotional access has expired. Subscribe to download episodes.")
+                        onRequireSubscription()
                     } else if (res.reason == "premium-required") {
                         showMessage("Active premium subscription required for downloads")
                         onRequireSubscription()
@@ -939,6 +1162,9 @@ class AppViewModel(
                     }
                     refreshDownloads()
                     showMessage("Retrying download for \"${item.title}\" to ${queued.safeLocationLabel}…")
+                } else if (res.reason == "promo-expired") {
+                    showMessage(res.message ?: "Your promotional access has expired. Subscribe to continue downloading.")
+                    onRequireSubscription()
                 } else if (res.reason == "premium-required") {
                     showMessage("Active premium subscription required for downloads")
                     onRequireSubscription()
@@ -1039,7 +1265,7 @@ class AppViewModel(
                             it.copy(
                                 paymentFlow = it.paymentFlow.copy(
                                     status = "successful",
-                                    message = "Payment verified! Your unlimited Movie Room subscription is now active."
+                                    message = "Payment verified! Your unlimited Movie Stream subscription is now active."
                                 )
                             )
                         }

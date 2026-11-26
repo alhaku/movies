@@ -39,8 +39,8 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextSecondary
 
 /**
- * Screen A: Movie Room Cinematic Splash Screen.
- * Animated Movie Room emblem and wordmark over a dark radial crimson stage,
+ * Screen A: Movie Stream Cinematic Splash Screen.
+ * Animated Movie Stream emblem and wordmark over a dark radial crimson stage,
  * verifying stored authentication session and pre-hydrating the catalogue.
  */
 @Composable
@@ -114,7 +114,7 @@ fun SplashScreen(
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Preparing Movie Room…",
+                text = "Preparing Movie Stream…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MsTextSecondary
             )

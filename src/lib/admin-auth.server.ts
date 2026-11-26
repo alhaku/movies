@@ -1,0 +1,219 @@
+// Centralized server-side Admin RBAC, MFA (AAL2) enforcement, and privileged action audit logging.
+// SECURITY: Never import in client/browser code. Always runs server-side after requireSupabaseAuth.
+
+import { getRequest } from "@tanstack/react-start/server";
+import { getServerEnv, redactSecretsFromText } from "./env.server";
+import { logSecurityEvent } from "./security-log.server";
+import { resolveServerSupabaseConfig } from "./supabase-url.server";
+
+export type AdminAuthContext = {
+  userId: string;
+  claims?: {
+    email?: unknown;
+    aal?: unknown;
+    amr?: unknown;
+  };
+};
+
+export type AdminSessionStatus = {
+  isAdmin: boolean;
+  userId: string;
+  email: string;
+  aal: "aal1" | "aal2";
+  hasVerifiedMfa: boolean;
+  mfaRequired: boolean;
+  mfaPolicyEnforced: boolean;
+  mfaSupported: boolean;
+};
+
+export function isAdminMfaPolicyEnforced(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = getServerEnv("REQUIRE_ADMIN_MFA", env)?.toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function maskIpHint(rawIp: string | null | undefined): string {
+  const ip = rawIp?.trim();
+  if (!ip) return "";
+  if (ip.includes(".")) {
+    const parts = ip.split(".");
+    if (parts.length === 4) {
+      return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+    }
+  }
+  if (ip.includes(":")) {
+    const parts = ip.split(":");
+    return `${parts.slice(0, 3).join(":")}::/48`;
+  }
+  return "";
+}
+
+function sanitizeMetadata(meta?: Record<string, unknown>): Record<string, unknown> {
+  if (!meta) return {};
+  try {
+    const serialized = JSON.stringify(meta);
+    const redacted = redactSecretsFromText(serialized);
+    return JSON.parse(redacted) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+export async function inspectAdminSession(ctx: AdminAuthContext): Promise<AdminSessionStatus> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: isAdminFlag, error: roleErr } = await supabaseAdmin.rpc("has_role", {
+    _user_id: ctx.userId,
+    _role: "admin",
+  });
+
+  const isAdmin = !roleErr && isAdminFlag === true;
+  const email = typeof ctx.claims?.email === "string" ? ctx.claims.email : "";
+  const aal: "aal1" | "aal2" = ctx.claims?.aal === "aal2" ? "aal2" : "aal1";
+  const cfg = resolveServerSupabaseConfig();
+  const mfaSupported = Boolean(cfg.url && cfg.publishableKey);
+  const mfaPolicyEnforced = isAdminMfaPolicyEnforced();
+
+  let hasVerifiedMfa = false;
+  if (isAdmin && mfaSupported && typeof supabaseAdmin.auth?.admin?.getUserById === "function") {
+    try {
+      const userRes = await supabaseAdmin.auth.admin.getUserById(ctx.userId);
+      const factors = userRes.data?.user?.factors ?? [];
+      hasVerifiedMfa = factors.some((f) => f.status === "verified");
+    } catch {
+      // If MFA factor lookup fails transiently, do not crash; enforce AAL2 if policy demands it
+      hasVerifiedMfa = false;
+    }
+  }
+
+  const mfaRequired =
+    isAdmin &&
+    mfaSupported &&
+    aal !== "aal2" &&
+    (hasVerifiedMfa || mfaPolicyEnforced);
+
+  return {
+    isAdmin,
+    userId: ctx.userId,
+    email,
+    aal,
+    hasVerifiedMfa,
+    mfaRequired,
+    mfaPolicyEnforced,
+    mfaSupported,
+  };
+}
+
+/**
+ * Enforces server-side Admin RBAC and MFA (AAL2) verification on every admin server function.
+ * Throws "Forbidden" if the caller is not an admin, or "MFA_REQUIRED: ..." if MFA step-up is needed.
+ */
+export async function requireAdminAccess(
+  ctx: AdminAuthContext,
+  options?: { allowMfaSetup?: boolean },
+): Promise<AdminSessionStatus> {
+  let req: Request | null = null;
+  try {
+    req = getRequest();
+  } catch {
+    req = null;
+  }
+
+  const status = await inspectAdminSession(ctx);
+  if (!status.isAdmin) {
+    logSecurityEvent({
+      event: "auth.forbidden",
+      severity: "high",
+      request: req,
+      userId: ctx.userId,
+      statusCode: 403,
+      reason: "non_admin_access_attempt",
+    });
+    throw new Error("Forbidden: Admin access required");
+  }
+  if (!options?.allowMfaSetup && status.mfaRequired) {
+    logSecurityEvent({
+      event: "admin.mfa_required",
+      severity: "warn",
+      request: req,
+      userId: ctx.userId,
+      statusCode: 403,
+      reason: "admin_aal2_required",
+    });
+    throw new Error(
+      "MFA_REQUIRED: Multi-factor authentication verification is required for admin actions.",
+    );
+  }
+  return status;
+}
+
+export type AdminAuditInput = {
+  actor: Pick<AdminSessionStatus, "userId" | "email" | "aal">;
+  action: string;
+  targetType?: string;
+  targetId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+/**
+ * Records a privileged admin action to the immutable `public.admin_audit_logs` table.
+ * Redacts secrets from metadata and fails safely without breaking the underlying action
+ * if the audit table has not been migrated yet.
+ */
+export async function logAdminAction(input: AdminAuditInput): Promise<void> {
+  let ipHint = "";
+  let userAgent = "";
+  try {
+    const req = getRequest();
+    const rawIp =
+      req?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req?.headers.get("x-real-ip")?.trim() ||
+      "";
+    ipHint = maskIpHint(rawIp);
+    userAgent = (req?.headers.get("user-agent") ?? "").slice(0, 240);
+  } catch {
+    // Non-request context (e.g. unit tests)
+  }
+
+  try {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const row = {
+      actor_user_id: input.actor.userId,
+      actor_email: input.actor.email || "",
+      action: input.action.slice(0, 120),
+      target_type: (input.targetType ?? "").slice(0, 80),
+      target_id: (input.targetId ?? "").slice(0, 120),
+      metadata: sanitizeMetadata(input.metadata),
+      ip_hint: ipHint,
+      user_agent: userAgent,
+      aal: input.actor.aal,
+    };
+    // Cast through unknown because admin_audit_logs is added via Phase 1 SQL migration
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (supabaseAdmin as any).from("admin_audit_logs").insert(row);
+  } catch {
+    // Never fail an admin operation solely because the audit migration is pending
+  }
+
+  let req: Request | null = null;
+  try {
+    req = getRequest();
+  } catch {
+    req = null;
+  }
+  const isRoleChange = /role/i.test(input.action);
+  logSecurityEvent({
+    event: isRoleChange ? "admin.role_changed" : "admin.action",
+    severity: isRoleChange ? "high" : "info",
+    request: req,
+    userId: input.actor.userId,
+    statusCode: 200,
+    reason: input.action,
+    details: {
+      targetType: input.targetType ?? "",
+      targetId: input.targetId ?? "",
+      aal: input.actor.aal,
+      ...(input.metadata ?? {}),
+    },
+  });
+}

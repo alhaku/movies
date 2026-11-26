@@ -20,15 +20,15 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-// Configure the deployed Movie Room backend URL via -PMOVIEROOM_API_BASE_URL=...,
-// -PMOVIESTREAM_API_BASE_URL=..., or android/local.properties
-val rawApiBaseUrl: String = (project.findProperty("MOVIEROOM_API_BASE_URL") as String?)
+// Configure the deployed Movie Stream backend URL via -PMOVIESTREAM_API_BASE_URL=...,
+// -PMOVIEROOM_API_BASE_URL=..., or android/local.properties
+val rawApiBaseUrl: String = (project.findProperty("MOVIESTREAM_API_BASE_URL") as String?)
     ?.takeIf { it.isNotBlank() }
-    ?: (project.findProperty("MOVIESTREAM_API_BASE_URL") as String?)
+    ?: (project.findProperty("MOVIEROOM_API_BASE_URL") as String?)
         ?.takeIf { it.isNotBlank() }
-    ?: localProperties.getProperty("MOVIEROOM_API_BASE_URL")?.takeIf { it.isNotBlank() }
     ?: localProperties.getProperty("MOVIESTREAM_API_BASE_URL")?.takeIf { it.isNotBlank() }
-    ?: "https://movie-room-2.vercel.app"
+    ?: localProperties.getProperty("MOVIEROOM_API_BASE_URL")?.takeIf { it.isNotBlank() }
+    ?: "https://moviestream.uk"
 
 val apiBaseUrl: String = rawApiBaseUrl.trim().trimEnd('/').replace("\"", "")
 
@@ -40,8 +40,8 @@ android {
         applicationId = "com.moviestream.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -1,18 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getPublicSiteOrigin } from "@/lib/env.server";
+import { getPublicSiteOrigin, sanitizeServerError } from "@/lib/env.server";
+import { buildStrictCorsHeaders } from "@/lib/http-security.server";
+import {
+  buildRateLimitedResponse,
+  checkRateLimit,
+  getClientIpAddress,
+} from "@/lib/rate-limit.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
+import { MobilePaymentsBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 import {
   mobileJson,
   mobileOptions,
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
-
-type PaymentActionBody = {
-  action?: "initiate" | "status" | "cancel";
-  planCode?: string;
-  phone?: string;
-  paymentId?: string;
-};
 
 export const Route = createFileRoute("/api/mobile/payments")({
   server: {
@@ -24,17 +24,35 @@ export const Route = createFileRoute("/api/mobile/payments")({
           return mobileJson({ error: "Authentication required" }, 401, request);
         }
 
-        let body: PaymentActionBody = {};
-        try {
-          body = (await request.json()) as PaymentActionBody;
-        } catch {
-          return mobileJson({ error: "Invalid JSON body" }, 400, request);
-        }
+        const parsed = await parseStrictJsonBody(request, MobilePaymentsBodySchema);
+        if (!parsed.ok) return parsed.response;
+        const body = parsed.data;
 
+        const clientIp = getClientIpAddress(request);
+        const corsHeaders = buildStrictCorsHeaders(request, ["POST", "OPTIONS"]);
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
         if (body.action === "initiate") {
-          const phone = normaliseUgPhone(body.phone ?? "");
+          const [ipLimit, userLimit] = await Promise.all([
+            checkRateLimit("payment_initiate_ip", clientIp),
+            checkRateLimit("payment_initiate_user", authUser.userId),
+          ]);
+          if (!ipLimit.allowed) {
+            return buildRateLimitedResponse(
+              ipLimit,
+              corsHeaders,
+              "Too many payment attempts from this network. Please wait before trying again.",
+            );
+          }
+          if (!userLimit.allowed) {
+            return buildRateLimitedResponse(
+              userLimit,
+              corsHeaders,
+              "Too many payment attempts on this account. Please wait a few minutes before retrying.",
+            );
+          }
+
+          const phone = normaliseUgPhone(body.phone);
           if (!phone) {
             return mobileJson(
               { error: "Enter a valid MTN or Airtel Uganda number, e.g. 0772 123456" },
@@ -55,7 +73,7 @@ export const Route = createFileRoute("/api/mobile/payments")({
           const { data: plan } = await supabaseAdmin
             .from("subscription_plans")
             .select("*")
-            .eq("code", (body.planCode ?? "").trim())
+            .eq("code", body.planCode)
             .eq("active", true)
             .maybeSingle();
           if (!plan) {
@@ -99,13 +117,13 @@ export const Route = createFileRoute("/api/mobile/payments")({
               })
               .eq("id", payment.id);
           } catch (e) {
-            const msg = e instanceof Error ? e.message : "Payment request failed";
+            const msg = sanitizeServerError(e, "Payment request failed");
             const raw = e instanceof MarzPayError ? e.raw : null;
             await supabaseAdmin
               .from("payments")
               .update({ status: "failed", failure_reason: msg, raw })
               .eq("id", payment.id);
-            return mobileJson({ error: msg }, 400, request);
+            return mobileJson({ error: "Payment request could not be completed. Please try again." }, 400, request);
           }
 
           return mobileJson(
@@ -122,9 +140,12 @@ export const Route = createFileRoute("/api/mobile/payments")({
         }
 
         if (body.action === "status") {
-          if (!body.paymentId) {
-            return mobileJson({ error: "paymentId is required" }, 400, request);
+          const statusLimit = await checkRateLimit("payment_status", `${clientIp}:${authUser.userId}`);
+          if (!statusLimit.allowed) {
+            return buildRateLimitedResponse(statusLimit, corsHeaders);
           }
+
+          // Strict ownership verification (prevents IDOR across users' payment records)
           const { data: p } = await supabaseAdmin
             .from("payments")
             .select("id, user_id, status, failure_reason")

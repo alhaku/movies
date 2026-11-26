@@ -10,7 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -21,6 +23,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.moviestream.app.ui.components.BottomTab
 import com.moviestream.app.ui.components.MovieStreamBottomBar
+import com.moviestream.app.ui.components.WelcomePromoDialog
 import com.moviestream.app.ui.screens.AuthScreen
 import com.moviestream.app.ui.screens.DownloadsScreen
 import com.moviestream.app.ui.screens.HomeScreen
@@ -149,12 +152,21 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         onOpenPlans = { navController.navigate(Routes.PLANS) },
                         onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
                         onSeeAllMovies = {
-                            viewModel.selectMovieGenre(null)
+                            viewModel.clearMovieFilters()
                             navController.navigate(Routes.MOVIES)
                         },
-                        onSeeAllSeries = { navController.navigate(Routes.SERIES) },
+                        onSeeAllSeries = {
+                            viewModel.clearSeriesFilters()
+                            navController.navigate(Routes.SERIES)
+                        },
                         onSeeCategory = { genreSlug ->
+                            viewModel.clearMovieFilters()
                             viewModel.selectMovieGenre(genreSlug)
+                            navController.navigate(Routes.MOVIES)
+                        },
+                        onSeeVj = { vjName ->
+                            viewModel.clearMovieFilters()
+                            viewModel.selectMovieVj(vjName)
                             navController.navigate(Routes.MOVIES)
                         },
                         onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
@@ -340,5 +352,28 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                 }
             }
         }
+    }
+
+    // One-time Welcome Promo Code popup after registration (manual entry only; never auto-applies WIRELESS)
+    if (
+        state.isAuthenticated &&
+        state.account.promo.shouldShowWelcomePopup &&
+        !state.promoWelcomeDismissedLocally &&
+        currentRoute == Routes.HOME
+    ) {
+        var promoError by remember { mutableStateOf<String?>(null) }
+        WelcomePromoDialog(
+            isSubmitting = state.isRedeemingPromo,
+            errorMessage = promoError,
+            onRedeem = { code ->
+                promoError = null
+                viewModel.redeemPromoCode(code) { res ->
+                    res.onFailure { err ->
+                        promoError = err.message ?: "Could not redeem promo code."
+                    }
+                }
+            },
+            onSkip = { viewModel.dismissPromoPopup() }
+        )
     }
 }

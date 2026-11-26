@@ -7,9 +7,25 @@ import { normaliseUgPhone } from "./subscription-rules";
 export const initiatePayment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
-    z.object({ planCode: z.string().trim().min(1).max(40), phone: z.string().trim().min(9).max(25) }).parse(d),
+    z
+      .object({ planCode: z.string().trim().min(1).max(40), phone: z.string().trim().min(9).max(25) })
+      .strict()
+      .parse(d),
   )
   .handler(async ({ data, context }) => {
+    const { assertServerFnRateLimit, getClientIpAddress } = await import("./rate-limit.server");
+    const ip = getClientIpAddress(getRequest());
+    await assertServerFnRateLimit(
+      "payment_initiate_ip",
+      ip,
+      "Too many payment attempts from this network. Please try again in a few minutes.",
+    );
+    await assertServerFnRateLimit(
+      "payment_initiate_user",
+      context.userId,
+      "Too many payment attempts. Please wait a few minutes before retrying.",
+    );
+
     const phone = normaliseUgPhone(data.phone);
     if (!phone) throw new Error("Enter a valid MTN or Airtel Uganda number, e.g. 0772 123456");
     const { MarzPayError, marzCollect, marzpayConfigured } = await import("./marzpay.server");
@@ -82,10 +98,21 @@ export const initiatePayment = createServerFn({ method: "POST" })
 
 export const checkPayment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) => z.object({ paymentId: z.string().uuid() }).parse(d))
+  .inputValidator((d: unknown) => z.object({ paymentId: z.string().uuid() }).strict().parse(d))
   .handler(async ({ data, context }) => {
-    // RLS: user can only see their own payment
-    const { data: p } = await context.supabase.from("payments").select("id,status,failure_reason").eq("id", data.paymentId).maybeSingle();
+    const { assertServerFnRateLimit } = await import("./rate-limit.server");
+    await assertServerFnRateLimit(
+      "payment_status",
+      context.userId,
+      "Too many payment status checks. Please wait a moment.",
+    );
+    // RLS + explicit user_id ownership check: user can only see their own payment
+    const { data: p } = await context.supabase
+      .from("payments")
+      .select("id,status,failure_reason")
+      .eq("id", data.paymentId)
+      .eq("user_id", context.userId)
+      .maybeSingle();
     if (!p) throw new Error("Payment not found");
     if (p.status !== "pending") return { status: p.status, reason: p.failure_reason };
     const { settlePayment } = await import("./payment-settle.server");

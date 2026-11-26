@@ -216,9 +216,190 @@ export const EXPECTED_ENV_VARS = [
   "R2_PUBLIC_URL",
   "PUBLIC_SITE_URL",
   "CRON_SECRET",
+  "REQUIRE_ADMIN_MFA",
 ] as const;
 
 export type ExpectedEnvVar = (typeof EXPECTED_ENV_VARS)[number];
+
+/**
+ * Server-only secret environment variables that MUST NEVER appear in client bundles,
+ * API responses, or server logs.
+ */
+export const SENSITIVE_SERVER_ENV_VARS = [
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "DATABASE_URL",
+  "YOCINEMA_API_KEY",
+  "MARZPAY_API_KEY",
+  "MARZPAY_API_SECRET",
+  "MARZPAY_WEBHOOK_SECRET",
+  "BUNNY_STREAM_API_KEY",
+  "BUNNY_STREAM_TOKEN_AUTH_KEY",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "CRON_SECRET",
+  "CRON_SECRET_PREVIOUS",
+  "UPSTASH_REDIS_REST_TOKEN",
+  "MUNOWATCH_TICKET_SECRET",
+  "PLAYBACK_TICKET_SECRET",
+  "DOWNLOAD_TICKET_SECRET",
+  "DEVICE_TOKEN_SECRET",
+  "LOCAL_AUTH_SECRET",
+] as const;
+
+export class MissingServerEnvError extends Error {
+  readonly missingVars: readonly string[];
+
+  constructor(missingVars: string[]) {
+    const safeList = missingVars.filter((v) => /^[A-Z0-9_]+$/i.test(v));
+    super(
+      safeList.length === 1
+        ? `Required server environment variable is not configured: ${safeList[0]}`
+        : `Required server environment variables are not configured: ${safeList.join(", ")}`,
+    );
+    this.name = "MissingServerEnvError";
+    this.missingVars = safeList;
+  }
+}
+
+/**
+ * Reads a required server-side environment variable or throws a safe MissingServerEnvError
+ * that names only the missing variable and never leaks any secret values.
+ */
+export function requireServerEnv(
+  name: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const value = getServerEnv(name, env);
+  if (!value) {
+    throw new MissingServerEnvError([name]);
+  }
+  return value;
+}
+
+/**
+ * Asserts that all listed server-side environment variables are present and non-empty.
+ */
+export function assertRequiredServerEnv(
+  names: readonly string[],
+  env: Record<string, string | undefined> = process.env,
+): void {
+  const missing: string[] = [];
+  for (const name of names) {
+    if (!getServerEnv(name, env)) {
+      missing.push(name);
+    }
+  }
+  if (missing.length > 0) {
+    throw new MissingServerEnvError(missing);
+  }
+}
+
+function looksLikePrivilegedSupabaseKey(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^sb_secret_/i.test(trimmed)) return true;
+  const parts = trimmed.split(".");
+  if (parts.length === 3 && parts[1]) {
+    try {
+      const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+      const payload = JSON.parse(Buffer.from(padded, "base64").toString("utf8")) as {
+        role?: unknown;
+      };
+      if (payload.role === "service_role") return true;
+    } catch {
+      // not a JWT
+    }
+  }
+  return false;
+}
+
+/**
+ * Verifies that no `VITE_*` client-exposed environment variable contains a server secret
+ * or privileged Supabase service-role key. Throws a safe error naming only the offending key.
+ */
+export function assertNoClientSecretLeak(
+  env: Record<string, string | undefined> = process.env,
+): void {
+  if (env === process.env) {
+    ensureLocalEnvLoaded();
+  }
+  const secretValues = new Set<string>();
+  for (const key of SENSITIVE_SERVER_ENV_VARS) {
+    const val = env[key]?.trim();
+    if (val && val.length >= 12) {
+      secretValues.add(val);
+    }
+  }
+
+  for (const [key, rawVal] of Object.entries(env)) {
+    if (!key.startsWith("VITE_")) continue;
+    const val = rawVal?.trim();
+    if (!val) continue;
+    if (looksLikePrivilegedSupabaseKey(val)) {
+      throw new Error(
+        `Security misconfiguration: client-exposed variable ${key} contains a privileged secret key. Move it to server-only environment variables.`,
+      );
+    }
+    if (secretValues.has(val)) {
+      throw new Error(
+        `Security misconfiguration: client-exposed variable ${key} mirrors a server-only secret. Remove the secret from client variables.`,
+      );
+    }
+  }
+}
+
+const TOKEN_PATTERNS: Array<{ re: RegExp; replace: string }> = [
+  { re: /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, replace: "Bearer [REDACTED]" },
+  { re: /Basic\s+[A-Za-z0-9+/]+=*/gi, replace: "Basic [REDACTED]" },
+  { re: /\bsb_secret_[A-Za-z0-9_-]+/g, replace: "[REDACTED_SECRET_KEY]" },
+  { re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, replace: "[REDACTED_JWT]" },
+  { re: /postgres(?:ql)?:\/\/[^/\s@]+@/gi, replace: "postgresql://[REDACTED]@" },
+  { re: /([?&](?:token|api_key|apikey|key|secret|password|access_token|refresh_token)=)[^&\s]+/gi, replace: "$1[REDACTED]" },
+];
+
+/**
+ * Redacts configured server secrets, JWTs, auth headers, and DB credentials from any text
+ * before writing logs or returning error messages.
+ */
+export function redactSecretsFromText(
+  text: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (!text) return text;
+  let output = text;
+
+  for (const key of SENSITIVE_SERVER_ENV_VARS) {
+    const secret = env[key]?.trim();
+    if (secret && secret.length >= 8 && output.includes(secret)) {
+      output = output.split(secret).join("[REDACTED]");
+    }
+  }
+
+  for (const { re, replace } of TOKEN_PATTERNS) {
+    output = output.replace(re, replace);
+  }
+
+  return output;
+}
+
+/**
+ * Produces a safe, redacted error message suitable for server logs or API error responses.
+ */
+export function sanitizeServerError(
+  error: unknown,
+  fallback = "An internal server error occurred.",
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : fallback;
+  const cleaned = redactSecretsFromText(raw, env).trim();
+  return cleaned || fallback;
+}
 
 /**
  * Reads and normalizes the optional `BUNNY_CDN_URL` Pull Zone origin on the server.

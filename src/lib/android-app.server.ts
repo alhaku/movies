@@ -35,7 +35,7 @@ const LATEST_RELEASE_CACHE_KEY = "public:android-app:latest";
 export const ANDROID_APP_SETUP_SQL = `-- Run once in Supabase SQL Editor if DATABASE_URL is not configured for auto-setup:
 CREATE TABLE IF NOT EXISTS public.android_app_releases (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  app_name text NOT NULL DEFAULT 'Movie Room',
+  app_name text NOT NULL DEFAULT 'Movie Stream',
   version_name text NOT NULL,
   version_code integer NOT NULL CHECK (version_code > 0),
   apk_file_url text NOT NULL DEFAULT '',
@@ -70,6 +70,24 @@ CREATE INDEX IF NOT EXISTS idx_android_apk_downloads_time
   ON public.android_apk_downloads (downloaded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_android_apk_downloads_release
   ON public.android_apk_downloads (release_id);
+
+ALTER TABLE public.android_app_releases ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.android_app_releases FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.android_app_releases TO anon, authenticated;
+GRANT ALL ON TABLE public.android_app_releases TO service_role;
+DROP POLICY IF EXISTS "Public read published android releases" ON public.android_app_releases;
+CREATE POLICY "Public read published android releases"
+  ON public.android_app_releases FOR SELECT
+  USING (is_published = true OR public.has_role(auth.uid(), 'admin'));
+
+ALTER TABLE public.android_apk_downloads ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.android_apk_downloads FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.android_apk_downloads TO authenticated;
+GRANT ALL ON TABLE public.android_apk_downloads TO service_role;
+DROP POLICY IF EXISTS "Admins read apk downloads" ON public.android_apk_downloads;
+CREATE POLICY "Admins read apk downloads"
+  ON public.android_apk_downloads FOR SELECT TO authenticated
+  USING (public.has_role(auth.uid(), 'admin'));
 
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('android-apks', 'android-apks', false)
@@ -326,9 +344,19 @@ function mapReleaseRow(row: Record<string, unknown>): AndroidAppRelease {
       ? rawProvider
       : "supabase";
 
+  const rawAppName = String(row["app_name"] ?? "").trim();
+  const normalizedAppName =
+    !rawAppName || /^movie\s*room$/i.test(rawAppName) ? DEFAULT_ANDROID_APP_NAME : rawAppName;
+  const normalizedNotes = String(row["release_notes"] ?? "").replace(/Movie\s+Room/gi, DEFAULT_ANDROID_APP_NAME);
+  const normalizedInstructions =
+    (String(row["installation_instructions"] ?? "") || DEFAULT_INSTALLATION_INSTRUCTIONS).replace(
+      /Movie\s+Room/gi,
+      DEFAULT_ANDROID_APP_NAME,
+    );
+
   return {
     id: String(row["id"] ?? ""),
-    app_name: String(row["app_name"] ?? DEFAULT_ANDROID_APP_NAME),
+    app_name: normalizedAppName,
     version_name: String(row["version_name"] ?? ""),
     version_code: Number(row["version_code"] ?? 0),
     apk_file_url: String(row["apk_file_url"] ?? ""),
@@ -336,10 +364,9 @@ function mapReleaseRow(row: Record<string, unknown>): AndroidAppRelease {
     apk_storage_provider: provider,
     apk_file_name: String(row["apk_file_name"] ?? ""),
     apk_file_size: Number(row["apk_file_size"] ?? 0),
-    release_notes: String(row["release_notes"] ?? ""),
+    release_notes: normalizedNotes,
     release_date: releaseDate,
-    installation_instructions:
-      String(row["installation_instructions"] ?? "") || DEFAULT_INSTALLATION_INSTRUCTIONS,
+    installation_instructions: normalizedInstructions,
     is_published: Boolean(row["is_published"]),
     is_latest: Boolean(row["is_latest"]),
     created_at:

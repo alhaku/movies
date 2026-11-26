@@ -19,21 +19,13 @@ import {
 } from "./referrals.server";
 
 type AdminCheckContext = {
-  supabase: {
-    rpc: (
-      fn: "has_role",
-      args: { _user_id: string; _role: "admin" },
-    ) => PromiseLike<{ data: boolean | null }>;
-  };
   userId: string;
+  claims?: { email?: unknown; aal?: unknown; amr?: unknown };
 };
 
-async function assertAdmin(ctx: AdminCheckContext): Promise<void> {
-  const { data } = await ctx.supabase.rpc("has_role", {
-    _user_id: ctx.userId,
-    _role: "admin",
-  });
-  if (!data) throw new Error("Forbidden");
+async function assertAdmin(ctx: AdminCheckContext) {
+  const { requireAdminAccess } = await import("./admin-auth.server");
+  return requireAdminAccess(ctx);
 }
 
 /** Public: validate a referral code shown on `/register?ref=...` without exposing private user data. */
@@ -79,18 +71,25 @@ export const requestReferralWithdrawalFn = createServerFn({ method: "POST" })
       .object({
         amount: z.number().int().positive(),
         paymentNetwork: z.enum(["MTN", "AIRTEL"]),
-        phoneNumber: z.string().min(9).max(24),
+        phoneNumber: z.string().trim().min(9).max(24),
       })
+      .strict()
       .parse(d),
   )
-  .handler(async ({ data, context }) =>
-    requestReferralWithdrawalServer({
+  .handler(async ({ data, context }) => {
+    const { assertServerFnRateLimit } = await import("./rate-limit.server");
+    await assertServerFnRateLimit(
+      "referral_withdraw",
+      context.userId,
+      "Too many withdrawal requests. Please wait before submitting another.",
+    );
+    return requestReferralWithdrawalServer({
       userId: context.userId,
       amount: data.amount,
       paymentNetwork: data.paymentNetwork,
       phoneNumber: data.phoneNumber,
-    }),
-  );
+    });
+  });
 
 /** Admin: load Referral Management analytics, settings, transactions, withdrawals, and audit logs. */
 export const getAdminReferralsDataFn = createServerFn({ method: "POST" })
@@ -128,8 +127,17 @@ export const updateReferralSettingsFn = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return updateReferralSettingsServer(context.userId, data);
+    const actor = await assertAdmin(context);
+    const res = await updateReferralSettingsServer(context.userId, data);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.referrals.update_settings",
+      targetType: "referral_settings",
+      targetId: "default",
+      metadata: data,
+    });
+    return res;
   });
 
 /** Admin: approve, reject, or reverse a referral reward transaction with an audit log record. */
@@ -145,13 +153,22 @@ export const adminUpdateReferralRewardFn = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return adminUpdateReferralRewardServer({
+    const actor = await assertAdmin(context);
+    const res = await adminUpdateReferralRewardServer({
       adminUserId: context.userId,
       rewardId: data.rewardId,
       action: data.action,
       reason: data.reason,
     });
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: `admin.referrals.reward_${data.action}`,
+      targetType: "referral_reward",
+      targetId: data.rewardId,
+      metadata: { reason: data.reason ?? "" },
+    });
+    return res;
   });
 
 /** Admin: process a withdrawal request (Approved, Processing, Paid with MoMo reference, or Rejected with reason). */
@@ -168,12 +185,21 @@ export const adminUpdateWithdrawalFn = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return adminUpdateWithdrawalServer({
+    const actor = await assertAdmin(context);
+    const res = await adminUpdateWithdrawalServer({
       adminUserId: context.userId,
       withdrawalId: data.withdrawalId,
       status: data.status,
       transactionReference: data.transactionReference,
       adminNotes: data.adminNotes,
     });
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: `admin.referrals.withdrawal_${data.status}`,
+      targetType: "referral_withdrawal",
+      targetId: data.withdrawalId,
+      metadata: { transactionReference: data.transactionReference ?? "" },
+    });
+    return res;
   });

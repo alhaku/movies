@@ -1,9 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  deleteAdminEpisodeFn,
+  deleteAdminSeriesFn,
+  saveAdminEpisodeFn,
+  saveAdminSeriesFn,
+} from "@/lib/admin.functions";
 import { invalidateCatalogClientAndServer, seriesListQuery } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
@@ -64,6 +71,10 @@ const emptyEpisodeVideo: VideoValue = {
 
 function AdminSeries() {
   const qc = useQueryClient();
+  const saveSeriesServer = useServerFn(saveAdminSeriesFn);
+  const deleteSeriesServer = useServerFn(deleteAdminSeriesFn);
+  const saveEpisodeServer = useServerFn(saveAdminEpisodeFn);
+  const deleteEpisodeServer = useServerFn(deleteAdminEpisodeFn);
   const { data: list = [], isLoading } = useQuery(seriesListQuery());
   const [sel, setSel] = useState<string | null>(null);
   const [sf, setSf] = useState<SForm | null>(null);
@@ -105,10 +116,7 @@ function AdminSeries() {
         trailer_url: f.trailer_url,
         is_featured: f.is_featured,
       };
-      const r = f.id
-        ? await supabase.from("series").update(row).eq("id", f.id)
-        : await supabase.from("series").insert(row);
-      if (r.error) throw r.error;
+      await saveSeriesServer({ data: { ...(f.id ? { id: f.id } : {}), row } });
     },
     onSuccess: () => {
       toast.success("Series saved");
@@ -120,14 +128,14 @@ function AdminSeries() {
 
   const delSeries = useMutation({
     mutationFn: async (id: string) => {
-      const r = await supabase.from("series").delete().eq("id", id);
-      if (r.error) throw r.error;
+      await deleteSeriesServer({ data: { id } });
     },
     onSuccess: () => {
       toast.success("Series deleted");
       setSel(null);
       refresh();
     },
+    onError: (e: Error) => toast.error(e.message),
   });
 
   const saveEp = useMutation({
@@ -144,20 +152,18 @@ function AdminSeries() {
         duration_minutes: f.duration_minutes,
         thumbnail_url: f.thumbnail_url,
       };
-      const r = f.id
-        ? await supabase.from("episodes").update(row).eq("id", f.id).select("id").single()
-        : await supabase.from("episodes").insert(row).select("id").single();
-      if (r.error) throw r.error;
       const src = buildMediaSourcePayload(f.video, {
         bunnyStatus: f.bunnyStatus ?? null,
         bunnyThumb: f.bunnyThumb ?? null,
         bunnyDuration: f.bunnyDuration ?? null,
       });
-      const { data: ex } = await supabase.from("media_sources").select("id").eq("episode_id", r.data.id).maybeSingle();
-      const r2 = ex
-        ? await supabase.from("media_sources").update(src).eq("id", ex.id)
-        : await supabase.from("media_sources").insert({ episode_id: r.data.id, ...src });
-      if (r2.error) throw r2.error;
+      await saveEpisodeServer({
+        data: {
+          ...(f.id ? { id: f.id } : {}),
+          row,
+          mediaSource: src as Record<string, unknown>,
+        },
+      });
     },
     onSuccess: () => {
       toast.success("Episode saved");
@@ -169,13 +175,13 @@ function AdminSeries() {
 
   const delEp = useMutation({
     mutationFn: async (id: string) => {
-      const r = await supabase.from("episodes").delete().eq("id", id);
-      if (r.error) throw r.error;
+      await deleteEpisodeServer({ data: { id } });
     },
     onSuccess: () => {
       toast.success("Episode deleted");
       refresh();
     },
+    onError: (e: Error) => toast.error(e.message),
   });
 
   const selected = list.find((s) => s.id === sel);

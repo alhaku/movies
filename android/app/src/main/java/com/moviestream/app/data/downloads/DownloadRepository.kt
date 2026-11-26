@@ -40,7 +40,7 @@ data class DownloadDestination(
  * Manages licensed offline downloads into user-visible device files via Android's DownloadManager
  * and Storage Access Framework (SAF) for custom folders (Internal Storage or SD Card).
  *
- * Every download URL must first be authorized on the Movie Room backend (active premium required).
+ * Every download URL must first be authorized on the Movie Stream backend (active premium required).
  */
 class DownloadRepository(
     private val context: Context,
@@ -147,7 +147,7 @@ class DownloadRepository(
         val dmId = runCatching {
             val request = DownloadManager.Request(Uri.parse(resolvedUrl)).apply {
                 setTitle(title)
-                setDescription("Movie Room · Saving to $effectiveLocationLabel")
+                setDescription("Movie Stream · Saving to $effectiveLocationLabel")
                 setMimeType(mimeType)
                 setNotificationVisibility(
                     if (showCompletionNotification) {
@@ -514,6 +514,8 @@ class DownloadRepository(
         val candidates = listOf(
             publicDeviceFileFor(Environment.DIRECTORY_DOWNLOADS, item.filename),
             publicDeviceFileFor(Environment.DIRECTORY_MOVIES, item.filename),
+            @Suppress("DEPRECATION") File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), LEGACY_PUBLIC_SUBDIR), item.filename),
+            @Suppress("DEPRECATION") File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), LEGACY_PUBLIC_SUBDIR), item.filename),
             stagingFileFor(item.filename),
             File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), item.filename)
         )
@@ -562,7 +564,8 @@ class DownloadRepository(
     }
 
     companion object {
-        const val PUBLIC_SUBDIR = "MovieRoom"
+        const val PUBLIC_SUBDIR = "MovieStream"
+        private const val LEGACY_PUBLIC_SUBDIR = "MovieRoom"
         private const val STAGING_SUBDIR = "staging"
         private const val APP_FALLBACK_LABEL = "App Movies folder"
     }

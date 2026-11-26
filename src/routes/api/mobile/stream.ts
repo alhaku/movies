@@ -9,6 +9,10 @@ import {
   resolveMobileBearerUser,
   verifyMobileDeviceHeader,
 } from "@/lib/mobile-auth.server";
+import { logSecurityEvent } from "@/lib/security-log.server";
+import { MobileMediaTargetSchema, parseStrictJsonBody } from "@/lib/validation.server";
+
+const PAID_SIGNED_URL_TTL_SECONDS = 60 * 30; // 30 minutes (short-lived signed playback URLs)
 
 export const Route = createFileRoute("/api/mobile/stream")({
   server: {
@@ -35,7 +39,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
           {
             hasUnlimitedAccess: verification.hasUnlimitedAccess,
             reason: verification.reason,
+            accessType: verification.accessType ?? "none",
             planName: verification.planName,
+            promoCode: verification.promoCode ?? null,
             expiresAt: verification.expiresAt,
             previewRemaining,
             previewLimitSeconds: FREE_PREVIEW_SECONDS,
@@ -49,21 +55,21 @@ export const Route = createFileRoute("/api/mobile/stream")({
       POST: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
+          logSecurityEvent({
+            event: "auth.unauthorized",
+            severity: "warn",
+            request,
+            statusCode: 401,
+            reason: "missing_or_invalid_bearer_token",
+          });
           return mobileJson({ error: "Authentication required" }, 401, request);
         }
         const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
         if (deviceDenied) return deviceDenied;
 
-        let body: { movieId?: string; episodeId?: string } = {};
-        try {
-          body = (await request.json()) as { movieId?: string; episodeId?: string };
-        } catch {
-          return mobileJson({ error: "Invalid JSON body" }, 400, request);
-        }
-
-        if (!body.movieId && !body.episodeId) {
-          return mobileJson({ error: "movieId or episodeId is required" }, 400, request);
-        }
+        const parsed = await parseStrictJsonBody(request, MobileMediaTargetSchema);
+        if (!parsed.ok) return parsed.response;
+        const body = parsed.data;
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
@@ -71,18 +77,24 @@ export const Route = createFileRoute("/api/mobile/stream")({
         const accessPromise = verifyActiveSubscription(supabaseAdmin, authUser.userId);
         const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
 
-        // Resolve movie UUID defensively even if a client passes a slug
+        // Resolve movie UUID defensively even if a client passes a slug, and check published status
         let resolvedMovieId = body.movieId ?? null;
-        let movieRowFallback: { id: string; yocinema_id: string | null; munowatch_id?: string | null } | null = null;
-        if (resolvedMovieId && !/^[0-9a-f-]{36}$/i.test(resolvedMovieId)) {
-          const { data: bySlug } = await supabaseAdmin
+        let movieRowFallback: {
+          id: string;
+          published?: boolean | null;
+          yocinema_id: string | null;
+          munowatch_id?: string | null;
+        } | null = null;
+        if (resolvedMovieId) {
+          const isUuid = /^[0-9a-f-]{36}$/i.test(resolvedMovieId);
+          const { data: movieMeta } = await supabaseAdmin
             .from("movies")
-            .select("id, yocinema_id, munowatch_id")
-            .eq("slug", resolvedMovieId)
+            .select("id, published, yocinema_id, munowatch_id")
+            .eq(isUuid ? "id" : "slug", resolvedMovieId)
             .maybeSingle();
-          if (bySlug) {
-            resolvedMovieId = bySlug.id;
-            movieRowFallback = bySlug;
+          if (movieMeta) {
+            resolvedMovieId = movieMeta.id;
+            movieRowFallback = movieMeta;
           }
         }
 
@@ -102,8 +114,52 @@ export const Route = createFileRoute("/api/mobile/stream")({
         ]);
 
         const premium = verification.hasUnlimitedAccess;
+        const isAdmin = verification.reason === "admin";
         const previewRemaining = premium ? null : rawPreviewRemaining;
         const historyRow = historyRes.data;
+
+        // Block unauthorized streaming of unpublished/draft movies or series episodes
+        if (!isAdmin) {
+          if (resolvedMovieId && (!movieRowFallback || movieRowFallback.published === false)) {
+            logSecurityEvent({
+              event: "video.entitlement_denied",
+              severity: "warn",
+              request,
+              userId: authUser.userId,
+              statusCode: 404,
+              reason: "unpublished_or_missing_movie",
+            });
+            return mobileJson(
+              { ok: false, reason: "not-found", message: "This title is not currently available." },
+              404,
+              request,
+            );
+          }
+          if (body.episodeId) {
+            const { data: epPub } = await supabaseAdmin
+              .from("episodes")
+              .select("id, series(published)")
+              .eq("id", body.episodeId)
+              .maybeSingle();
+            const seriesPub = epPub?.series as { published?: boolean } | null | undefined;
+            if (!epPub || seriesPub?.published === false) {
+              logSecurityEvent({
+                event: "video.entitlement_denied",
+                severity: "warn",
+                request,
+                userId: authUser.userId,
+                statusCode: 404,
+                reason: "unpublished_or_missing_episode",
+              });
+              return mobileJson(
+                { ok: false, reason: "not-found", message: "This episode is not currently available." },
+                404,
+                request,
+              );
+            }
+          }
+        }
+
         const resumePosition =
           historyRow &&
           typeof historyRow.position_seconds === "number" &&
@@ -111,7 +167,36 @@ export const Route = createFileRoute("/api/mobile/stream")({
           !(historyRow.duration_seconds && historyRow.position_seconds > historyRow.duration_seconds - 30)
             ? Math.floor(historyRow.position_seconds)
             : 0;
+        if (!premium && verification.reason === "promo-expired") {
+          logSecurityEvent({
+            event: "video.entitlement_denied",
+            severity: "info",
+            request,
+            userId: authUser.userId,
+            statusCode: 200,
+            reason: "promo_expired",
+          });
+          return mobileJson(
+            {
+              ok: false,
+              reason: "promo-expired",
+              previewRemaining: 0,
+              message:
+                "Your promotional access has expired. Subscribe to continue enjoying premium movies and exclusive content on Movie Stream.",
+            },
+            200,
+            request,
+          );
+        }
         if (!premium && (previewRemaining ?? 0) <= 0) {
+          logSecurityEvent({
+            event: "video.entitlement_denied",
+            severity: "info",
+            request,
+            userId: authUser.userId,
+            statusCode: 200,
+            reason: "preview_used",
+          });
           return mobileJson(
             {
               ok: false,
@@ -229,7 +314,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           bunnyLibraryId = bunnyRef.libraryId;
           bunnyVideoId = bunnyRef.videoId;
           const ttlSeconds = premium
-            ? 60 * 60 * 4
+            ? PAID_SIGNED_URL_TTL_SECONDS
             : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
           const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
           embedUrl = buildBunnyEmbedPlaybackUrl({
@@ -257,7 +342,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           provider = "bunny";
           bunnyVideoId = src.bunny_video_id.trim();
           const ttlSeconds = premium
-            ? 60 * 60 * 4
+            ? PAID_SIGNED_URL_TTL_SECONDS
             : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
           const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
           url =
@@ -271,7 +356,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
         } else if (munowatchId || munowatchSeriesCode) {
           provider = "munowatch";
           const ticketTtl = premium
-            ? 60 * 60 * 4
+            ? PAID_SIGNED_URL_TTL_SECONDS
             : Math.max(
                 25,
                 Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
@@ -372,7 +457,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
                 audioType: chosenAudio,
                 userId: authUser.userId,
                 isFreePreview: false,
-                exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
+                exp: Math.floor(Date.now() / 1000) + PAID_SIGNED_URL_TTL_SECONDS,
               });
               return resolveMobileAssetUrl(
                 `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`,
@@ -412,7 +497,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
           if (src.video_path && !src.bunny_video_id) {
             const ttl = premium
-              ? 60 * 60 * 4
+              ? PAID_SIGNED_URL_TTL_SECONDS
               : Math.max(30, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 15);
             const { data: signed } = await supabaseAdmin.storage
               .from("videos")

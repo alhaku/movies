@@ -1,4 +1,5 @@
 // Server-only MarzPay client. Credentials come from secrets and never reach the browser.
+import crypto from "node:crypto";
 import type { Json } from "@/integrations/supabase/types";
 import { getServerEnv } from "./env.server";
 
@@ -34,6 +35,92 @@ function authHeader() {
 
 export function marzpayConfigured() {
   return !!getServerEnv("MARZPAY_API_KEY") && !!getServerEnv("MARZPAY_API_SECRET");
+}
+
+export type WebhookSignatureResult =
+  | { ok: true; verified: boolean; eventKeyHint: string | null }
+  | { ok: false; reason: string };
+
+const WEBHOOK_TIMESTAMP_SKEW_SECONDS = 300; // 5-minute replay window
+
+function safeHexOrBase64Equal(receivedRaw: string, expectedHex: string): boolean {
+  const cleaned = receivedRaw.trim().replace(/^sha256=/i, "");
+  if (!cleaned) return false;
+  const expectedBuf = Buffer.from(expectedHex, "utf8");
+  const recvLowerBuf = Buffer.from(cleaned.toLowerCase(), "utf8");
+  if (recvLowerBuf.length === expectedBuf.length && crypto.timingSafeEqual(recvLowerBuf, expectedBuf)) {
+    return true;
+  }
+  const expectedB64 = Buffer.from(expectedHex, "hex").toString("base64");
+  const expectedB64Buf = Buffer.from(expectedB64, "utf8");
+  const recvBuf = Buffer.from(cleaned, "utf8");
+  return recvBuf.length === expectedB64Buf.length && crypto.timingSafeEqual(recvBuf, expectedB64Buf);
+}
+
+/**
+ * Cryptographically verifies an incoming MarzPay webhook HMAC-SHA256 signature and optional
+ * replay-prevention timestamp header.
+ * - When `MARZPAY_WEBHOOK_SECRET` is configured, a valid signature is strictly required.
+ * - When `MARZPAY_WEBHOOK_SECRET` is unset, any supplied signature is still verified against
+ *   `MARZPAY_API_SECRET` if present; otherwise settlement still re-verifies authoritatively via MarzPay API.
+ */
+export function verifyMarzPayWebhookSignature(
+  rawBody: string,
+  headers: Headers,
+  env: Record<string, string | undefined> = process.env,
+): WebhookSignatureResult {
+  const explicitSecret = getServerEnv("MARZPAY_WEBHOOK_SECRET", env);
+  const fallbackSecret = getServerEnv("MARZPAY_API_SECRET", env);
+  const signingSecret = explicitSecret || fallbackSecret;
+
+  const signatureHeader =
+    headers.get("x-marzpay-signature") ??
+    headers.get("x-webhook-signature") ??
+    headers.get("x-signature") ??
+    "";
+  const timestampHeader =
+    headers.get("x-marzpay-timestamp") ?? headers.get("x-webhook-timestamp") ?? "";
+  const eventIdHeader =
+    headers.get("x-marzpay-event-id") ?? headers.get("x-webhook-id") ?? headers.get("idempotency-key");
+
+  if (!explicitSecret && !signatureHeader) {
+    // Allow fallback server-to-server re-verification mode only when explicit webhook secret isn't set
+    return { ok: true, verified: false, eventKeyHint: eventIdHeader?.trim() || null };
+  }
+
+  if (!signingSecret) {
+    return { ok: false, reason: "Webhook signing secret is not configured." };
+  }
+
+  if (!signatureHeader.trim()) {
+    return { ok: false, reason: "Missing webhook signature header." };
+  }
+
+  if (timestampHeader.trim()) {
+    const tsSec = Number.parseInt(timestampHeader.trim(), 10);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > WEBHOOK_TIMESTAMP_SKEW_SECONDS) {
+      return { ok: false, reason: "Webhook timestamp outside allowed replay window." };
+    }
+  }
+
+  const directExpected = crypto.createHmac("sha256", signingSecret).update(rawBody, "utf8").digest("hex");
+  if (safeHexOrBase64Equal(signatureHeader, directExpected)) {
+    return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
+  }
+
+  if (timestampHeader.trim()) {
+    const signedPayload = `${timestampHeader.trim()}.${rawBody}`;
+    const tsExpected = crypto
+      .createHmac("sha256", signingSecret)
+      .update(signedPayload, "utf8")
+      .digest("hex");
+    if (safeHexOrBase64Equal(signatureHeader, tsExpected)) {
+      return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
+    }
+  }
+
+  return { ok: false, reason: "Invalid webhook signature." };
 }
 
 function isPrivateOrLocalHost(hostname: string): boolean {
@@ -275,15 +362,26 @@ export async function marzGetCollection(uuid: string) {
   }
   const dataObj = (json["data"] as Record<string, unknown> | undefined) ?? {};
   const tx = (dataObj["transaction"] as Record<string, unknown> | undefined) ?? dataObj;
-  const txAmount = tx["amount"] as { raw?: unknown } | number | string | undefined;
-  const collAmount = (dataObj["collection"] as { amount?: { raw?: unknown } } | undefined)?.amount
-    ?.raw;
+  const txAmount = tx["amount"] as { raw?: unknown; currency?: unknown } | number | string | undefined;
+  const collAmountObj = (
+    dataObj["collection"] as { amount?: { raw?: unknown; currency?: unknown }; currency?: unknown } | undefined
+  )?.amount;
   const rawAmount =
-    typeof txAmount === "object" && txAmount !== null ? txAmount.raw : txAmount ?? collAmount;
+    typeof txAmount === "object" && txAmount !== null ? txAmount.raw : txAmount ?? collAmountObj?.raw;
+  const rawCurrency =
+    (typeof txAmount === "object" && txAmount !== null && typeof txAmount.currency === "string"
+      ? txAmount.currency
+      : null) ??
+    (typeof tx["currency"] === "string" ? tx["currency"] : null) ??
+    (typeof collAmountObj?.currency === "string" ? collAmountObj.currency : null) ??
+    (typeof dataObj["currency"] === "string" ? dataObj["currency"] : null) ??
+    null;
+
   return {
     status: (tx["status"] ?? dataObj["status"]) as string | undefined,
     reference: tx["reference"] as string | undefined,
     amount: Number(rawAmount ?? NaN),
+    currency: rawCurrency ? rawCurrency.trim().toUpperCase() : null,
     providerReference: tx["provider_reference"] as string | undefined,
     raw: json as Json,
   };

@@ -52,9 +52,7 @@ export type ResolvedDownloadSource =
 let ephemeralDownloadSecret: string | null = null;
 
 function getDownloadTicketSecret(): Buffer {
-  const baseSecret =
-    getServerEnv("YOCINEMA_API_KEY") ||
-    getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
+  const baseSecret = getServerEnv("DOWNLOAD_TICKET_SECRET");
   if (baseSecret) {
     return crypto
       .createHmac("sha256", baseSecret)

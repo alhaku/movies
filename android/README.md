@@ -1,75 +1,43 @@
-# Movie Room — Native Android Application (Kotlin + Jetpack Compose)
+# Movie Stream — Native Android Application (Kotlin + Jetpack Compose)
 
-Native Android movie and TV series streaming application for **Movie Room**, built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Navigation Compose**, **Coroutines & Flow**, **Retrofit + OkHttp**, **Media3 ExoPlayer**, **Coil**, **Jetpack DataStore Preferences**, **SQLite local caching**, and **Android Keystore `EncryptedSharedPreferences`**.
+Native Android movie and TV series streaming application for **Movie Stream**, built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Navigation Compose**, **Coroutines & Flow**, **Retrofit + OkHttp**, **Media3 ExoPlayer**, **Coil**, **Jetpack DataStore Preferences**, **SQLite local caching**, and **Android Keystore `EncryptedSharedPreferences`**.
 
 ## Preserved Production Backend
 
-This Android client connects directly to the live **Movie Room** production backend deployed at:
+This Android client connects directly to the live **Movie Stream** production backend deployed at:
 
 ```
-https://movie-room-2.vercel.app/
+https://moviestream.uk/
 ```
 
-It preserves and reuses your existing services without creating a second backend:
-- **Vercel**: API hosting (`https://movie-room-2.vercel.app/api/mobile/*`)
-- **Supabase**: Authentication & PostgreSQL database (`movies`, `series`, `episodes`, `genres`, `categories`, `profiles`, `subscriptions`, `subscription_plans`, `payments`, `watchlist`, `watch_history`, `media_sources`, `preview_usage`)
-- **YoCinema API**: Movie & series catalogue, metadata, and streaming/download source resolution via your backend
-- **MarzPay**: Ugandan MTN & Airtel Mobile Money UGX subscription checkout & server-side settlement
+It stays 100% in sync with the website without creating a second backend:
+- **Unified API**: `/api/mobile/*` endpoints backed by the exact same catalog, promo code, subscription, device limit, and referral services as the website.
+- **Database & Auth**: Supabase Authentication & PostgreSQL (`movies`, `series`, `episodes`, `genres`, `categories`, `profiles`, `subscriptions`, `subscription_plans`, `promo_codes`, `promo_redemptions`, `payments`, `watchlist`, `watch_history`, `media_sources`, `preview_usage`, `user_devices`).
+- **Media & Streaming**: MunoWatch / YoCinema / Bunny Stream proxy & high-speed delivery with dark cinema loading skeleton overlay.
+- **MarzPay**: Ugandan MTN & Airtel Mobile Money UGX subscription checkout & server-side settlement.
 
 ### Connected Backend Endpoints
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/mobile/health` | Verifies Supabase PostgreSQL connectivity and catalogue counts |
-| `POST /api/mobile/auth` | `login` (email or Uganda phone), `signup`, `refresh`, `forgot-password`, `change-password`, `logout` |
-| `GET /api/mobile/catalog` | Live movies, series, episodes, genres, categories, `genreSections`, live `subscription_plans` (`type=plans`), search (`?q=`), pagination & detail (`type=movie`, `type=series-detail`) |
-| `GET / POST /api/mobile/account` | Profile, verified subscription status, My List (`watchlist`), Continue Watching (`watch_history`), payment history, `update-profile`, `toggle-watchlist`, `save-progress` |
-| `GET / POST /api/mobile/stream` | Server-verified viewing access and authorized stream URLs (`url`, `fallbackUrl`, `subtitleUrl`, `previewRemaining`) |
-| `POST /api/preview/beat` | Server-enforced 2-minute (120-second) free viewing countdown (`start`, `tick`, `pause`) |
+| `GET /api/mobile/health` | Verifies PostgreSQL connectivity and catalogue counts |
+| `POST /api/mobile/auth` | `login` (email or Uganda phone), `signup` (triggers one-time promo onboarding), `refresh`, `forgot-password`, `change-password`, `logout` |
+| `GET /api/mobile/catalog` | Full paginated movies & series, genres, counted categories, VJs, release years, `genreSections`, live `subscription_plans` (`type=plans`), unified search (`?q=`) across movies & series, and detail (`type=movie`, `type=series-detail`) |
+| `GET / POST /api/mobile/account` | Profile, verified subscription & promo status (`paid_subscription`, `promotional_access`, `expired_promo`, `free`), My List (`watchlist`), Continue Watching (`watch_history`), payment history, `update-profile`, `toggle-watchlist`, `save-progress`, `redeem-promo`, `dismiss-promo-popup` |
+| `GET / POST /api/mobile/stream` | Server-verified viewing access (`paid`, `promotional`, `promo-expired`, `preview-used`) and authorized stream URLs (`url`, `fallbackUrl`, `subtitleUrl`, `previewRemaining`) |
+| `POST /api/mobile/preview-heartbeat` | Server-enforced 2-minute (120-second) free viewing countdown (`start`, `tick`, `pause`) |
 | `POST /api/mobile/download` | Server-verified premium full-movie & episode download tickets (`/api/download?ticket=...`) |
 | `POST /api/mobile/payments` | MarzPay UGX checkout (`initiate`, `status` polling, `cancel`) |
+| `GET / POST /api/mobile/devices` | 3-device session limit management & remote logout |
+| `GET / POST /api/mobile/referrals` | Refer & Earn dashboard, code sharing, and withdrawal requests |
+| `GET /api/mobile/app-update` | In-app official APK release checker |
 
-### Backend Boundaries & Notes
-- **Subscription Pricing**: Plans and UGX prices are loaded dynamically from the Supabase `subscription_plans` table (`GET /api/mobile/catalog?type=plans`), never hardcoded in the app. Update prices in Supabase to reflect across both web and Android immediately.
-- **Google Sign-In**: The existing `/api/mobile/auth` endpoint currently supports email/phone + password login, signup, refresh, forgot-password, change-password, and logout (no Google OAuth token exchange endpoint is present yet). No fake Google button is shown.
-- **Notifications**: Because no FCM push backend exists yet, the Home notifications button opens an in-app **Activity & Status** sheet showing live subscription status, download progress/completions, and recent payments.
-
-## Architecture Overview
-
-```
-android/
-├── gradle/libs.versions.toml                  # Centralized compatible dependency versions
-├── app/build.gradle.kts                       # AGP 8.7.3, Kotlin 2.1.0, Compose, Media3, DataStore, R8
-└── app/src/main/java/com/moviestream/app/
-    ├── MovieStreamApplication.kt              # Application + global Coil ImageLoader (120 MB disk cache)
-    ├── MainActivity.kt                        # Edge-to-edge Compose entry point
-    ├── di/AppContainer.kt                     # Dependency container & ViewModelProvider.Factory
-    ├── util/Validators.kt                     # UG phone normalization, email, URL & byte formatters
-    ├── data/
-    │   ├── model/Models.kt                    # Gson DTOs matching live backend contracts
-    │   ├── remote/MovieStreamApi.kt           # Retrofit service interface
-    │   ├── remote/ApiClient.kt                # OkHttp client, 401 JWT refresh, public ETag cache, Media3 client
-    │   ├── local/TokenStore.kt                # EncryptedSharedPreferences (JWTs & download index)
-    │   ├── local/UserPreferencesStore.kt      # Jetpack DataStore (Wi-Fi only, autoplay, quality, notifications)
-    │   ├── local/MovieStreamLocalDb.kt        # SQLite catalog & account snapshot cache
-    │   ├── downloads/DownloadRepository.kt    # Android DownloadManager + file integrity verification
-    │   └── repository/MovieStreamRepository.kt
-    └── ui/
-        ├── theme/{Color,Type,Theme}.kt        # Dark cinema black & crimson red-gradient theme
-        ├── components/Branding.kt             # Movie Room emblem, wordmark, gradient button, shimmers, Screen H popup
-        ├── navigation/MovieStreamNavHost.kt   # Navigation Compose routes & bottom bar
-        ├── viewmodel/AppViewModel.kt          # Reactive StateFlow MVVM state holder
-        └── screens/
-            ├── SplashScreen.kt                # Screen A: Animated Movie Room splash + session bootstrap
-            ├── AuthScreen.kt                  # Screen B: Sign In, Create Account, Forgot Password
-            ├── HomeScreen.kt                  # Screen C: Featured carousel, Continue Watching, YoCinema rows, Activity sheet
-            ├── BrowseScreens.kt               # Movies & Series grids (pagination/filters) + live Search
-            ├── DetailScreens.kt               # Screen D: Movie Details (About/Trailers/Similar) & Series Details
-            ├── VideoPlayerScreen.kt           # Screen E: Media3 ExoPlayer (tracks, speed, fullscreen, 2-min gate)
-            ├── SubscriptionScreen.kt          # Screen F: Live plans + MarzPay checkout (Pending/Success/Failed)
-            ├── DownloadsScreen.kt             # Real background downloads with progress, verify & retry
-            └── ProfileScreen.kt               # Screen G: Profile, Watch History, Payments, DataStore Settings, Logout
-```
+### Synced Features & Behavior
+- **App Name & Storage**: Branded **Movie Stream** (`Downloads/MovieStream` & `Movies/MovieStream`, with automatic fallback detection for previously saved `MovieRoom` downloads).
+- **Promo Code & Free Trial System**: New users see a one-time welcome popup after registration where they can manually enter a promo code or Skip (never pre-filled or auto-applied). Users can also redeem promo codes anytime in **Profile** or **Subscription Plans**. Paid subscriptions always take priority over promotional access, and expired promotional access prompts a subscription upgrade.
+- **Unified Search & Taxonomy**: Search matches movies and series by title, description, genre, category, VJ, cast, director, or release year. Browse screens include synced Genre, Category, VJ, Release Year, and Sort filters.
+- **Video Player Skeleton**: Displays a dark cinema loading/buffering skeleton overlay while resolving or buffering streams.
+- **Live TV Removed**: Live TV has been removed from both the website and Android app.
 
 ## Opening & Building in Android Studio
 
@@ -79,16 +47,16 @@ android/
 4. Run the `app` configuration on an emulator or Android device (`minSdk 24`, `targetSdk 35`).
 
 ### Override Backend URL (Optional)
-Default: `https://movie-room-2.vercel.app/`
+Default: `https://moviestream.uk`
 
 Override via `android/local.properties` or CLI without changing source code:
 ```properties
 # android/local.properties
-MOVIEROOM_API_BASE_URL=https://movie-room-2.vercel.app
+MOVIESTREAM_API_BASE_URL=https://moviestream.uk
 ```
 For local emulator testing against `npm run dev` on port `3000`:
 ```properties
-MOVIEROOM_API_BASE_URL=http://10.0.2.2:3000
+MOVIESTREAM_API_BASE_URL=http://10.0.2.2:3000
 ```
 
 ### Command-Line Builds & Unit Tests
@@ -113,6 +81,6 @@ cd android
 1. Generate a private upload keystore (never commit `.jks` or `keystore.properties`):
    ```bash
    keytool -genkey -v -keystore android/release-keystore.jks \
-     -alias movieroom -keyalg RSA -keysize 2048 -validity 10000
+     -alias moviestream -keyalg RSA -keysize 2048 -validity 10000
    ```
 2. Copy `android/keystore.properties.example` to `android/keystore.properties` and set `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`.

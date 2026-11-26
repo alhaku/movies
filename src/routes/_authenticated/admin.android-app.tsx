@@ -427,8 +427,8 @@ function AdminAndroidAppPage() {
     onSuccess: (saved) => {
       toast.success(
         form.id
-          ? `Updated Movie Room v${saved.version_name} (code ${saved.version_code}).`
-          : `Uploaded Movie Room v${saved.version_name} (code ${saved.version_code}).`,
+          ? `Updated Movie Stream v${saved.version_name} (code ${saved.version_code}).`
+          : `Uploaded Movie Stream v${saved.version_name} (code ${saved.version_code}).`,
       );
       setDialogOpen(false);
       setSelectedFile(null);
@@ -499,7 +499,7 @@ function AdminAndroidAppPage() {
             </Badge>
           </div>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Upload signed Movie Room Android APK releases, manage public availability on{" "}
+            Upload signed Movie Stream Android APK releases, manage public availability on{" "}
             <span className="font-medium text-foreground">/app</span>, and monitor download
             analytics.
           </p>
@@ -718,7 +718,7 @@ function AdminAndroidAppPage() {
             </h3>
             <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
               Upload your signed <code className="text-foreground">.apk</code> release to publish
-              Movie Room on <code className="text-foreground">moviestream.uk/app</code> and enable
+              Movie Stream on <code className="text-foreground">moviestream.uk/app</code> and enable
               in-app update notifications for Android users.
             </p>
             <Button
@@ -770,7 +770,7 @@ function AdminAndroidAppPage() {
                       <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <FileArchive className="size-3.5" />
-                          {rel.apk_file_name || "MovieRoom.apk"} ({formatFileSize(rel.apk_file_size)})
+                          {rel.apk_file_name || "MovieStream.apk"} ({formatFileSize(rel.apk_file_size)})
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <Calendar className="size-3.5" />
@@ -907,7 +907,7 @@ function AdminAndroidAppPage() {
                     ? selectedFile.name
                     : form.apkFileName
                       ? `Current APK: ${form.apkFileName}`
-                      : "Drag & drop your Movie Room .apk file here"}
+                      : "Drag & drop your Movie Stream .apk file here"}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {form.apkFileSize > 0
@@ -963,7 +963,7 @@ function AdminAndroidAppPage() {
                   id="app-name"
                   value={form.appName}
                   onChange={(e) => setForm((f) => ({ ...f, appName: e.target.value }))}
-                  placeholder="Movie Room"
+                  placeholder="Movie Stream"
                   required
                 />
               </div>

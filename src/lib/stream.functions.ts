@@ -40,22 +40,35 @@ export type ViewingAccessStatus = {
   previewLimitSeconds: number;
 };
 
+const PAID_SIGNED_URL_TTL_SECONDS = 60 * 30; // 30-minute short-lived signed playback URL
+
 const target = z.union([
-  z.object({ movieId: z.string().uuid() }),
-  z.object({ episodeId: z.string().uuid() }),
+  z.object({ movieId: z.string().uuid() }).strict(),
+  z.object({ episodeId: z.string().uuid() }).strict(),
 ]);
 
 const streamTarget = z.union([
-  z.object({ movieId: z.string().uuid() }),
-  z.object({ movieSlug: z.string().min(1).max(200) }),
-  z.object({ episodeId: z.string().uuid() }),
+  z.object({ movieId: z.string().uuid() }).strict(),
+  z
+    .object({
+      movieSlug: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .regex(/^[a-zA-Z0-9_-]+$/),
+    })
+    .strict(),
+  z.object({ episodeId: z.string().uuid() }).strict(),
 ]);
 
-const beatInput = z.object({
-  movieId: z.string().uuid().optional(),
-  episodeId: z.string().uuid().optional(),
-  action: z.enum(["start", "tick", "pause"]).optional(),
-});
+const beatInput = z
+  .object({
+    movieId: z.string().uuid().optional(),
+    episodeId: z.string().uuid().optional(),
+    action: z.enum(["start", "tick", "pause"]).optional(),
+  })
+  .strict();
 
 function computeResumeSeconds(
   row: { position_seconds?: number | null; duration_seconds?: number | null } | null | undefined,
@@ -261,8 +274,9 @@ export const getStream = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
 
-    // Resolve slug -> movieId in parallel with subscription & preview checks when movieSlug is provided
+    // Resolve slug or ID & published state in parallel with subscription & preview checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
+    let moviePublished: boolean | null = null;
     let movieYocinemaFallback: string | null = null;
     let movieMunowatchFallback: string | null = null;
     const episodeId: string | null = "episodeId" in data ? data.episodeId : null;
@@ -270,18 +284,19 @@ export const getStream = createServerFn({ method: "POST" })
     const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
     const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
 
-    if ("movieSlug" in data) {
-      const { data: bySlug } = await supabaseAdmin
+    if ("movieSlug" in data || resolvedMovieId) {
+      const { data: movieMeta } = await supabaseAdmin
         .from("movies")
-        .select("id, yocinema_id, munowatch_id")
-        .eq("slug", data.movieSlug)
+        .select("id, published, yocinema_id, munowatch_id")
+        .eq("movieSlug" in data ? "slug" : "id", "movieSlug" in data ? data.movieSlug : resolvedMovieId!)
         .maybeSingle();
-      if (!bySlug) {
+      if (!movieMeta) {
         return { ok: false, reason: "not-found" };
       }
-      resolvedMovieId = bySlug.id;
-      movieYocinemaFallback = bySlug.yocinema_id ?? null;
-      movieMunowatchFallback = bySlug.munowatch_id ?? null;
+      resolvedMovieId = movieMeta.id;
+      moviePublished = movieMeta.published;
+      movieYocinemaFallback = movieMeta.yocinema_id ?? null;
+      movieMunowatchFallback = movieMeta.munowatch_id ?? null;
     }
 
     const srcQuery = supabaseAdmin.from("media_sources").select("*");
@@ -304,8 +319,43 @@ export const getStream = createServerFn({ method: "POST" })
     ]);
 
     const premium = verification.hasUnlimitedAccess;
+    const isAdmin = verification.reason === "admin";
     const previewRemaining = premium ? null : rawPreviewRemaining;
     const resumePosition = computeResumeSeconds(historyRes.data);
+
+    // Block unpublished/draft media access for non-admin users
+    if (!isAdmin) {
+      if (resolvedMovieId && moviePublished === false) {
+        const { logSecurityEvent } = await import("./security-log.server");
+        logSecurityEvent({
+          event: "video.entitlement_denied",
+          severity: "warn",
+          userId: context.userId,
+          statusCode: 404,
+          reason: "unpublished_movie_stream",
+        });
+        return { ok: false, reason: "not-found" };
+      }
+      if (episodeId) {
+        const { data: epPub } = await supabaseAdmin
+          .from("episodes")
+          .select("id, series(published)")
+          .eq("id", episodeId)
+          .maybeSingle();
+        const seriesPub = epPub?.series as { published?: boolean } | null | undefined;
+        if (!epPub || seriesPub?.published === false) {
+          const { logSecurityEvent } = await import("./security-log.server");
+          logSecurityEvent({
+            event: "video.entitlement_denied",
+            severity: "warn",
+            userId: context.userId,
+            statusCode: 404,
+            reason: "unpublished_episode_stream",
+          });
+          return { ok: false, reason: "not-found" };
+        }
+      }
+    }
 
     if (!premium && verification.reason === "promo-expired") {
       return { ok: false, reason: "promo-expired" };
@@ -416,7 +466,7 @@ export const getStream = createServerFn({ method: "POST" })
       bunnyLibraryId = bunnyRef.libraryId;
       bunnyVideoId = bunnyRef.videoId;
       const ttlSeconds = premium
-        ? 60 * 60 * 4
+        ? PAID_SIGNED_URL_TTL_SECONDS
         : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
       const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
       embedUrl = buildBunnyEmbedPlaybackUrl({
@@ -444,7 +494,7 @@ export const getStream = createServerFn({ method: "POST" })
       provider = "bunny";
       bunnyVideoId = src.bunny_video_id.trim();
       const ttlSeconds = premium
-        ? 60 * 60 * 4
+        ? PAID_SIGNED_URL_TTL_SECONDS
         : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
       const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
       url =
@@ -458,7 +508,7 @@ export const getStream = createServerFn({ method: "POST" })
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
       const ticketTtl = premium
-        ? 60 * 60 * 4
+        ? PAID_SIGNED_URL_TTL_SECONDS
         : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
       const ticket = munoMod.signMunowatchTicket({
         kind: munowatchId ? (episodeId ? "episode" : "movie") : "series",
@@ -512,7 +562,7 @@ export const getStream = createServerFn({ method: "POST" })
         return {
           ok: false,
           reason: "provider-error",
-          message: "YOCINEMA_API_KEY is not configured in server environment secrets.",
+          message: "Streaming provider is not configured on the server.",
         };
       }
       provider = "yocinema";
@@ -572,7 +622,7 @@ export const getStream = createServerFn({ method: "POST" })
           audioType: resolved?.audioType ?? "translated",
           userId: context.userId,
           isFreePreview: false,
-          exp: Math.floor(Date.now() / 1000) + 60 * 60 * 4,
+          exp: Math.floor(Date.now() / 1000) + PAID_SIGNED_URL_TTL_SECONDS,
         });
         const proxyUrl = `/api/yocinema/play?ticket=${encodeURIComponent(proxyTicket)}`;
 
@@ -592,7 +642,9 @@ export const getStream = createServerFn({ method: "POST" })
         provider = "bunny";
       }
       if (src.video_path && !src.bunny_video_id) {
-        const ttl = premium ? 60 * 60 * 4 : Math.max(30, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 15);
+        const ttl = premium
+          ? PAID_SIGNED_URL_TTL_SECONDS
+          : Math.max(30, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 15);
         const { data: signed } = await supabaseAdmin.storage.from("videos").createSignedUrl(src.video_path, ttl);
         if (signed?.signedUrl) {
           url = signed.signedUrl;

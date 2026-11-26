@@ -44,11 +44,11 @@ export const Route = createFileRoute("/app")({
   },
   head: () => ({
     meta: [
-      { title: "Download Movie Room for Android — MovieStream" },
+      { title: "Download Movie Stream for Android — MovieStream" },
       {
         name: "description",
         content:
-          "Download the official Movie Room Android APK directly from moviestream.uk/app. Stream movies and series in HD, download for offline viewing, and pay easily in UGX.",
+          "Download the official Movie Stream Android APK directly from moviestream.uk/app. Stream movies and series in HD, download for offline viewing, and pay easily in UGX.",
       },
     ],
   }),
@@ -60,13 +60,13 @@ const INSTALL_STEPS = [
     step: 1,
     title: "Download the official APK",
     description:
-      "Tap the Download for Android button above to download the official Movie Room APK file directly to your phone.",
+      "Tap the Download for Android button above to download the official Movie Stream APK file directly to your phone.",
   },
   {
     step: 2,
     title: "Open the downloaded file",
     description:
-      "Open your browser Downloads list or your Android Files app and tap the downloaded MovieRoom .apk file.",
+      "Open your browser Downloads list or your Android Files app and tap the downloaded MovieStream .apk file.",
   },
   {
     step: 3,
@@ -76,7 +76,7 @@ const INSTALL_STEPS = [
   },
   {
     step: 4,
-    title: "Install and open Movie Room",
+    title: "Install and open Movie Stream",
     description:
       "Tap Install, wait a few seconds for Android to finish, then tap Open to sign in and start streaming.",
   },
@@ -84,24 +84,24 @@ const INSTALL_STEPS = [
 
 const FAQ_ITEMS = [
   {
-    q: "Is the Movie Room Android APK safe to install?",
+    q: "Is the Movie Stream Android APK safe to install?",
     a: "Yes — as long as you download it directly from our official page at moviestream.uk/app. Android shows an 'Install unknown apps' prompt for any app installed outside the Google Play Store.",
   },
   {
     q: "Will my subscription and watch history sync automatically?",
-    a: "Yes. Sign in with the same MovieStream email or phone number and password you use on the website. Your active UGX subscription, My List, and Continue Watching progress sync automatically.",
+    a: "Yes. Sign in with the same MovieStream email or phone number and password you use on the website. Your active UGX subscription, promo access, My List, and Continue Watching progress sync automatically.",
   },
   {
-    q: "How do I update Movie Room when a new version is released?",
-    a: "The Movie Room app automatically notifies you when a newer version is available. Tap Update Now to download the latest APK and install it over your existing app — your account, settings, and offline downloads stay intact.",
+    q: "How do I update Movie Stream when a new version is released?",
+    a: "The Movie Stream app automatically notifies you when a newer version is available. Tap Update Now to download the latest APK and install it over your existing app — your account, settings, and offline downloads stay intact.",
   },
   {
     q: "What Android version do I need?",
-    a: "Movie Room works on Android 7.0 (Nougat, API 24) and newer devices, including Android phones and tablets.",
+    a: "Movie Stream works on Android 7.0 (Nougat, API 24) and newer devices, including Android phones and tablets.",
   },
   {
     q: "Can I download movies to watch offline?",
-    a: "Yes. Subscribers with an active Weekly, Monthly, or Yearly premium plan can download supported movies and episodes inside the Movie Room Android app for offline viewing.",
+    a: "Yes. Subscribers with an active Weekly, Monthly, or Yearly premium plan can download supported movies and episodes inside the Movie Stream Android app for offline viewing.",
   },
 ] as const;
 
@@ -271,8 +271,8 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
             ) : (
               <p className="mt-4 text-sm text-muted-foreground">
                 {release
-                  ? "Includes performance optimizations, Bunny Stream adaptive playback support, and stability improvements for Android devices."
-                  : "Release notes will appear here as soon as the latest Movie Room APK is published."}
+                  ? "Includes performance optimizations, Bunny Stream adaptive playback support, promo codes, and stability improvements for Android devices."
+                  : "Release notes will appear here as soon as the latest Movie Stream APK is published."}
               </p>
             )}
           </div>
@@ -321,10 +321,10 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
         <section id="install-guide" className="mt-10 rounded-2xl border border-border bg-card p-6 sm:p-8">
           <div className="max-w-2xl">
             <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">
-              How to Install Movie Room on Android
+              How to Install {appName} on Android
             </h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              Follow these four quick steps to install the official Movie Room Android app safely on
+              Follow these four quick steps to install the official {appName} Android app safely on
               your device.
             </p>
           </div>
@@ -363,7 +363,7 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
             <div>
               <p className="font-semibold text-foreground">Official Security Notice</p>
               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                Only download the official Movie Room Android APK from{" "}
+                Only download the official Movie Stream Android APK from{" "}
                 <strong className="text-foreground">moviestream.uk/app</strong>. Never install
                 unofficial or modified APK files from third-party websites or messaging groups.
               </p>

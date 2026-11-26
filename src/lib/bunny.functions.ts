@@ -68,15 +68,13 @@ function requireUploadCfg() {
 }
 
 type AdminCheckContext = {
-  supabase: {
-    rpc: (fn: "has_role", args: { _user_id: string; _role: "admin" }) => PromiseLike<{ data: boolean | null }>;
-  };
   userId: string;
+  claims?: { email?: unknown; aal?: unknown; amr?: unknown };
 };
 
 async function assertAdmin(ctx: AdminCheckContext) {
-  const { data } = await ctx.supabase.rpc("has_role", { _user_id: ctx.userId, _role: "admin" });
-  if (!data) throw new Error("Forbidden");
+  const { requireAdminAccess } = await import("./admin-auth.server");
+  return requireAdminAccess(ctx);
 }
 
 async function sha256(s: string) {

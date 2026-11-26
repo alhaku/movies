@@ -62,11 +62,11 @@ export const Route = createFileRoute("/api/munowatch/series/$code")({
               },
             },
           );
-        } catch (err) {
+        } catch {
           return new Response(
             JSON.stringify({
               ok: false,
-              error: err instanceof Error ? err.message : "Series not found on Munowatch",
+              error: "Series details could not be loaded right now.",
             }),
             { status: 404, headers: { "content-type": "application/json" } },
           );

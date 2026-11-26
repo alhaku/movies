@@ -15,13 +15,15 @@ export const Route = createFileRoute("/api/munowatch/stats")({
           return new Response(
             JSON.stringify({
               ok: true,
-              baseUrl: analytics.baseUrl,
               today: analytics.today,
               totals: analytics.totals,
               vjs: analytics.vjs,
               sections: analytics.sections,
-              channelsCount: analytics.channels.length,
-              scheduler: analytics.scheduler,
+              scheduler: {
+                running: analytics.scheduler.schedulerActive,
+                isSyncing: analytics.scheduler.isSyncing,
+                lastSyncAt: analytics.scheduler.lastSyncAt,
+              },
             }),
             {
               status: 200,
@@ -31,11 +33,11 @@ export const Route = createFileRoute("/api/munowatch/stats")({
               },
             },
           );
-        } catch (err) {
+        } catch {
           return new Response(
             JSON.stringify({
               ok: false,
-              error: err instanceof Error ? err.message : "Failed loading Munowatch statistics",
+              error: "Catalog statistics are temporarily unavailable.",
             }),
             { status: 500, headers: { "content-type": "application/json" } },
           );

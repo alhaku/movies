@@ -20,7 +20,7 @@ private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDat
 )
 
 /**
- * User-selectable device file storage destination for Movie Room offline downloads.
+ * User-selectable device file storage destination for Movie Stream offline downloads.
  * All options save videos directly to user-accessible device files rather than hidden app storage.
  */
 enum class DownloadLocationMode(
@@ -29,11 +29,11 @@ enum class DownloadLocationMode(
 ) {
     DOWNLOADS_PUBLIC(
         title = "Device Downloads",
-        defaultPathLabel = "Downloads/MovieRoom"
+        defaultPathLabel = "Downloads/MovieStream"
     ),
     MOVIES_PUBLIC(
         title = "Device Movies",
-        defaultPathLabel = "Movies/MovieRoom"
+        defaultPathLabel = "Movies/MovieStream"
     ),
     CUSTOM_FOLDER(
         title = "Custom Folder",
@@ -68,7 +68,7 @@ data class UserPreferences(
 }
 
 /**
- * Jetpack DataStore Preferences repository for non-sensitive Movie Room user settings.
+ * Jetpack DataStore Preferences repository for non-sensitive Movie Stream user settings.
  * Sensitive JWT session tokens remain strictly inside hardware-backed EncryptedSharedPreferences.
  */
 class UserPreferencesStore(context: Context) {

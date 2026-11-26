@@ -1,4 +1,4 @@
-import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, redirect, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import {
   BarChart3,
@@ -14,20 +14,29 @@ import {
   PanelLeftOpen,
   Radio,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
   Tags,
   Ticket,
   Users,
 } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { supabase } from "@/integrations/supabase/client";
+import { verifyAdminSessionFn } from "@/lib/admin.functions";
+import { AdminMfaGate } from "@/components/ms/admin/AdminMfaGate";
 import { Logo } from "@/components/ms/Logo";
 
 export const Route = createFileRoute("/_authenticated/admin")({
-  beforeLoad: async ({ context }) => {
-    const { data } = await supabase.rpc("has_role", { _user_id: context.userId, _role: "admin" });
-    if (!data) throw redirect({ to: "/" });
+  beforeLoad: async () => {
+    try {
+      const adminSession = await verifyAdminSessionFn();
+      if (!adminSession.isAdmin) throw redirect({ to: "/" });
+      return { adminSession };
+    } catch (err) {
+      if (err && typeof err === "object" && "to" in err) throw err;
+      throw redirect({ to: "/" });
+    }
   },
   head: () => ({
     meta: [{ title: "Admin — MovieStream" }, { name: "robots", content: "noindex" }],
@@ -75,8 +84,17 @@ function NavLinks({ collapsed = false, onPick }: { collapsed?: boolean; onPick?:
 }
 
 function AdminLayout() {
+  const router = useRouter();
+  const { adminSession } = Route.useRouteContext();
   const [collapsed, setCollapsed] = useState(false);
   const [open, setOpen] = useState(false);
+  const [mfaSetupOpen, setMfaSetupOpen] = useState(false);
+
+  const handleMfaComplete = async () => {
+    setMfaSetupOpen(false);
+    await router.invalidate();
+  };
+
   return (
     <div className="flex min-h-[100dvh] w-full overflow-x-clip">
       <aside
@@ -105,16 +123,36 @@ function AdminLayout() {
           </button>
         </div>
         <NavLinks collapsed={collapsed} />
-        <Link
-          to="/"
-          title="Back to site"
-          className={cn(
-            "mt-auto flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground",
-            collapsed && "justify-center px-0",
+        <div className="mt-auto space-y-1 pt-3">
+          {adminSession.mfaSupported && (
+            <button
+              type="button"
+              onClick={() => !adminSession.hasVerifiedMfa && setMfaSetupOpen(true)}
+              title={adminSession.hasVerifiedMfa ? "2FA Active (AAL2)" : "Enable Admin 2FA"}
+              className={cn(
+                "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs transition-colors",
+                adminSession.hasVerifiedMfa
+                  ? "text-success"
+                  : "text-warning hover:bg-sidebar-accent",
+                collapsed && "justify-center px-0",
+              )}
+            >
+              <ShieldCheck className="size-4 shrink-0" />
+              {!collapsed &&
+                (adminSession.hasVerifiedMfa ? "Admin 2FA Active" : "Enable Admin 2FA")}
+            </button>
           )}
-        >
-          <Home className="size-4" /> {!collapsed && "Back to site"}
-        </Link>
+          <Link
+            to="/"
+            title="Back to site"
+            className={cn(
+              "flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground",
+              collapsed && "justify-center px-0",
+            )}
+          >
+            <Home className="size-4" /> {!collapsed && "Back to site"}
+          </Link>
+        </div>
       </aside>
       <div className="min-w-0 flex-1 overflow-x-clip">
         <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-border bg-background/95 px-3 py-2.5 backdrop-blur md:hidden">
@@ -142,9 +180,29 @@ function AdminLayout() {
           </SheetContent>
         </Sheet>
         <div className="p-3 sm:p-4 md:p-8">
-          <Outlet />
+          {adminSession.mfaRequired ? (
+            <AdminMfaGate
+              hasVerifiedMfa={adminSession.hasVerifiedMfa}
+              onVerified={handleMfaComplete}
+            />
+          ) : (
+            <Outlet />
+          )}
         </div>
       </div>
+
+      <Dialog open={mfaSetupOpen} onOpenChange={setMfaSetupOpen}>
+        <DialogContent className="max-w-md border-border bg-background p-0">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Enable Admin Two-Factor Authentication</DialogTitle>
+          </DialogHeader>
+          <AdminMfaGate
+            hasVerifiedMfa={adminSession.hasVerifiedMfa}
+            onVerified={handleMfaComplete}
+            title="Enable Admin 2FA"
+          />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

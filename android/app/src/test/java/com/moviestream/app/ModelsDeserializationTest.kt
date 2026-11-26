@@ -53,6 +53,12 @@ class ModelsDeserializationTest {
                   "features": ["Unlimited HD", "Offline Downloads"]
                 }
               ],
+              "vjs": [
+                { "name": "VJ Junior", "movieCount": 1, "seriesCount": 0, "totalCount": 1 }
+              ],
+              "years": [
+                { "year": 1999, "movieCount": 1, "seriesCount": 0, "totalCount": 1 }
+              ],
               "totalMovies": 1,
               "hasMoreMovies": false
             }
@@ -63,6 +69,10 @@ class ModelsDeserializationTest {
         assertEquals("VJ Junior", catalog.movies[0].vjName)
         assertEquals(1999, catalog.movies[0].releaseYear)
         assertTrue(catalog.movies[0].isFeatured)
+        assertEquals(1, catalog.vjs.size)
+        assertEquals("VJ Junior", catalog.vjs[0].name)
+        assertEquals(1, catalog.years.size)
+        assertEquals(1999, catalog.years[0].year)
         assertEquals(1, catalog.plans.size)
         assertEquals(12000, catalog.plans[0].priceUgx)
         assertTrue(catalog.plans[0].isRecommended)
@@ -147,9 +157,27 @@ class ModelsDeserializationTest {
               },
               "subscription": {
                 "hasUnlimitedAccess": true,
-                "reason": "active",
-                "planName": "Monthly",
+                "reason": "promotional",
+                "accessType": "promotional",
+                "accountState": "promotional_active",
+                "planName": "Promotional Access (WIRELESS)",
+                "promoCode": "WIRELESS",
                 "expiresAt": "2026-12-31T00:00:00Z"
+              },
+              "promo": {
+                "accountState": "promotional_active",
+                "shouldShowWelcomePopup": false,
+                "onboardingStatus": "redeemed",
+                "promotionalAccess": {
+                  "redemptionId": "red-1",
+                  "promoCode": "WIRELESS",
+                  "benefitType": "free_premium",
+                  "accessDurationDays": 7,
+                  "redeemedAt": "2026-12-24T00:00:00Z",
+                  "startsAt": "2026-12-24T00:00:00Z",
+                  "expiresAt": "2026-12-31T00:00:00Z",
+                  "status": "active"
+                }
               },
               "watchHistory": [
                 {
@@ -157,7 +185,8 @@ class ModelsDeserializationTest {
                   "movie_id": "mov-1",
                   "progress_seconds": 640,
                   "duration_seconds": 7200,
-                  "title": "The Matrix"
+                  "title": "The Matrix",
+                  "backdrop_url": "https://cdn.example.com/backdrop.jpg"
                 }
               ]
             }
@@ -166,8 +195,13 @@ class ModelsDeserializationTest {
         val account = gson.fromJson(json, AccountResponse::class.java)
         assertEquals("Alexus Dafaria", account.profile.fullName)
         assertTrue(account.subscription.hasUnlimitedAccess)
+        assertEquals("promotional", account.subscription.accessType)
+        assertEquals("WIRELESS", account.subscription.promoCode)
+        assertEquals("promotional_active", account.promo.accountState)
+        assertEquals("WIRELESS", account.promo.promotionalAccess?.promoCode)
         assertEquals(1, account.watchHistory.size)
         assertEquals(640, account.watchHistory[0].progressSeconds)
+        assertEquals("https://cdn.example.com/backdrop.jpg", account.watchHistory[0].backdropUrl)
     }
 
     @Test
@@ -177,7 +211,7 @@ class ModelsDeserializationTest {
               "available": true,
               "updateAvailable": true,
               "packageName": "com.moviestream.app",
-              "appName": "Movie Room",
+              "appName": "Movie Stream",
               "versionName": "2.1.0",
               "versionCode": 3,
               "releaseDate": "2026-11-23",
@@ -193,6 +227,7 @@ class ModelsDeserializationTest {
         assertTrue(update.available)
         assertTrue(update.updateAvailable)
         assertEquals("com.moviestream.app", update.packageName)
+        assertEquals("Movie Stream", update.appName)
         assertEquals("2.1.0", update.versionName)
         assertEquals(3, update.versionCode)
         assertEquals("27.1 MB", update.apkFileSizeFormatted)
@@ -217,7 +252,7 @@ class ModelsDeserializationTest {
         """.trimIndent()
 
         val item = gson.fromJson(legacyJson, LocalDownloadItem::class.java)
-        assertEquals("Downloads/MovieRoom", item.safeLocationLabel)
+        assertEquals("Downloads/MovieStream", item.safeLocationLabel)
         assertFalse(item.exportedToCustomFolder)
 
         assertEquals(DownloadLocationMode.DOWNLOADS_PUBLIC, DownloadLocationMode.fromStored(null))

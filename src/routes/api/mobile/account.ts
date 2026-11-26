@@ -8,23 +8,26 @@ import {
   resolveMobileBearerUser,
   verifyMobileDeviceHeader,
 } from "@/lib/mobile-auth.server";
+import {
+  dismissPromoPopupServer,
+  getUserPromoStatusServer,
+  redeemPromoCodeServer,
+} from "@/lib/promo.server";
 
-type AccountActionBody = {
-  action?: "update-profile" | "toggle-watchlist" | "save-progress";
-  fullName?: string;
-  phone?: string;
-  movieId?: string;
-  episodeId?: string;
-  progressSeconds?: number;
-  durationSeconds?: number;
-};
+import { buildStrictCorsHeaders } from "@/lib/http-security.server";
+import {
+  buildRateLimitedResponse,
+  checkRateLimit,
+  getClientIpAddress,
+} from "@/lib/rate-limit.server";
+import { MobileAccountBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 export const Route = createFileRoute("/api/mobile/account")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => mobileOptions(request),
 
-      /** GET /api/mobile/account -> Profile, verified subscription, watchlist, watch history, and payment history. */
+      /** GET /api/mobile/account -> Profile, verified subscription, promo status, watchlist, watch history, and payment history. */
       GET: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
@@ -35,9 +38,10 @@ export const Route = createFileRoute("/api/mobile/account")({
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-        const [verification, profileRes, subsRes, paymentsRes, watchlistRes, historyRes] =
+        const [verification, promoSummary, profileRes, subsRes, paymentsRes, watchlistRes, historyRes] =
           await Promise.all([
             verifyActiveSubscription(supabaseAdmin, authUser.userId),
+            getUserPromoStatusServer(authUser.userId).catch(() => null),
             supabaseAdmin
               .from("profiles")
               .select("*")
@@ -57,7 +61,9 @@ export const Route = createFileRoute("/api/mobile/account")({
               .limit(30),
             supabaseAdmin
               .from("watchlist")
-              .select("id, movie_id, created_at, movies(id, slug, title, poster_url, backdrop_url, release_year, rating)")
+              .select(
+                "id, movie_id, created_at, movies(id, slug, title, poster_url, backdrop_url, release_year, rating)",
+              )
               .eq("user_id", authUser.userId)
               .order("created_at", { ascending: false }),
             supabaseAdmin
@@ -149,36 +155,73 @@ export const Route = createFileRoute("/api/mobile/account")({
           };
         });
 
-        const activeSub = (subsRes.data ?? []).find(
-          (s) => s.id === verification.subscriptionId,
-        ) ?? (subsRes.data ?? [])[0] ?? null;
+        const activeSub =
+          (subsRes.data ?? []).find((s) => s.id === verification.subscriptionId) ??
+          (subsRes.data ?? [])[0] ??
+          null;
 
-        return mobileJson({
-          profile: {
-            id: authUser.userId,
-            email: profileRes.data?.email || authUser.email || "",
-            full_name: profileRes.data?.full_name ?? "",
-            phone: profileRes.data?.phone ?? "",
-            avatar_url: profileRes.data?.avatar_url
-              ? resolveMobileAssetUrl(profileRes.data.avatar_url, request)
-              : null,
+        const accountState =
+          promoSummary?.accountState ??
+          (verification.accessType === "paid"
+            ? "active_paid"
+            : verification.accessType === "promotional"
+              ? "promotional_active"
+              : verification.reason === "promo-expired"
+                ? "promo_expired"
+                : verification.reason === "expired"
+                  ? "paid_expired"
+                  : "free");
+
+        return mobileJson(
+          {
+            profile: {
+              id: authUser.userId,
+              email: profileRes.data?.email || authUser.email || "",
+              full_name: profileRes.data?.full_name ?? "",
+              phone: profileRes.data?.phone ?? "",
+              avatar_url: profileRes.data?.avatar_url
+                ? resolveMobileAssetUrl(profileRes.data.avatar_url, request)
+                : null,
+            },
+            subscription: {
+              hasUnlimitedAccess: verification.hasUnlimitedAccess,
+              reason: verification.reason,
+              accessType: verification.accessType ?? "none",
+              accountState,
+              planName: verification.planName ?? activeSub?.plan_name ?? null,
+              promoCode: verification.promoCode ?? promoSummary?.promotionalAccess?.promoCode ?? null,
+              expiresAt: verification.expiresAt ?? activeSub?.expires_at ?? null,
+              cancelledAt: activeSub?.cancelled_at ?? null,
+              previewRemaining,
+              previewLimitSeconds: FREE_PREVIEW_SECONDS,
+            },
+            promo: promoSummary
+              ? {
+                  accountState: promoSummary.accountState,
+                  shouldShowWelcomePopup: promoSummary.shouldShowWelcomePopup,
+                  onboardingStatus: promoSummary.onboardingStatus,
+                  promotionalAccess: promoSummary.promotionalAccess,
+                  activeDiscountPromo: promoSummary.activeDiscountPromo,
+                  redemptionHistory: promoSummary.redemptionHistory,
+                }
+              : {
+                  accountState,
+                  shouldShowWelcomePopup: false,
+                  onboardingStatus: "none",
+                  promotionalAccess: null,
+                  activeDiscountPromo: null,
+                  redemptionHistory: [],
+                },
+            watchlist,
+            watchHistory,
+            payments,
           },
-          subscription: {
-            hasUnlimitedAccess: verification.hasUnlimitedAccess,
-            reason: verification.reason,
-            planName: verification.planName ?? activeSub?.plan_name ?? null,
-            expiresAt: verification.expiresAt ?? activeSub?.expires_at ?? null,
-            cancelledAt: activeSub?.cancelled_at ?? null,
-            previewRemaining,
-            previewLimitSeconds: FREE_PREVIEW_SECONDS,
-          },
-          watchlist,
-          watchHistory,
-          payments,
-        });
+          200,
+          request,
+        );
       },
 
-      /** POST /api/mobile/account -> Update profile, toggle My List, or save Continue Watching progress. */
+      /** POST /api/mobile/account -> Update profile, toggle My List, save progress, redeem promo code, or dismiss welcome popup. */
       POST: async ({ request }) => {
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
@@ -187,29 +230,27 @@ export const Route = createFileRoute("/api/mobile/account")({
         const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
         if (deviceDenied) return deviceDenied;
 
-        let body: AccountActionBody = {};
-        try {
-          body = (await request.json()) as AccountActionBody;
-        } catch {
-          return mobileJson({ error: "Invalid JSON body" }, 400);
-        }
+        const parsed = await parseStrictJsonBody(request, MobileAccountBodySchema);
+        if (!parsed.ok) return parsed.response;
+        const body = parsed.data;
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
         if (body.action === "update-profile") {
-          const fullName = (body.fullName ?? "").trim();
+          const fullName = body.fullName ?? "";
           const rawPhone = (body.phone ?? "").trim();
           const phone = rawPhone ? (normaliseUgPhone(rawPhone) ?? rawPhone) : "";
           const { error } = await supabaseAdmin
             .from("profiles")
             .update({ full_name: fullName, phone })
             .eq("id", authUser.userId);
-          if (error) return mobileJson({ error: error.message }, 400);
-          return mobileJson({ ok: true, full_name: fullName, phone });
+          if (error) {
+            return mobileJson({ error: "Could not update profile. Please try again." }, 400, request);
+          }
+          return mobileJson({ ok: true, full_name: fullName, phone }, 200, request);
         }
 
         if (body.action === "toggle-watchlist") {
-          if (!body.movieId) return mobileJson({ error: "movieId is required" }, 400);
           const { data: existing } = await supabaseAdmin
             .from("watchlist")
             .select("id")
@@ -218,20 +259,21 @@ export const Route = createFileRoute("/api/mobile/account")({
             .maybeSingle();
 
           if (existing) {
-            await supabaseAdmin.from("watchlist").delete().eq("id", existing.id);
-            return mobileJson({ ok: true, inWatchlist: false });
+            await supabaseAdmin
+              .from("watchlist")
+              .delete()
+              .eq("id", existing.id)
+              .eq("user_id", authUser.userId);
+            return mobileJson({ ok: true, inWatchlist: false }, 200, request);
           }
 
           await supabaseAdmin
             .from("watchlist")
             .insert({ user_id: authUser.userId, movie_id: body.movieId });
-          return mobileJson({ ok: true, inWatchlist: true });
+          return mobileJson({ ok: true, inWatchlist: true }, 200, request);
         }
 
         if (body.action === "save-progress") {
-          if (!body.movieId && !body.episodeId) {
-            return mobileJson({ error: "movieId or episodeId is required" }, 400);
-          }
           const progress = Math.max(0, Math.floor(body.progressSeconds ?? 0));
           const duration = Math.max(0, Math.floor(body.durationSeconds ?? 0));
           const now = new Date().toISOString();
@@ -241,7 +283,9 @@ export const Route = createFileRoute("/api/mobile/account")({
             .select("id")
             .eq("user_id", authUser.userId);
           const { data: existing } = await (
-            body.movieId ? base.eq("movie_id", body.movieId) : base.eq("episode_id", body.episodeId!)
+            body.movieId
+              ? base.eq("movie_id", body.movieId)
+              : base.eq("episode_id", body.episodeId!)
           ).maybeSingle();
 
           if (existing) {
@@ -252,7 +296,8 @@ export const Route = createFileRoute("/api/mobile/account")({
                 duration_seconds: duration,
                 updated_at: now,
               })
-              .eq("id", existing.id);
+              .eq("id", existing.id)
+              .eq("user_id", authUser.userId);
           } else {
             await supabaseAdmin.from("watch_history").insert({
               user_id: authUser.userId,
@@ -263,10 +308,47 @@ export const Route = createFileRoute("/api/mobile/account")({
               updated_at: now,
             });
           }
-          return mobileJson({ ok: true });
+          return mobileJson({ ok: true }, 200, request);
         }
 
-        return mobileJson({ error: "Unsupported account action" }, 400);
+        if (body.action === "redeem-promo") {
+          const clientIp = getClientIpAddress(request);
+          const rl = await checkRateLimit("promo_redeem", `${clientIp}:${authUser.userId}`);
+          if (!rl.allowed) {
+            return buildRateLimitedResponse(
+              rl,
+              buildStrictCorsHeaders(request, ["GET", "POST", "OPTIONS"]),
+              "Too many promo code attempts. Please wait before trying again.",
+            );
+          }
+          const result = await redeemPromoCodeServer({
+            userId: authUser.userId,
+            rawCode: body.code,
+            userEmail: authUser.email ?? null,
+          });
+          return mobileJson(
+            {
+              ok: result.ok,
+              message: result.message,
+              outcome: result.outcome,
+              promoCode: result.redemption?.promoCode ?? null,
+              benefitType: result.redemption?.benefitType ?? null,
+              accessDurationDays: result.redemption?.accessDurationDays ?? null,
+              accessExpiresAt: result.redemption?.accessExpiresAt ?? null,
+              discountPercentage: result.redemption?.discountPercentage ?? null,
+              error: result.ok ? null : result.message,
+            },
+            result.ok ? 200 : 400,
+            request,
+          );
+        }
+
+        if (body.action === "dismiss-promo-popup") {
+          await dismissPromoPopupServer(authUser.userId).catch(() => {});
+          return mobileJson({ ok: true }, 200, request);
+        }
+
+        return mobileJson({ error: "Unsupported account action" }, 400, request);
       },
     },
   },

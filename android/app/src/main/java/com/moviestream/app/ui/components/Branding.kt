@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.rounded.LocalMovies
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,10 +54,15 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,7 +104,7 @@ import java.util.Locale
 fun formatUgx(amount: Int): String = Validators.formatUgx(amount)
 
 /**
- * Movie Room cinema emblem: vector obsidian dark-glass badge with crimson M film-ribbon
+ * Movie Stream cinema emblem: vector obsidian dark-glass badge with crimson M film-ribbon
  * and luminous play triangle (matching the native splash screen & adaptive launcher icon).
  */
 @Composable
@@ -107,14 +114,14 @@ fun MovieStreamPlayIcon(
 ) {
     Image(
         painter = painterResource(id = R.drawable.ic_brand_logo),
-        contentDescription = "Movie Room logo",
+        contentDescription = "Movie Stream logo",
         contentScale = ContentScale.Fit,
         modifier = modifier.size(size)
     )
 }
 
 /**
- * Movie Room two-tone wordmark: "Movie" in crisp white, "Room" in crimson red (#E50914).
+ * Movie Stream two-tone wordmark: "Movie" in crisp white, "Stream" in crimson red (#E50914).
  */
 @Composable
 fun MovieStreamWordmark(
@@ -127,7 +134,7 @@ fun MovieStreamWordmark(
                 append("Movie")
             }
             withStyle(SpanStyle(color = MsRed, fontWeight = FontWeight.Black)) {
-                append(" Room")
+                append(" Stream")
             }
         },
         fontSize = fontSize,
@@ -137,7 +144,7 @@ fun MovieStreamWordmark(
 }
 
 /**
- * Signature Movie Room crimson-gradient primary CTA button.
+ * Signature Movie Stream crimson-gradient primary CTA button.
  */
 @Composable
 fun MovieRoomGradientButton(
@@ -466,15 +473,17 @@ fun MovieStreamBottomBar(
 }
 
 /**
- * Screen H: Subscription Expiry Popup displayed immediately when a non-subscriber
- * reaches the backend-enforced 2-minute (120-second) free viewing limit.
+ * Screen H: Subscription Expiry Popup displayed when a non-subscriber reaches the
+ * backend-enforced 2-minute free viewing limit OR when promotional access expires.
  */
 @Composable
 fun SubscriptionRequiredDialog(
     title: String? = null,
+    variant: String = "preview-ended",
     onViewPlans: () -> Unit,
     onMaybeLater: () -> Unit
 ) {
+    val isPromoExpired = variant == "promo-expired"
     Dialog(
         onDismissRequest = onMaybeLater,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -535,11 +544,20 @@ fun SubscriptionRequiredDialog(
 
                     Text(
                         text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = MsTextPrimary)) {
-                                append("Your Free Preview\n")
-                            }
-                            withStyle(SpanStyle(color = MsRed)) {
-                                append("Has Ended")
+                            if (isPromoExpired) {
+                                withStyle(SpanStyle(color = MsTextPrimary)) {
+                                    append("Your Promotional Access\n")
+                                }
+                                withStyle(SpanStyle(color = MsRed)) {
+                                    append("Has Expired")
+                                }
+                            } else {
+                                withStyle(SpanStyle(color = MsTextPrimary)) {
+                                    append("Your Free Preview\n")
+                                }
+                                withStyle(SpanStyle(color = MsRed)) {
+                                    append("Has Ended")
+                                }
                             }
                         },
                         style = MaterialTheme.typography.headlineMedium,
@@ -550,7 +568,11 @@ fun SubscriptionRequiredDialog(
                     Spacer(Modifier.height(10.dp))
 
                     Text(
-                        text = "Your 2-minute free viewing time has ended. Subscribe to Movie Room for unlimited HD movies, series, and offline downloads.",
+                        text = if (isPromoExpired) {
+                            "Subscribe to continue enjoying premium movies and exclusive content on Movie Stream."
+                        } else {
+                            "Your 2-minute free viewing time has ended. Subscribe to Movie Stream for unlimited HD movies, series, and offline downloads."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MsTextSecondary,
                         textAlign = TextAlign.Center
@@ -575,7 +597,7 @@ fun SubscriptionRequiredDialog(
                         height = 50.dp
                     ) {
                         Text(
-                            text = "View Subscription Plans",
+                            text = if (isPromoExpired) "Subscribe Now" else "View Subscription Plans",
                             style = MaterialTheme.typography.titleMedium,
                             color = MsTextPrimary,
                             fontWeight = FontWeight.Bold
@@ -603,3 +625,306 @@ fun SubscriptionRequiredDialog(
         }
     }
 }
+
+/**
+ * One-time Welcome Promo Code popup displayed after registration on first home load.
+ * Never pre-fills or auto-applies any promo code; users must enter a code manually or Skip.
+ */
+@Composable
+fun WelcomePromoDialog(
+    isSubmitting: Boolean,
+    errorMessage: String? = null,
+    onRedeem: (String) -> Unit,
+    onSkip: () -> Unit
+) {
+    var codeInput by remember { mutableStateOf("") }
+    var localError by remember(errorMessage) { mutableStateOf(errorMessage) }
+
+    Dialog(
+        onDismissRequest = { if (!isSubmitting) onSkip() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MsBgSecondary,
+            border = BorderStroke(1.dp, MsRed.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(MsRed.copy(alpha = 0.14f), MsBgSecondary)
+                        )
+                    )
+                    .padding(22.dp)
+            ) {
+                IconButton(
+                    onClick = { if (!isSubmitting) onSkip() },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Skip",
+                        tint = MsTextSecondary
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MsCardBg)
+                            .border(1.5.dp, MsRed, RoundedCornerShape(16.dp))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CardGiftcard,
+                            contentDescription = null,
+                            tint = MsGold,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Text(
+                        text = "Welcome to Movie Stream!",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MsTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = "Have a promo code? Enter it below to unlock premium access for a limited time.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsTextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = {
+                            codeInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }.take(24)
+                            localError = null
+                        },
+                        placeholder = { Text("Enter promo code", color = MsTextSecondary) },
+                        singleLine = true,
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MsCardBg,
+                            unfocusedContainerColor = MsCardBg,
+                            focusedBorderColor = MsRed,
+                            unfocusedBorderColor = MsBorder,
+                            focusedTextColor = MsTextPrimary,
+                            unfocusedTextColor = MsTextPrimary,
+                            cursorColor = MsRed
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (!localError.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = localError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MsRed,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    MovieRoomGradientButton(
+                        onClick = {
+                            val trimmed = codeInput.trim()
+                            if (trimmed.isEmpty()) {
+                                localError = "Please enter a promo code to redeem."
+                            } else {
+                                onRedeem(trimmed)
+                            }
+                        },
+                        enabled = !isSubmitting,
+                        height = 48.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                color = MsTextPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "Redeem Code",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onSkip,
+                        enabled = !isSubmitting,
+                        border = BorderStroke(1.dp, MsBorder),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        Text(
+                            text = "Skip",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MsTextSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Reusable Promo Code Redemption card shown in Profile and Subscription screens
+ * so users can manually enter and redeem a promo code at any time.
+ */
+@Composable
+fun PromoRedeemCard(
+    isRedeeming: Boolean,
+    onRedeem: (code: String, onResult: (Result<String>) -> Unit) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var codeInput by remember { mutableStateOf("") }
+    var feedbackError by remember { mutableStateOf<String?>(null) }
+    var feedbackSuccess by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MsBgSecondary)
+            .border(1.dp, MsBorder, RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.CardGiftcard,
+                contentDescription = null,
+                tint = MsGold,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Have a Promo Code?",
+                style = MaterialTheme.typography.titleMedium,
+                color = MsTextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Enter a valid Movie Stream promo code to unlock promotional premium access or discounts.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MsTextSecondary
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = codeInput,
+                onValueChange = {
+                    codeInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }.take(24)
+                    feedbackError = null
+                    feedbackSuccess = null
+                },
+                placeholder = { Text("Enter promo code", color = MsTextSecondary) },
+                singleLine = true,
+                enabled = !isRedeeming,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MsCardBg,
+                    unfocusedContainerColor = MsCardBg,
+                    focusedBorderColor = MsRed,
+                    unfocusedBorderColor = MsBorder,
+                    focusedTextColor = MsTextPrimary,
+                    unfocusedTextColor = MsTextPrimary,
+                    cursorColor = MsRed
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    val trimmed = codeInput.trim()
+                    if (trimmed.isEmpty()) {
+                        feedbackError = "Enter a promo code first."
+                        return@Button
+                    }
+                    feedbackError = null
+                    feedbackSuccess = null
+                    onRedeem(trimmed) { result ->
+                        result.onSuccess { msg ->
+                            codeInput = ""
+                            feedbackSuccess = msg
+                        }.onFailure { err ->
+                            feedbackError = err.message ?: "Invalid or expired promo code."
+                        }
+                    }
+                },
+                enabled = !isRedeeming && codeInput.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MsRed),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                if (isRedeeming) {
+                    CircularProgressIndicator(
+                        color = MsTextPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text("Redeem", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (!feedbackError.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = feedbackError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MsRed
+            )
+        }
+        if (!feedbackSuccess.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = feedbackSuccess!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF22C55E),
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+

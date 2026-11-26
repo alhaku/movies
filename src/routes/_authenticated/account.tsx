@@ -114,15 +114,29 @@ function Account() {
 
   async function changePassword(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    const password = String(f.get("password"));
+    const formEl = e.currentTarget;
+    const f = new FormData(formEl);
+    const current = String(f.get("current") ?? "");
+    const password = String(f.get("password") ?? "");
+    const confirm = String(f.get("confirm") ?? "");
     const fail = (m: string) => { toast.error(m); };
+    if (!current) return fail("Enter your current password");
     if (password.length < 8) return fail("Password must be at least 8 characters");
-    if (password !== String(f.get("confirm"))) return fail("Passwords don't match");
-    const { error } = await supabase.auth.updateUser({ password, current_password: String(f.get("current")) } as { password: string });
+    if (password === current) return fail("New password must be different from your current password");
+    if (password !== confirm) return fail("Passwords don't match");
+
+    const userEmail = profile.data?.email || (await supabase.auth.getUser()).data.user?.email;
+    if (!userEmail) return fail("Could not verify your account email.");
+
+    // Verify current password before changing credentials
+    const reauth = await supabase.auth.signInWithPassword({ email: userEmail, password: current });
+    if (reauth.error) return fail("Current password is incorrect");
+
+    const { error } = await supabase.auth.updateUser({ password });
     if (error) return fail(error.message);
-    toast.success("Password changed");
-    e.currentTarget.reset();
+    await supabase.auth.signOut({ scope: "others" }).catch(() => {});
+    toast.success("Password changed. Other active sessions were signed out.");
+    formEl.reset();
   }
 
   async function logout() {

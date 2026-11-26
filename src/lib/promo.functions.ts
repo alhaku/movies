@@ -19,21 +19,13 @@ import {
 } from "./promo.server";
 
 type AdminCheckContext = {
-  supabase: {
-    rpc: (
-      fn: "has_role",
-      args: { _user_id: string; _role: "admin" },
-    ) => PromiseLike<{ data: boolean | null }>;
-  };
   userId: string;
+  claims?: { email?: unknown; aal?: unknown; amr?: unknown };
 };
 
-async function assertAdmin(ctx: AdminCheckContext): Promise<void> {
-  const { data } = await ctx.supabase.rpc("has_role", {
-    _user_id: ctx.userId,
-    _role: "admin",
-  });
-  if (!data) throw new Error("Forbidden");
+async function assertAdmin(ctx: AdminCheckContext) {
+  const { requireAdminAccess } = await import("./admin-auth.server");
+  return requireAdminAccess(ctx);
 }
 
 const promoBenefitEnum = z.enum(["free_premium", "subscription_discount", "custom_reward"]);
@@ -76,9 +68,15 @@ export const dismissPromoPopupFn = createServerFn({ method: "POST" })
 export const redeemPromoCodeFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
-    z.object({ code: z.string().min(1).max(64) }).parse(d),
+    z.object({ code: z.string().trim().min(1).max(64) }).strict().parse(d),
   )
   .handler(async ({ data, context }): Promise<RedeemPromoCodeResult> => {
+    const { assertServerFnRateLimit } = await import("./rate-limit.server");
+    await assertServerFnRateLimit(
+      "promo_redeem",
+      context.userId,
+      "Too many promo code attempts. Please wait before trying again.",
+    );
     const email = typeof context.claims.email === "string" ? context.claims.email : null;
     return redeemPromoCodeServer({
       userId: context.userId,
@@ -108,8 +106,17 @@ export const adminCreatePromoCodeFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => promoMutationSchema.parse(d))
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return adminCreatePromoCodeServer(context.userId, data);
+    const actor = await assertAdmin(context);
+    const created = await adminCreatePromoCodeServer(context.userId, data);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.promo.create",
+      targetType: "promo_code",
+      targetId: created.id,
+      metadata: { code: created.code, benefit_type: created.benefit_type },
+    });
+    return created;
   });
 
 /** Admin: update an existing promo code (or toggle active/inactive status). */
@@ -119,9 +126,18 @@ export const adminUpdatePromoCodeFn = createServerFn({ method: "POST" })
     promoMutationSchema.partial().extend({ id: z.string().uuid() }).parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
+    const actor = await assertAdmin(context);
     const { id, ...patch } = data;
-    return adminUpdatePromoCodeServer(id, patch);
+    const updated = await adminUpdatePromoCodeServer(id, patch);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.promo.update",
+      targetType: "promo_code",
+      targetId: id,
+      metadata: { is_active: patch.is_active },
+    });
+    return updated;
   });
 
 /** Admin: safely soft-delete a promo code while preserving redemption audit records. */
@@ -129,8 +145,16 @@ export const adminDeletePromoCodeFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return adminDeletePromoCodeServer(data.id);
+    const actor = await assertAdmin(context);
+    const res = await adminDeletePromoCodeServer(data.id);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.promo.delete",
+      targetType: "promo_code",
+      targetId: data.id,
+    });
+    return res;
   });
 
 /** Admin: explicitly revoke a user's active promotional access. */
@@ -145,6 +169,15 @@ export const adminRevokePromoRedemptionFn = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return adminRevokePromoRedemptionServer(context.userId, data.redemptionId, data.reason);
+    const actor = await assertAdmin(context);
+    const res = await adminRevokePromoRedemptionServer(context.userId, data.redemptionId, data.reason);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.promo.revoke_redemption",
+      targetType: "promo_code_redemption",
+      targetId: data.redemptionId,
+      metadata: { reason: data.reason ?? "" },
+    });
+    return res;
   });

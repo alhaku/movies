@@ -67,17 +67,40 @@ CREATE TABLE IF NOT EXISTS public.device_events (
 CREATE INDEX IF NOT EXISTS idx_device_events_time ON public.device_events (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_device_events_user ON public.device_events (user_id, created_at DESC);
 
+ALTER TABLE public.device_settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.device_settings FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.device_settings TO authenticated;
+GRANT ALL ON TABLE public.device_settings TO service_role;
+DROP POLICY IF EXISTS "Authenticated read device settings" ON public.device_settings;
+CREATE POLICY "Authenticated read device settings"
+  ON public.device_settings FOR SELECT TO authenticated USING (true);
+
+ALTER TABLE public.user_devices ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.user_devices FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.user_devices TO authenticated;
+GRANT ALL ON TABLE public.user_devices TO service_role;
+DROP POLICY IF EXISTS "Users read own devices" ON public.user_devices;
+CREATE POLICY "Users read own devices"
+  ON public.user_devices FOR SELECT TO authenticated USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Admins read all devices" ON public.user_devices;
+CREATE POLICY "Admins read all devices"
+  ON public.user_devices FOR SELECT TO authenticated USING (public.has_role(auth.uid(), 'admin'));
+
+ALTER TABLE public.device_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.device_events FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.device_events TO authenticated;
+GRANT ALL ON TABLE public.device_events TO service_role;
+DROP POLICY IF EXISTS "Admins read device events" ON public.device_events;
+CREATE POLICY "Admins read device events"
+  ON public.device_events FOR SELECT TO authenticated USING (public.has_role(auth.uid(), 'admin'));
+
 NOTIFY pgrst, 'reload schema';`;
 
 // Ephemeral fallback secret if none configured in env (never hardcoded or logged)
 const EPHEMERAL_DEVICE_SECRET = crypto.randomBytes(32).toString("hex");
 
 function getDeviceSigningSecret(): string {
-  return (
-    getServerEnv("DEVICE_TOKEN_SECRET") ||
-    getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
-    EPHEMERAL_DEVICE_SECRET
-  );
+  return getServerEnv("DEVICE_TOKEN_SECRET") || EPHEMERAL_DEVICE_SECRET;
 }
 
 /**
@@ -374,7 +397,12 @@ export async function registerOrVerifyDeviceServer(params: {
   const resolvedType = normalizeDeviceType(params.deviceType, params.userAgent);
   const resolvedName = buildFriendlyDeviceName(params.deviceName, resolvedType, params.userAgent);
   const resolvedPlatform: DevicePlatform =
-    params.platform ?? (resolvedType === "Android" && (params.userAgent ?? "").includes("MovieRoomAndroid") ? "android" : "web");
+    params.platform ??
+    (resolvedType === "Android" &&
+    ((params.userAgent ?? "").includes("MovieStreamAndroid") ||
+      (params.userAgent ?? "").includes("MovieRoomAndroid"))
+      ? "android"
+      : "web");
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
 

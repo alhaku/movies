@@ -72,6 +72,7 @@ import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.WatchHistoryEntryDto
 import com.moviestream.app.ui.components.DownloadLocationDialog
+import com.moviestream.app.ui.components.PromoRedeemCard
 import com.moviestream.app.ui.components.formatUgx
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -86,7 +87,7 @@ import com.moviestream.app.ui.theme.MsWarning
 import com.moviestream.app.ui.viewmodel.AppViewModel
 
 /**
- * Screen G: Movie Room User Profile, Membership Status, Watch History, My Downloads,
+ * Screen G: Movie Stream User Profile, Membership & Promo Status, Watch History, My Downloads,
  * My List, Subscription Details, Payment History, DataStore Settings, Change Password,
  * Help & Support, and Secure Logout.
  */
@@ -104,6 +105,7 @@ fun ProfileScreen(
     val state by viewModel.uiState.collectAsState()
     val profile = state.account.profile
     val sub = state.account.subscription
+    val promo = state.account.promo
     val context = LocalContext.current
     val appUpdate = state.appUpdate
     val hasAppUpdate = appUpdate != null &&
@@ -191,7 +193,7 @@ fun ProfileScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = profile.fullName.ifBlank { "Movie Room Member" },
+                    text = profile.fullName.ifBlank { "Movie Stream Member" },
                     style = MaterialTheme.typography.headlineMedium,
                     color = MsTextPrimary
                 )
@@ -209,14 +211,26 @@ fun ProfileScreen(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
+                val isPromoActive = sub.hasUnlimitedAccess && sub.accessType == "promotional"
+                val isPromoExpired = !sub.hasUnlimitedAccess && promo.accountState == "expired_promo"
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (sub.hasUnlimitedAccess) MsRed.copy(alpha = 0.2f) else MsCardBg)
+                        .background(
+                            when {
+                                sub.hasUnlimitedAccess -> MsRed.copy(alpha = 0.2f)
+                                isPromoExpired -> MsWarning.copy(alpha = 0.16f)
+                                else -> MsCardBg
+                            }
+                        )
                         .border(
                             1.dp,
-                            if (sub.hasUnlimitedAccess) MsRed else MsBorder,
+                            when {
+                                sub.hasUnlimitedAccess -> MsRed
+                                isPromoExpired -> MsWarning
+                                else -> MsBorder
+                            },
                             RoundedCornerShape(10.dp)
                         )
                         .clickable(onClick = onOpenPlans)
@@ -225,22 +239,46 @@ fun ProfileScreen(
                     Icon(
                         imageVector = Icons.Filled.WorkspacePremium,
                         contentDescription = null,
-                        tint = if (sub.hasUnlimitedAccess) MsGold else MsTextSecondary,
+                        tint = if (sub.hasUnlimitedAccess) MsGold else if (isPromoExpired) MsWarning else MsTextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (sub.hasUnlimitedAccess) {
-                            "${sub.planName ?: "Premium"} Member"
-                        } else {
-                            "Free Preview · Upgrade"
+                        text = when {
+                            isPromoActive -> "Premium Access – Promotional"
+                            sub.hasUnlimitedAccess -> "${sub.planName ?: "Premium"} Member"
+                            isPromoExpired -> "Promo Expired · Subscribe"
+                            else -> "Free Preview · Upgrade"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = MsTextPrimary,
                         fontWeight = FontWeight.Bold
                     )
                 }
+                if (isPromoActive && promo.promotionalAccess != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Code ${promo.promotionalAccess.promoCode} · Expires ${promo.promotionalAccess.expiresAt.take(10)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MsTextSecondary
+                    )
+                } else if (isPromoExpired) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Your promotional access has expired. Subscribe to continue watching premium content.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MsWarning
+                    )
+                }
             }
+        }
+
+        // Manual Promo Code Redemption Card (always available)
+        item {
+            PromoRedeemCard(
+                isRedeeming = state.isRedeemingPromo,
+                onRedeem = { code, onResult -> viewModel.redeemPromoCode(code, onResult) }
+            )
         }
 
         // Action Menu List
@@ -265,7 +303,12 @@ fun ProfileScreen(
                 ProfileMenuRow(
                     icon = Icons.Outlined.CreditCard,
                     title = "Subscription Details",
-                    trailingText = if (sub.hasUnlimitedAccess) (sub.planName ?: "Active") else "Free",
+                    trailingText = when {
+                        sub.hasUnlimitedAccess && sub.accessType == "promotional" -> "Promo Active"
+                        sub.hasUnlimitedAccess -> sub.planName ?: "Active"
+                        promo.accountState == "expired_promo" -> "Expired"
+                        else -> "Free"
+                    },
                     onClick = onOpenPlans
                 )
                 HorizontalDivider(color = MsBorder)
@@ -717,7 +760,7 @@ fun ProfileScreen(
                         text = if (hasAppUpdate) {
                             "Update Available · v${appUpdate?.versionName}"
                         } else {
-                            "Movie Room App Version"
+                            "Movie Stream App Version"
                         },
                         color = MsTextPrimary
                     )
@@ -730,7 +773,7 @@ fun ProfileScreen(
                             color = MsTextSecondary
                         )
                         if (state.isCheckingUpdate) {
-                            Text("Checking Movie Room for the latest Android release…", color = MsTextSecondary)
+                            Text("Checking Movie Stream for the latest Android release…", color = MsTextSecondary)
                         } else if (hasAppUpdate && appUpdate != null) {
                             Text(
                                 text = "Latest: v${appUpdate.versionName} (Build ${appUpdate.versionCode})" +
@@ -753,7 +796,7 @@ fun ProfileScreen(
                             )
                         } else {
                             Text(
-                                text = "You are running the latest available version of Movie Room.",
+                                text = "You are running the latest available version of Movie Stream.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MsSuccess
                             )
@@ -800,7 +843,7 @@ fun ProfileScreen(
                 title = { Text("Help & Support", color = MsTextPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Movie Room Customer Support (Uganda)", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                        Text("Movie Stream Customer Support (Uganda)", color = MsTextPrimary, fontWeight = FontWeight.Bold)
                         Text("Official App Page: https://moviestream.uk/app", color = MsTextSecondary)
                         Text("Email: support@moviestream.ug", color = MsTextSecondary)
                         Text("Hours: Mon–Sat, 8:00 AM – 8:00 PM EAT", color = MsTextSecondary)
@@ -816,7 +859,7 @@ fun ProfileScreen(
             AlertDialog(
                 onDismissRequest = { activeModal = null },
                 containerColor = MsBgSecondary,
-                title = { Text("Log Out of Movie Room?", color = MsTextPrimary) },
+                title = { Text("Log Out of Movie Stream?", color = MsTextPrimary) },
                 text = {
                     Text(
                         "Your secure session will be cleared on this device. You can sign back in anytime.",

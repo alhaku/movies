@@ -99,9 +99,9 @@ import com.moviestream.app.util.Validators
 import java.util.Locale
 
 /**
- * Screen C: Movie Room Home Screen.
- * Features sticky Movie Room header (Search, live Account/Downloads Notifications sheet, Profile),
- * pull-to-refresh, Featured Movie Carousel, YoCinema Category chips, Continue Watching,
+ * Screen C: Movie Stream Home Screen.
+ * Features sticky Movie Stream header (Search, live Account/Downloads Notifications sheet, Profile),
+ * pull-to-refresh, Featured Movie Carousel, Category & VJ chips, Continue Watching,
  * Trending, Popular, Recently Added, Category/Genre rows, Top Rated, and Popular Series.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -115,6 +115,7 @@ fun HomeScreen(
     onSeeAllMovies: () -> Unit,
     onSeeAllSeries: () -> Unit,
     onSeeCategory: (String) -> Unit = { onSeeAllMovies() },
+    onSeeVj: (String) -> Unit = { onSeeAllMovies() },
     onMovieClick: (MovieDto) -> Unit,
     onSeriesClick: (SeriesDto) -> Unit,
     onWatchMovie: (MovieDto) -> Unit,
@@ -125,6 +126,7 @@ fun HomeScreen(
     val series = state.catalog.series
     val history = state.account.watchHistory
     val sub = state.account.subscription
+    val promo = state.account.promo
 
     var showNotificationsSheet by remember { mutableStateOf(false) }
 
@@ -176,7 +178,7 @@ fun HomeScreen(
             .fillMaxSize()
             .background(MsBgPrimary)
     ) {
-        // Movie Room Top Header
+        // Movie Stream Top Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -299,6 +301,54 @@ fun HomeScreen(
                     }
                 }
 
+                if (promo.accountState == "expired_promo" && !sub.hasUnlimitedAccess) {
+                    item(key = "expired_promo_banner") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MsRed.copy(alpha = 0.14f))
+                                .border(1.dp, MsRed.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .clickable(onClick = onOpenPlans)
+                                .padding(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WorkspacePremium,
+                                contentDescription = null,
+                                tint = MsRed,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Promotional Access Expired",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MsTextPrimary
+                                )
+                                Text(
+                                    text = "Subscribe to continue watching premium movies and series on Movie Stream.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MsTextSecondary
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Subscribe",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MsRed)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (featured.isNotEmpty()) {
                     item(key = "hero") {
                         HeroBannerCarousel(
@@ -331,6 +381,41 @@ fun HomeScreen(
                                         .clickable { onSeeCategory(sec.slug) }
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (state.catalog.vjs.isNotEmpty()) {
+                    item(key = "browse_by_vj") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Browse by VJ",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MsTextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(state.catalog.vjs.take(18), key = { "home_vj_${it.name}" }) { vj ->
+                                    val label = if (vj.totalCount > 0) "${vj.name} (${vj.totalCount})" else vj.name
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MsTextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MsBgSecondary)
+                                            .border(1.dp, MsRed.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                            .clickable { onSeeVj(vj.name) }
+                                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -424,19 +509,31 @@ fun HomeScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (sub.hasUnlimitedAccess) {
-                                "${sub.planName ?: "Premium"} Plan Active"
-                            } else {
-                                "Free 2-Minute Preview"
+                            text = when {
+                                sub.hasUnlimitedAccess && sub.accessType == "promotional" ->
+                                    "Premium Access – Promotional"
+                                sub.hasUnlimitedAccess ->
+                                    "${sub.planName ?: "Premium"} Plan Active"
+                                promo.accountState == "expired_promo" ->
+                                    "Promotional Access Expired"
+                                else ->
+                                    "Free 2-Minute Preview"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = MsTextPrimary
                         )
                         Text(
-                            text = if (sub.hasUnlimitedAccess) {
-                                sub.expiresAt?.let { "Valid until ${it.take(10)}" } ?: "Unlimited streaming & offline downloads enabled."
-                            } else {
-                                "${sub.previewRemaining ?: 0}s preview remaining. Tap to unlock unlimited streaming."
+                            text = when {
+                                sub.hasUnlimitedAccess && sub.accessType == "promotional" ->
+                                    sub.expiresAt?.let { "Code ${sub.promoCode ?: ""} · Valid until ${it.take(10)}" }
+                                        ?: "Promotional premium access active."
+                                sub.hasUnlimitedAccess ->
+                                    sub.expiresAt?.let { "Valid until ${it.take(10)}" }
+                                        ?: "Unlimited streaming & offline downloads enabled."
+                                promo.accountState == "expired_promo" ->
+                                    "Your promotional access has expired. Tap to subscribe."
+                                else ->
+                                    "${sub.previewRemaining ?: 0}s preview remaining. Tap to unlock unlimited streaming."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MsTextSecondary
@@ -837,11 +934,12 @@ private fun PopularSeriesRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(seriesList, key = { it.id }) { s ->
+                val epTotal = if (s.episodeCount > 0) s.episodeCount else s.episodes.size
                 MoviePosterCard(
                     title = s.title,
                     posterUrl = s.posterUrl,
                     rating = s.rating,
-                    badge = "${s.episodes.size} EP",
+                    badge = s.vjName.ifBlank { if (epTotal > 0) "$epTotal EP" else null },
                     onClick = { onSeriesClick(s) }
                 )
             }

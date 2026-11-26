@@ -1,9 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { deleteAdminPlanFn, getAdminPlansFn, saveAdminPlanFn } from "@/lib/admin.functions";
 import { invalidateCatalogClientAndServer, plansQuery } from "@/lib/catalog";
 import { daysToDuration, durationToDays, type DurationUnit } from "@/lib/subscription-rules";
 import { Button } from "@/components/ui/button";
@@ -60,9 +61,18 @@ function PlanForm({ plan, onSubmit, onDelete, submitLabel }: { plan?: Plan; onSu
 
 function AdminPlans() {
   const qc = useQueryClient();
+  const fetchPlans = useServerFn(getAdminPlansFn);
+  const savePlan = useServerFn(saveAdminPlanFn);
+  const deletePlan = useServerFn(deleteAdminPlanFn);
   const [adding, setAdding] = useState(false);
-  const { data: plans = [], isLoading } = useQuery(plansQuery());
-  const refresh = () => { void invalidateCatalogClientAndServer(qc); };
+  const { data: plans = [], isLoading } = useQuery({
+    queryKey: ["admin-plans"],
+    queryFn: () => fetchPlans(),
+  });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["admin-plans"] });
+    void invalidateCatalogClientAndServer(qc);
+  };
   if (isLoading) return <Spinner />;
   return (
     <div className="space-y-6">
@@ -77,11 +87,16 @@ function AdminPlans() {
             submitLabel="Create plan"
             onSubmit={async (e) => {
               e.preventDefault();
-              const v = readForm(e);
-              const code = `${v.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "plan"}-${Math.random().toString(36).slice(2, 6)}`;
-              const r = await supabase.from("subscription_plans").insert({ ...v, code });
-              if (r.error) { toast.error(r.error.message); return; }
-              toast.success("Plan created"); setAdding(false); refresh();
+              try {
+                const v = readForm(e);
+                const code = `${v.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "plan"}-${Math.random().toString(36).slice(2, 6)}`;
+                await savePlan({ data: { ...v, code } });
+                toast.success("Plan created");
+                setAdding(false);
+                refresh();
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Failed to create plan");
+              }
             }}
           />
         )}
@@ -92,18 +107,23 @@ function AdminPlans() {
             submitLabel={`Save ${p.name}`}
             onSubmit={async (e) => {
               e.preventDefault();
-              const r = await supabase.from("subscription_plans").update(readForm(e)).eq("id", p.id);
-              if (r.error) { toast.error(r.error.message); return; }
-              toast.success("Plan saved"); refresh();
+              try {
+                await savePlan({ data: { id: p.id, code: p.code, ...readForm(e) } });
+                toast.success("Plan saved");
+                refresh();
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Failed to save plan");
+              }
             }}
             onDelete={async () => {
               if (!confirm(`Delete the ${p.name} plan?`)) return;
-              const r = await supabase.from("subscription_plans").delete().eq("id", p.id);
-              if (r.error) {
+              try {
+                await deletePlan({ data: { id: p.id } });
+                toast.success("Plan deleted");
+                refresh();
+              } catch {
                 toast.error("This plan has purchases, so it can't be deleted. Turn off “Visible” to hide it instead.");
-                return;
               }
-              toast.success("Plan deleted"); refresh();
             }}
           />
         ))}

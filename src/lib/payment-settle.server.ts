@@ -1,6 +1,9 @@
 // Settles a payment using MarzPay's own record as the source of truth, then activates the subscription once.
 import { marzGetCollection } from "./marzpay.server";
+import { logSecurityEvent } from "./security-log.server";
 import { computeSubscriptionPeriod, mapMarzPayStatus } from "./subscription-rules";
+
+const EXPECTED_CURRENCY = "UGX";
 
 export async function settlePayment(paymentId: string) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -16,9 +19,82 @@ export async function settlePayment(paymentId: string) {
   const status = mapMarzPayStatus(remote.status);
   if (status === "pending") return "pending";
 
-  if (status === "successful" && Number.isFinite(remote.amount) && remote.amount < payment.amount_ugx) {
-    await supabaseAdmin.from("payments").update({ status: "failed", failure_reason: "Amount mismatch", raw: remote.raw, updated_at: new Date().toISOString() }).eq("id", payment.id).eq("status", "pending");
-    return "failed";
+  if (status === "successful") {
+    // 1. Validate transaction reference against our expected order record
+    if (
+      remote.reference &&
+      payment.reference &&
+      remote.reference.trim().toLowerCase() !== payment.reference.trim().toLowerCase()
+    ) {
+      logSecurityEvent({
+        event: "payment.reference_mismatch",
+        severity: "critical",
+        userId: payment.user_id,
+        reason: "Provider transaction reference does not match expected payment record",
+        details: { paymentId: payment.id },
+      });
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          status: "failed",
+          failure_reason: "Reference mismatch",
+          raw: remote.raw,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", payment.id)
+        .eq("status", "pending");
+      return "failed";
+    }
+
+    // 2. Validate exact payment amount (must be finite and match expected plan/discounted amount)
+    const expectedAmount = Math.round(Number(payment.amount_ugx));
+    const receivedAmount = Math.round(Number(remote.amount));
+    if (!Number.isFinite(remote.amount) || receivedAmount !== expectedAmount) {
+      logSecurityEvent({
+        event: "payment.amount_mismatch",
+        severity: "critical",
+        userId: payment.user_id,
+        reason: "Provider settled amount does not match expected payment amount",
+        details: {
+          paymentId: payment.id,
+          expectedAmount,
+          receivedAmount: Number.isFinite(receivedAmount) ? receivedAmount : null,
+        },
+      });
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          status: "failed",
+          failure_reason: "Amount mismatch",
+          raw: remote.raw,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", payment.id)
+        .eq("status", "pending");
+      return "failed";
+    }
+
+    // 3. Validate currency matches UGX whenever reported by the provider
+    if (remote.currency && remote.currency.toUpperCase() !== EXPECTED_CURRENCY) {
+      logSecurityEvent({
+        event: "payment.currency_mismatch",
+        severity: "critical",
+        userId: payment.user_id,
+        reason: "Provider currency does not match expected UGX currency",
+        details: { paymentId: payment.id, receivedCurrency: remote.currency },
+      });
+      await supabaseAdmin
+        .from("payments")
+        .update({
+          status: "failed",
+          failure_reason: "Currency mismatch",
+          raw: remote.raw,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", payment.id)
+        .eq("status", "pending");
+      return "failed";
+    }
   }
 
   // Only the request that flips pending -> final continues (idempotent under concurrent webhooks/polls).
@@ -34,7 +110,25 @@ export async function settlePayment(paymentId: string) {
     .eq("id", payment.id)
     .eq("status", "pending")
     .select("id");
-  if (!flipped?.length || status !== "successful") return status;
+  if (!flipped?.length || status !== "successful") {
+    if (status === "failed") {
+      logSecurityEvent({
+        event: "payment.verification_failed",
+        severity: "warn",
+        userId: payment.user_id,
+        reason: `Provider reported failed status: ${String(remote.status ?? "failed")}`,
+        details: { paymentId: payment.id },
+      });
+    }
+    return status;
+  }
+
+  logSecurityEvent({
+    event: "payment.settled",
+    severity: "info",
+    userId: payment.user_id,
+    details: { paymentId: payment.id, amountUgx: payment.amount_ugx, currency: EXPECTED_CURRENCY },
+  });
 
   const { data: existingSubs } = await supabaseAdmin
     .from("subscriptions")

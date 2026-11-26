@@ -10,10 +10,12 @@ import {
   fetchMunowatchMovie,
   fetchMunowatchSeries,
   getMunowatchSyncIntervalMinutes,
+  isMunowatchMovieUnavailable,
   isMunowatchPlaceholderDescription,
   isMunowatchPlaceholderTitle,
   isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
+  MunowatchApiError,
   munowatchBaseUrl,
   normalizeVjName,
   parseMunowatchDurationMinutes,
@@ -741,8 +743,8 @@ export async function syncMunowatchCatalog(
     try {
       // 1. Fetch /dashboard, /api/channels, and existing DB rows in parallel
       const movieSelectCols = schemaSupport.hasColumns
-        ? "id, slug, title, description, vj_name, munowatch_id, munowatch_section, munowatch_synced_at, created_at"
-        : "id, slug, title, description, vj_name, created_at";
+        ? "id, slug, title, description, vj_name, published, munowatch_id, munowatch_section, munowatch_synced_at, created_at"
+        : "id, slug, title, description, vj_name, published, created_at";
 
       const [
         dashboardRes,
@@ -773,16 +775,19 @@ export async function syncMunowatchCatalog(
         supabaseAdmin
           .from("movies")
           .select(movieSelectCols)
+          .eq("published", true)
           .ilike("title", "Media #%")
           .limit(1000),
         supabaseAdmin
           .from("movies")
           .select(movieSelectCols)
+          .eq("published", true)
           .ilike("description", "%Available for instant high-speed streaming%")
           .limit(1000),
         supabaseAdmin
           .from("movies")
           .select(movieSelectCols)
+          .eq("published", true)
           .in("vj_name", ["Luganda", "VJ Luganda"])
           .limit(1000),
         supabaseAdmin
@@ -910,9 +915,15 @@ export async function syncMunowatchCatalog(
         title: string;
         description?: string | null;
         vj_name?: string | null;
+        published?: boolean | null;
         munowatch_id?: string | null;
         munowatch_section?: string | null;
         munowatch_synced_at?: string | null;
+      };
+      const isDbRowStub = (row: ExistingMovieRow): boolean => {
+        if (isMunowatchPlaceholderTitle(row.title)) return true;
+        if (isMunowatchPlaceholderDescription(row.description)) return true;
+        return normalizeVjName(row.vj_name).toLowerCase() === "luganda";
       };
       const existingMoviesByMunoId = new Map<string, ExistingMovieRow>();
       const existingMoviesBySlug = new Map<string, ExistingMovieRow>();
@@ -930,19 +941,13 @@ export async function syncMunowatchCatalog(
       }
       for (const row of combinedExistingMovies.values()) {
         const inferredMunoId = extractMunowatchIdFromPlaceholder(row);
-        const rowIsStub =
-          isMunowatchPlaceholderTitle(row.title) ||
-          isMunowatchPlaceholderDescription(row.description) ||
-          isMunowatchPlaceholderVj(row.vj_name);
+        const rowIsStub = isDbRowStub(row);
         if (inferredMunoId) {
           const prev = existingMoviesByMunoId.get(inferredMunoId);
           if (!prev) {
             existingMoviesByMunoId.set(inferredMunoId, row);
           } else {
-            const prevIsStub =
-              isMunowatchPlaceholderTitle(prev.title) ||
-              isMunowatchPlaceholderDescription(prev.description) ||
-              isMunowatchPlaceholderVj(prev.vj_name);
+            const prevIsStub = isDbRowStub(prev);
             if (prevIsStub && !rowIsStub) {
               duplicateStubMovieIdsToDelete.push(prev.id);
               existingMoviesByMunoId.set(inferredMunoId, row);
@@ -953,9 +958,16 @@ export async function syncMunowatchCatalog(
         }
         existingMoviesBySlug.set(row.slug, row);
 
-        // Automatically queue any previously imported stub rows (e.g. "Media #1990" / proxy placeholder text)
-        // for full real-metadata & playable-video repair via GET /movie/:id
-        if (inferredMunoId && rowIsStub && !duplicateStubMovieIdsToDelete.includes(row.id)) {
+        // Automatically queue any published legacy stub rows (e.g. "Media #1990" / proxy placeholder text)
+        // for full real-metadata & playable-video repair via GET /movie/:id.
+        // Never re-queue already-unpublished dead stubs or cached unavailable IDs.
+        if (
+          inferredMunoId &&
+          row.published !== false &&
+          rowIsStub &&
+          !isMunowatchMovieUnavailable(inferredMunoId) &&
+          !duplicateStubMovieIdsToDelete.includes(row.id)
+        ) {
           placeholderDbIdsToRepair.add(inferredMunoId);
           if (!collected.has(inferredMunoId)) {
             const sections = new Set<string>();
@@ -999,40 +1011,66 @@ export async function syncMunowatchCatalog(
       const initialMovieItems = allItems.filter((it) => !it.isSeries);
       const seriesSeedItems = allItems.filter((it) => it.isSeries);
 
-      // 3. Enrich ALL stub/incomplete/new movies via GET /movie/:id so we never store "Media #XXXX" stubs
-      //    or poster-only entries without real titles, real descriptions, real VJs, and verified videos.
+      // 3. Enrich ONLY stub/incomplete movies via GET /movie/:id (never hammer upstream for
+      //    already-healthy synced DB rows, cached dead IDs, or complete search/dashboard payloads).
       const itemsNeedingDetail = initialMovieItems.filter((it) => {
+        if (isMunowatchMovieUnavailable(it.id)) return false;
         const existing = existingMoviesByMunoId.get(it.id);
+        if (existing) {
+          // Skip previously unpublished dead stub rows unless upstream now sends real data
+          if (
+            existing.published === false &&
+            isDbRowStub(existing) &&
+            isMunowatchPlaceholderTitle(it.title) &&
+            !isSafeMunowatchMediaUrl(it.playingUrl)
+          ) {
+            return false;
+          }
+          // Already synced and healthy in DB — no need to re-fetch /movie/:id
+          if (existing.published !== false && !isDbRowStub(existing)) {
+            return false;
+          }
+        }
         return (
-          !existing ||
           placeholderDbIdsToRepair.has(it.id) ||
           isMunowatchPlaceholderTitle(it.title) ||
-          isMunowatchPlaceholderTitle(existing.title) ||
           isMunowatchPlaceholderDescription(it.description) ||
-          isMunowatchPlaceholderDescription(existing.description) ||
-          isMunowatchPlaceholderVj(it.vjName) ||
-          isMunowatchPlaceholderVj(existing.vj_name) ||
           !isSafeMunowatchMediaUrl(it.playingUrl)
         );
       });
 
       const detailById = new Map<string, MunowatchMovieDetail>();
-      await runPool(itemsNeedingDetail, 8, async (it) => {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const detail = await fetchMunowatchMovie(it.id);
-            detailById.set(it.id, detail);
-            if (
-              detail.timestamp &&
-              (!latestUpstreamTimestamp || detail.timestamp > latestUpstreamTimestamp)
-            ) {
-              latestUpstreamTimestamp = detail.timestamp;
+      const detailFailedIds = new Set<string>();
+      let consecutiveNetworkFailures = 0;
+      let upstreamCircuitTripped = false;
+
+      await runPool(itemsNeedingDetail, 3, async (it) => {
+        if (upstreamCircuitTripped || isMunowatchMovieUnavailable(it.id)) {
+          detailFailedIds.add(it.id);
+          return;
+        }
+        try {
+          const detail = await fetchMunowatchMovie(it.id, {
+            retries: 0,
+            suppressErrorLog: true,
+          });
+          consecutiveNetworkFailures = 0;
+          detailById.set(it.id, detail);
+          if (
+            detail.timestamp &&
+            (!latestUpstreamTimestamp || detail.timestamp > latestUpstreamTimestamp)
+          ) {
+            latestUpstreamTimestamp = detail.timestamp;
+          }
+        } catch (err) {
+          detailFailedIds.add(it.id);
+          if (err instanceof MunowatchApiError && err.status === 0) {
+            consecutiveNetworkFailures++;
+            if (consecutiveNetworkFailures >= 8) {
+              upstreamCircuitTripped = true;
             }
-            return;
-          } catch {
-            if (attempt === 0) {
-              await new Promise((r) => setTimeout(r, 350));
-            }
+          } else {
+            consecutiveNetworkFailures = 0;
           }
         }
       });
@@ -1069,7 +1107,7 @@ export async function syncMunowatchCatalog(
 
       // 4. Upsert all verified movies + genres + categories + media_sources (never import poster-only stubs)
       const nowIso = new Date().toISOString();
-      await runPool(movieItems, 8, async (it) => {
+      await runPool(movieItems, 6, async (it) => {
         try {
           const detail = detailById.get(it.id);
           const candidateTitle = (
@@ -1086,13 +1124,32 @@ export async function syncMunowatchCatalog(
 
           // Verify real title AND real playable video URL before importing/updating
           let verifiedPlayUrl = extractDirectMunowatchPlayUrl(detail, it.playingUrl);
-          if (!verifiedPlayUrl && candidateTitle) {
+
+          // If this movie is already published & healthy in DB and we intentionally skipped
+          // re-fetching /movie/:id because /dashboard only returned a stub card, preserve it
+          // without triggering redundant /movie/:id/play network probes.
+          if (
+            !verifiedPlayUrl &&
+            existing &&
+            existing.published !== false &&
+            !isDbRowStub(existing) &&
+            !detail
+          ) {
+            return;
+          }
+
+          if (
+            !verifiedPlayUrl &&
+            candidateTitle &&
+            !detailFailedIds.has(it.id) &&
+            !isMunowatchMovieUnavailable(it.id)
+          ) {
             verifiedPlayUrl = await resolveMunowatchPlayUrl(it.id).catch(() => null);
           }
 
           if (isMunowatchPlaceholderTitle(candidateTitle) || !verifiedPlayUrl) {
             // Never insert a poster-only stub; unpublish any legacy placeholder row that cannot resolve real media
-            if (existing && isMunowatchPlaceholderTitle(existing.title)) {
+            if (existing && existing.published !== false && isMunowatchPlaceholderTitle(existing.title)) {
               await supabaseAdmin
                 .from("movies")
                 .update({ published: false, updated_at: nowIso })

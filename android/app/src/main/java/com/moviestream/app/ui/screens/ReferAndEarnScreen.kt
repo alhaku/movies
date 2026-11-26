@@ -73,7 +73,7 @@ import com.moviestream.app.ui.theme.MsWarning
 import com.moviestream.app.ui.viewmodel.AppViewModel
 
 /**
- * Movie Room — Refer & Earn Rewards Screen (Android).
+ * Movie Stream — Refer & Earn Rewards Screen (Android).
  * Allows users to copy/share their unique referral code & link (WhatsApp + Android Share Sheet),
  * track referred friends and UGX earnings, and request MTN Mobile Money / Airtel Money withdrawals.
  */
@@ -273,7 +273,7 @@ fun ReferAndEarnScreen(
                         Button(
                             onClick = {
                                 val waUrl = data.whatsAppShareUrl.ifBlank {
-                                    "https://wa.me/?text=${Uri.encode("Join Movie Room with my code ${data.referralCode}: ${data.referralLink}")}"
+                                    "https://wa.me/?text=${Uri.encode("Join Movie Stream with my code ${data.referralCode}: ${data.referralLink}")}"
                                 }
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
@@ -609,8 +609,8 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
 private fun shareGeneric(context: Context, code: String, link: String) {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "Watch movies on Movie Room")
-        putExtra(Intent.EXTRA_TEXT, "Join Movie Room using my referral code $code and enjoy unlimited movies & series: $link")
+        putExtra(Intent.EXTRA_SUBJECT, "Watch movies on Movie Stream")
+        putExtra(Intent.EXTRA_TEXT, "Join Movie Stream using my referral code $code and enjoy unlimited movies & series: $link")
     }
-    context.startActivity(Intent.createChooser(sendIntent, "Share Movie Room Referral"))
+    context.startActivity(Intent.createChooser(sendIntent, "Share Movie Stream Referral"))
 }

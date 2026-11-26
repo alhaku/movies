@@ -84,7 +84,9 @@ describe("Android APK validation & sanitization", () => {
   });
 
   it("builds safe attachment filenames and detects platforms", () => {
+    expect(buildApkDownloadFilename("Movie Stream", "2.1.0")).toBe("MovieStream-v2.1.0.apk");
     expect(buildApkDownloadFilename("Movie Room", "2.1.0")).toBe("MovieRoom-v2.1.0.apk");
+    expect(detectDownloadPlatform("MovieStreamAndroid/2.1 (Linux; Android)")).toBe("android");
     expect(detectDownloadPlatform("MovieRoomAndroid/2.0 (Linux; Android)")).toBe("android");
     expect(detectDownloadPlatform("Mozilla/5.0 (Windows NT 10.0; Win64)")).toBe("desktop");
   });

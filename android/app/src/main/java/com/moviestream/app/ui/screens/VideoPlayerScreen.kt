@@ -104,6 +104,7 @@ import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.remote.ApiClient
 import com.moviestream.app.ui.components.BunnyStreamWebPlayer
+import com.moviestream.app.ui.components.ShimmerBox
 import com.moviestream.app.ui.components.SubscriptionRequiredDialog
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -130,7 +131,7 @@ private data class SelectableTrack(
  * Screen E: Full-screen Media3 ExoPlayer Video Player.
  *
  * Features:
- * - Connects to `/api/mobile/stream` & `/api/preview/beat` on the Movie Room backend
+ * - Connects to `/api/mobile/stream` & `/api/mobile/preview-heartbeat` on the Movie Stream backend
  * - OkHttp-backed Media3 DataSource supporting HTTP Range requests, CDN redirects, HLS & MP4
  * - Verified offline file playback with automatic online fallback & HTTPS proxy fallback
  * - Play/Pause, -10s / +10s seek, Scrub bar, Volume/Mute, Subtitle & Audio track picker,
@@ -173,6 +174,7 @@ fun VideoPlayerScreen(
     var subtitleLabel by remember { mutableStateOf<String?>(null) }
     var previewRemaining by remember { mutableStateOf<Int?>(null) } // null = unlimited subscriber
     var showSubscriptionModal by remember { mutableStateOf(false) }
+    var subscriptionModalVariant by remember { mutableStateOf("preview-ended") }
 
     var isPlaying by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(startPositionSec * 1000L) }
@@ -252,7 +254,7 @@ fun VideoPlayerScreen(
         textTracks = foundText
     }
 
-    // Authorize playback against Movie Room backend (server-enforced access)
+    // Authorize playback against Movie Stream backend (server-enforced access)
     LaunchedEffect(contentId, isEpisode, retryNonce) {
         isLoading = true
         isBuffering = false
@@ -264,6 +266,7 @@ fun VideoPlayerScreen(
         triedPrimaryRemote = false
         triedFallbackRemote = false
         showSubscriptionModal = false
+        subscriptionModalVariant = "preview-ended"
         previewStartedOnServer = false
 
         val res = viewModel.repository.authorizeStream(
@@ -273,8 +276,13 @@ fun VideoPlayerScreen(
 
         res.onSuccess { auth ->
             if (!auth.ok) {
-                if (auth.reason == "preview-used") {
+                if (auth.reason == "promo-expired") {
                     previewRemaining = 0
+                    subscriptionModalVariant = "promo-expired"
+                    showSubscriptionModal = true
+                } else if (auth.reason == "preview-used") {
+                    previewRemaining = 0
+                    subscriptionModalVariant = "preview-ended"
                     showSubscriptionModal = true
                 } else {
                     streamError = auth.message ?: "This video is currently unavailable."
@@ -438,7 +446,7 @@ fun VideoPlayerScreen(
                     streamUrl = primary
                     return
                 }
-                // 2. If direct upstream URL failed, fall back seamlessly to Movie Room's HTTPS proxy stream
+                // 2. If direct upstream URL failed, fall back seamlessly to Movie Stream's HTTPS proxy stream
                 val fallback = fallbackRemoteUrl
                 if (!triedFallbackRemote && !fallback.isNullOrBlank() && fallback != streamUrl) {
                     triedFallbackRemote = true
@@ -609,6 +617,7 @@ fun VideoPlayerScreen(
             if (showSubscriptionModal) {
                 SubscriptionRequiredDialog(
                     title = title,
+                    variant = subscriptionModalVariant,
                     onViewPlans = {
                         showSubscriptionModal = false
                         onOpenPlans()
@@ -663,11 +672,91 @@ fun VideoPlayerScreen(
             )
         }
 
-        if ((isLoading || isBuffering) && streamError == null) {
-            CircularProgressIndicator(
-                color = MsRed,
-                modifier = Modifier.align(Alignment.Center)
-            )
+        // Dark cinema loading / buffering skeleton overlay (synced with website video player)
+        if ((isLoading || isBuffering) && streamError == null && !showSubscriptionModal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (isLoading) MsBgPrimary else Color.Black.copy(alpha = 0.68f))
+                    .let { mod ->
+                        if (isLandscape) mod.displayCutoutPadding()
+                        else mod.statusBarsPadding().navigationBarsPadding()
+                    }
+                    .padding(16.dp)
+            ) {
+                // Always keep Back accessible while resolving or buffering
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .clip(CircleShape)
+                        .background(MsCardBg.copy(alpha = 0.85f))
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MsTextPrimary
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.84f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MsBgSecondary.copy(alpha = 0.92f))
+                        .border(1.dp, MsBorder, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 22.dp, vertical = 24.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = MsRed,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(38.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MsTextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (isLoading) "Resolving high-speed stream…" else "Buffering video…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MsTextSecondary
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    ShimmerBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ShimmerBox(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        ShimmerBox(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+            }
         }
 
         if (streamError != null) {
@@ -1036,10 +1125,11 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Screen H: Subscription Expiry Popup when 2-minute limit is reached
+        // Screen H: Subscription / Promo Expiry Popup
         if (showSubscriptionModal) {
             SubscriptionRequiredDialog(
                 title = title,
+                variant = subscriptionModalVariant,
                 onViewPlans = {
                     showSubscriptionModal = false
                     onOpenPlans()

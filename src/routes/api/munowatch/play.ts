@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { checkFreePreviewPlaybackAllowed } from "@/lib/access.server";
+import { checkFreePreviewPlaybackAllowed, verifyActiveSubscription } from "@/lib/access.server";
 import { isAbortError } from "@/lib/error-capture";
 import {
   boundMunowatchProxyRange,
@@ -10,6 +10,25 @@ import {
   resolveMunowatchSeriesPlayUrl,
   verifyMunowatchTicket,
 } from "@/lib/munowatch.server";
+import { logSecurityEvent } from "@/lib/security-log.server";
+
+const munowatchEntitlementCache = new Map<string, { allowed: boolean; expiresAtMs: number }>();
+
+async function verifyCachedPaidEntitlement(userId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = munowatchEntitlementCache.get(userId);
+  if (cached && cached.expiresAtMs > now) return cached.allowed;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const access = await verifyActiveSubscription(supabaseAdmin, userId);
+  if (munowatchEntitlementCache.size > 2000) {
+    munowatchEntitlementCache.clear();
+  }
+  munowatchEntitlementCache.set(userId, {
+    allowed: access.hasUnlimitedAccess,
+    expiresAtMs: now + 30_000,
+  });
+  return access.hasUnlimitedAccess;
+}
 
 function isPlayableMediaContentType(ct: string | null): boolean {
   if (!ct) return true;
@@ -73,6 +92,13 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   const ticket = u.searchParams.get("ticket") ?? "";
   const payload = verifyMunowatchTicket(ticket);
   if (!payload) {
+    logSecurityEvent({
+      event: "video.invalid_ticket",
+      severity: "warn",
+      request,
+      statusCode: 403,
+      reason: "Invalid or expired Munowatch playback ticket",
+    });
     return new Response(
       JSON.stringify({ error: "invalid_ticket", message: "Invalid or expired playback ticket" }),
       {
@@ -88,11 +114,41 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const gate = await checkFreePreviewPlaybackAllowed(supabaseAdmin, payload.userId);
     if (!gate.allowed) {
+      logSecurityEvent({
+        event: "video.entitlement_denied",
+        severity: "info",
+        request,
+        userId: payload.userId,
+        statusCode: 403,
+        reason: "Free preview allowance exhausted",
+      });
       return new Response(
         JSON.stringify({
           error: "subscription_required",
           message:
             "Your free viewing time has ended. Subscribe now to enjoy unlimited movies and series.",
+        }),
+        {
+          status: 403,
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        },
+      );
+    }
+  } else {
+    const hasPaidAccess = await verifyCachedPaidEntitlement(payload.userId);
+    if (!hasPaidAccess) {
+      logSecurityEvent({
+        event: "video.entitlement_denied",
+        severity: "warn",
+        request,
+        userId: payload.userId,
+        statusCode: 403,
+        reason: "Paid playback ticket denied: subscription no longer active",
+      });
+      return new Response(
+        JSON.stringify({
+          error: "subscription_required",
+          message: "An active subscription is required to continue watching.",
         }),
         {
           status: 403,

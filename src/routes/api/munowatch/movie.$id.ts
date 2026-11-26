@@ -53,11 +53,11 @@ export const Route = createFileRoute("/api/munowatch/movie/$id")({
               },
             },
           );
-        } catch (err) {
+        } catch {
           return new Response(
             JSON.stringify({
               ok: false,
-              error: err instanceof Error ? err.message : "Movie not found on Munowatch",
+              error: "Movie details could not be loaded right now.",
             }),
             { status: 404, headers: { "content-type": "application/json" } },
           );

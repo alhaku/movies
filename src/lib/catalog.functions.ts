@@ -1190,13 +1190,8 @@ export const fetchCatalogPlans = createServerFn({ method: "GET" }).handler(async
 export const invalidateCatalogCacheFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
-    const { data: isAdmin } = await context.supabase.rpc("has_role", {
-      _user_id: context.userId,
-      _role: "admin",
-    });
-    if (!isAdmin) {
-      throw new Error("Forbidden");
-    }
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
     const { getCatalogCacheVersion, invalidateCatalogCache } = await import("./cache.server");
     invalidateCatalogCache();
     return { ok: true, version: getCatalogCacheVersion() };

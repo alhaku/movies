@@ -17,21 +17,13 @@ import {
 } from "./devices.server";
 
 type AdminCheckContext = {
-  supabase: {
-    rpc: (
-      fn: "has_role",
-      args: { _user_id: string; _role: "admin" },
-    ) => PromiseLike<{ data: boolean | null }>;
-  };
   userId: string;
+  claims?: { email?: unknown; aal?: unknown; amr?: unknown };
 };
 
-async function assertAdmin(ctx: AdminCheckContext): Promise<void> {
-  const { data } = await ctx.supabase.rpc("has_role", {
-    _user_id: ctx.userId,
-    _role: "admin",
-  });
-  if (!data) throw new Error("Forbidden");
+async function assertAdmin(ctx: AdminCheckContext) {
+  const { requireAdminAccess } = await import("./admin-auth.server");
+  return requireAdminAccess(ctx);
 }
 
 function extractClientIp(request?: Request): string | null {
@@ -141,14 +133,23 @@ export const adminManageDeviceFn = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return adminManageDeviceServer({
+    const actor = await assertAdmin(context);
+    const res = await adminManageDeviceServer({
       adminUserId: context.userId,
       deviceRecordId: data.deviceRecordId,
       action: data.action,
       blockHours: data.blockHours,
       reason: data.reason,
     });
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: `admin.device.${data.action}`,
+      targetType: "user_device",
+      targetId: data.deviceRecordId,
+      metadata: { blockHours: data.blockHours ?? null, reason: data.reason ?? "" },
+    });
+    return res;
   });
 
 /** Super Admin: configure the maximum number of devices allowed per account (default 3). */
@@ -158,6 +159,15 @@ export const updateMaxDevicesSettingFn = createServerFn({ method: "POST" })
     z.object({ maxDevicesPerUser: z.number().int().min(1).max(20) }).parse(d),
   )
   .handler(async ({ data, context }) => {
-    await assertAdmin(context);
-    return updateDeviceLimitSettingServer(context.userId, data.maxDevicesPerUser);
+    const actor = await assertAdmin(context);
+    const res = await updateDeviceLimitSettingServer(context.userId, data.maxDevicesPerUser);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.device.update_limit",
+      targetType: "device_settings",
+      targetId: "default",
+      metadata: { maxDevicesPerUser: data.maxDevicesPerUser },
+    });
+    return res;
   });

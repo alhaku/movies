@@ -11,6 +11,17 @@ interface LocalUser {
   passwordHash: string;
   user_metadata: Record<string, unknown>;
   created_at: string;
+  tokenVersion?: number;
+}
+
+interface LocalPasswordResetToken {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAtMs: number;
+  usedAtMs: number | null;
+  invalidated: boolean;
+  createdAtMs: number;
 }
 
 interface LocalDbState {
@@ -52,6 +63,8 @@ interface LocalDbState {
   promo_code_redemptions: Row[];
   promo_redemption_attempts: Row[];
   user_promo_onboarding: Row[];
+  admin_audit_logs: Row[];
+  password_reset_tokens: LocalPasswordResetToken[];
 }
 
 function getDbFile() {
@@ -85,37 +98,150 @@ function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(derived, "hex"));
 }
 
-export function createLocalToken(user: { id: string; email: string }): string {
+export const LOCAL_SESSION_TTL_SECONDS = 60 * 60; // 1 hour
+export const PASSWORD_RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+function hashResetToken(rawToken: string): string {
+  return crypto.createHash("sha256").update(`moviestream:pw-reset:${rawToken}`).digest("hex");
+}
+
+export function createLocalToken(user: {
+  id: string;
+  email: string;
+  tokenVersion?: number;
+  aal?: "aal1" | "aal2";
+}): string {
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const p = Buffer.from(
     JSON.stringify({
       sub: user.id,
       email: user.email,
-      exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
+      ver: user.tokenVersion ?? 1,
+      aal: user.aal ?? "aal1",
+      exp: Math.floor(Date.now() / 1000) + LOCAL_SESSION_TTL_SECONDS,
     }),
   ).toString("base64url");
   const s = crypto.createHmac("sha256", TOKEN_SECRET).update(`${h}.${p}`).digest("base64url");
   return `${h}.${p}.${s}`;
 }
 
-export function verifyLocalToken(token: string): { sub: string; email: string } | null {
+export function verifyLocalToken(
+  token: string,
+): { sub: string; email: string; exp: number; aal: "aal1" | "aal2" } | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [h, p, s] = parts;
   if (!h || !p || !s) return null;
   const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(`${h}.${p}`).digest("base64url");
   try {
-    if (!crypto.timingSafeEqual(Buffer.from(s), Buffer.from(expected))) return null;
+    const sigBuf = Buffer.from(s);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
     const payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8")) as {
       sub?: string;
       email?: string;
       exp?: number;
+      ver?: number;
+      aal?: string;
     };
-    if (!payload.sub || (payload.exp && payload.exp < Math.floor(Date.now() / 1000))) return null;
-    return { sub: payload.sub, email: payload.email ?? "" };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.sub || typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
+    const state = loadState();
+    const user = state.users.find((u) => u.id === payload.sub);
+    if (user && (user.tokenVersion ?? 1) !== (payload.ver ?? 1)) {
+      return null;
+    }
+    return {
+      sub: payload.sub,
+      email: payload.email ?? "",
+      exp: payload.exp,
+      aal: payload.aal === "aal2" ? "aal2" : "aal1",
+    };
   } catch {
     return null;
   }
+}
+
+export function createLocalPasswordResetToken(
+  email: string,
+  nowMs = Date.now(),
+): { token: string; expiresAtMs: number } | null {
+  const state = loadState();
+  const cleanEmail = email.trim().toLowerCase();
+  const user = state.users.find((u) => u.email === cleanEmail);
+  if (!user) return null;
+  if (!Array.isArray(state.password_reset_tokens)) {
+    state.password_reset_tokens = [];
+  }
+  const rawToken = crypto.randomBytes(32).toString("base64url");
+  const expiresAtMs = nowMs + PASSWORD_RESET_TOKEN_TTL_MS;
+  state.password_reset_tokens.push({
+    id: uuid(),
+    userId: user.id,
+    tokenHash: hashResetToken(rawToken),
+    expiresAtMs,
+    usedAtMs: null,
+    invalidated: false,
+    createdAtMs: nowMs,
+  });
+  saveState(state);
+  return { token: rawToken, expiresAtMs };
+}
+
+export function invalidateLocalPasswordResetTokensForUser(userId: string): void {
+  const state = loadState();
+  if (!Array.isArray(state.password_reset_tokens)) return;
+  let changed = false;
+  for (const t of state.password_reset_tokens) {
+    if (t.userId === userId && !t.invalidated) {
+      t.invalidated = true;
+      changed = true;
+    }
+  }
+  if (changed) saveState(state);
+}
+
+export function consumeLocalPasswordResetToken(
+  rawToken: string,
+  newPassword: string,
+  nowMs = Date.now(),
+): { ok: true; userId: string } | { ok: false; error: string } {
+  if (!rawToken || rawToken.length < 16) {
+    return { ok: false, error: "Invalid or expired password reset link." };
+  }
+  if (!newPassword || newPassword.length < 8) {
+    return { ok: false, error: "Password must be at least 8 characters." };
+  }
+  const state = loadState();
+  if (!Array.isArray(state.password_reset_tokens)) {
+    return { ok: false, error: "Invalid or expired password reset link." };
+  }
+  const targetHash = hashResetToken(rawToken);
+  const entry = state.password_reset_tokens.find((t) => {
+    const a = Buffer.from(t.tokenHash);
+    const b = Buffer.from(targetHash);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  });
+  if (!entry || entry.invalidated || entry.usedAtMs !== null || entry.expiresAtMs <= nowMs) {
+    return { ok: false, error: "Invalid or expired password reset link." };
+  }
+  const user = state.users.find((u) => u.id === entry.userId);
+  if (!user) {
+    return { ok: false, error: "Invalid or expired password reset link." };
+  }
+  entry.usedAtMs = nowMs;
+  entry.invalidated = true;
+  // Invalidate all other outstanding reset tokens for this user
+  for (const other of state.password_reset_tokens) {
+    if (other.userId === user.id) {
+      other.invalidated = true;
+    }
+  }
+  // Rotate password and increment tokenVersion to revoke all active sessions
+  user.passwordHash = hashPassword(newPassword);
+  user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+  saveState(state);
+  return { ok: true, userId: user.id };
 }
 
 function createInitialState(): LocalDbState {
@@ -270,6 +396,8 @@ function createInitialState(): LocalDbState {
     promo_code_redemptions: [],
     promo_redemption_attempts: [],
     user_promo_onboarding: [],
+    admin_audit_logs: [],
+    password_reset_tokens: [],
   };
 }
 
@@ -715,11 +843,25 @@ export function executeLocalQuery(q: QueryOp): {
   return { data: null, error: null };
 }
 
-export function executeLocalRpc(fn: string, args: Record<string, unknown>) {
+export function executeLocalRpc(
+  fn: string,
+  args: Record<string, unknown>,
+  callerUserId?: string | null,
+) {
   const state = loadState();
   if (fn === "has_role") {
+    const targetUserId = String(args["_user_id"] ?? "");
+    const targetRole = String(args["_role"] ?? "");
+    if (callerUserId && targetUserId !== callerUserId) {
+      const callerIsAdmin = state.user_roles.some(
+        (r) => r["user_id"] === callerUserId && r["role"] === "admin",
+      );
+      if (!callerIsAdmin) {
+        return { data: false, error: null };
+      }
+    }
     const exists = state.user_roles.some(
-      (r) => r["user_id"] === args["_user_id"] && r["role"] === args["_role"],
+      (r) => r["user_id"] === targetUserId && r["role"] === targetRole,
     );
     return { data: exists, error: null };
   }
@@ -734,10 +876,25 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
     const email = String(payload["email"] ?? "").trim().toLowerCase();
     const password = String(payload["password"] ?? "");
     const options = (payload["options"] ?? {}) as { data?: Record<string, unknown> };
-    const meta = options.data ?? {};
-    if (!email || !password) return { data: { user: null, session: null }, error: { message: "Email and password required" } };
+    const meta = options.data ?? ((payload["data"] ?? {}) as Record<string, unknown>);
+    if (!email || !password) {
+      return { data: { user: null, session: null }, error: { message: "Email and password required" } };
+    }
+    if (password.length < 8) {
+      return {
+        data: { user: null, session: null },
+        error: { message: "Password must be at least 8 characters" },
+      };
+    }
+    // Anti-enumeration: do not reveal whether an account already exists for this email
     if (state.users.some((u) => u.email === email)) {
-      return { data: { user: null, session: null }, error: { message: "User already registered" } };
+      return {
+        data: {
+          user: { id: "", email, identities: [], user_metadata: {}, created_at: now, app_metadata: {}, aud: "authenticated" },
+          session: null,
+        },
+        error: null,
+      };
     }
     const id = uuid();
     const user: LocalUser = {
@@ -746,6 +903,7 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
       passwordHash: hashPassword(password),
       user_metadata: meta,
       created_at: now,
+      tokenVersion: 1,
     };
     state.users.push(user);
     state.profiles.push({
@@ -762,12 +920,18 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
       state.user_roles.push({ id: uuid(), user_id: id, role: "admin" });
     }
     saveState(state);
-    const access_token = createLocalToken({ id, email });
+    const access_token = createLocalToken({ id, email, tokenVersion: user.tokenVersion ?? 1 });
     const sessionUser = { id, email, user_metadata: meta, created_at: now, app_metadata: {}, aud: "authenticated" };
     return {
       data: {
         user: sessionUser,
-        session: { access_token, token_type: "bearer", expires_in: 604800, refresh_token: access_token, user: sessionUser },
+        session: {
+          access_token,
+          token_type: "bearer",
+          expires_in: LOCAL_SESSION_TTL_SECONDS,
+          refresh_token: access_token,
+          user: sessionUser,
+        },
       },
       error: null,
     };
@@ -780,7 +944,11 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
     if (!user || !verifyPassword(password, user.passwordHash)) {
       return { data: { user: null, session: null }, error: { message: "Invalid login credentials" } };
     }
-    const access_token = createLocalToken({ id: user.id, email: user.email });
+    const access_token = createLocalToken({
+      id: user.id,
+      email: user.email,
+      tokenVersion: user.tokenVersion ?? 1,
+    });
     const sessionUser = {
       id: user.id,
       email: user.email,
@@ -792,7 +960,13 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
     return {
       data: {
         user: sessionUser,
-        session: { access_token, token_type: "bearer", expires_in: 604800, refresh_token: access_token, user: sessionUser },
+        session: {
+          access_token,
+          token_type: "bearer",
+          expires_in: LOCAL_SESSION_TTL_SECONDS,
+          refresh_token: access_token,
+          user: sessionUser,
+        },
       },
       error: null,
     };
@@ -825,13 +999,33 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
     const user = state.users.find((u) => u.id === claims.sub);
     if (!user) return { data: { user: null }, error: { message: "User not found" } };
     if (payload["password"]) {
-      user.passwordHash = hashPassword(String(payload["password"]));
+      const nextPassword = String(payload["password"]);
+      if (nextPassword.length < 8) {
+        return { data: { user: null }, error: { message: "Password must be at least 8 characters" } };
+      }
+      if (payload["current_password"] !== undefined) {
+        if (!verifyPassword(String(payload["current_password"]), user.passwordHash)) {
+          return { data: { user: null }, error: { message: "Current password is incorrect" } };
+        }
+      }
+      user.passwordHash = hashPassword(nextPassword);
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      if (Array.isArray(state.password_reset_tokens)) {
+        for (const rt of state.password_reset_tokens) {
+          if (rt.userId === user.id) rt.invalidated = true;
+        }
+      }
       saveState(state);
     }
     return { data: { user: { id: user.id, email: user.email } }, error: null };
   }
 
   if (action === "resetPasswordForEmail") {
+    const email = String(payload["email"] ?? "").trim().toLowerCase();
+    if (email) {
+      createLocalPasswordResetToken(email);
+    }
+    // Always return generic success to prevent account enumeration
     return { data: {}, error: null };
   }
 

@@ -24,11 +24,21 @@ function Forgot() {
   const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    const email = String(new FormData(e.currentTarget).get("email") ?? "").trim().toLowerCase();
+    if (!email || !email.includes("@")) {
+      toast.error("Enter a valid email address");
+      return;
+    }
     setBusy(true);
-    const email = String(new FormData(e.currentTarget).get("email"));
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/reset-password` });
-    setBusy(false);
-    if (error) { toast.error(error.message); return; }
+    try {
+      await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+    } catch {
+      // Suppress provider errors to prevent account enumeration
+    } finally {
+      setBusy(false);
+    }
     setSent(true);
   }
   return (

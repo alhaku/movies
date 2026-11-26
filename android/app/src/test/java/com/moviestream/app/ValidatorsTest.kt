@@ -27,7 +27,7 @@ class ValidatorsTest {
 
     @Test
     fun isValidEmail_validatesCorrectly() {
-        assertTrue(Validators.isValidEmail("viewer@movieroom.ug"))
+        assertTrue(Validators.isValidEmail("viewer@moviestream.ug"))
         assertTrue(Validators.isValidEmail("alex.dafaria+test@example.com"))
         assertFalse(Validators.isValidEmail("not-an-email"))
         assertFalse(Validators.isValidEmail("missing@domain"))
@@ -36,18 +36,18 @@ class ValidatorsTest {
     @Test
     fun resolveAbsoluteUrl_handlesRelativeAndAbsoluteUrls() {
         assertEquals(
-            "https://movie-room-2.vercel.app/api/download?ticket=abc",
-            Validators.resolveAbsoluteUrl("/api/download?ticket=abc", "https://movie-room-2.vercel.app/")
+            "https://moviestream.uk/api/download?ticket=abc",
+            Validators.resolveAbsoluteUrl("/api/download?ticket=abc", "https://moviestream.uk/")
         )
         assertEquals(
             "https://cdn.example.com/movie.m3u8",
-            Validators.resolveAbsoluteUrl("https://cdn.example.com/movie.m3u8", "https://movie-room-2.vercel.app/")
+            Validators.resolveAbsoluteUrl("https://cdn.example.com/movie.m3u8", "https://moviestream.uk/")
         )
         assertEquals(
             "file:///storage/emulated/0/movie.mp4",
-            Validators.resolveAbsoluteUrl("file:///storage/emulated/0/movie.mp4", "https://movie-room-2.vercel.app/")
+            Validators.resolveAbsoluteUrl("file:///storage/emulated/0/movie.mp4", "https://moviestream.uk/")
         )
-        assertNull(Validators.resolveAbsoluteUrl("   ", "https://movie-room-2.vercel.app/"))
+        assertNull(Validators.resolveAbsoluteUrl("   ", "https://moviestream.uk/"))
     }
 
     @Test

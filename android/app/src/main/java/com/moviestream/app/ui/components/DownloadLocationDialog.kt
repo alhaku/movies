@@ -56,10 +56,10 @@ import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 
 /**
- * Reusable Movie Room download file location picker dialog.
+ * Reusable Movie Stream download file location picker dialog.
  * Lets users save downloads directly to:
- * - Device Downloads (`Downloads/MovieRoom`)
- * - Device Movies (`Movies/MovieRoom`)
+ * - Device Downloads (`Downloads/MovieStream`)
+ * - Device Movies (`Movies/MovieStream`)
  * - Any custom folder on internal storage or SD card via Android's Storage Access Framework
  */
 @Composable
@@ -141,7 +141,7 @@ fun DownloadLocationDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Downloaded videos are saved directly to your device files so you can access them in Movie Room or your phone's Files app.",
+                    text = "Downloaded videos are saved directly to your device files so you can access them in Movie Stream or your phone's Files app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MsTextSecondary
                 )
@@ -149,7 +149,7 @@ fun DownloadLocationDialog(
                 LocationOptionCard(
                     icon = Icons.Outlined.Download,
                     title = "Device Downloads",
-                    subtitle = "Downloads/MovieRoom · Visible in Files app",
+                    subtitle = "Downloads/MovieStream · Visible in Files app",
                     selected = currentMode == DownloadLocationMode.DOWNLOADS_PUBLIC,
                     onClick = { pickPublicPreset(DownloadLocationMode.DOWNLOADS_PUBLIC) }
                 )
@@ -157,7 +157,7 @@ fun DownloadLocationDialog(
                 LocationOptionCard(
                     icon = Icons.Outlined.VideoLibrary,
                     title = "Device Movies",
-                    subtitle = "Movies/MovieRoom · Visible in Files & Gallery",
+                    subtitle = "Movies/MovieStream · Visible in Files & Gallery",
                     selected = currentMode == DownloadLocationMode.MOVIES_PUBLIC,
                     onClick = { pickPublicPreset(DownloadLocationMode.MOVIES_PUBLIC) }
                 )

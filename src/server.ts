@@ -1,11 +1,33 @@
 import "./lib/error-capture";
 
 import { isCdnEligiblePath } from "./lib/cdn";
-import { ensureLocalEnvLoaded, getBunnyCdnOriginServer, hydrateRuntimeEnv } from "./lib/env.server";
+import {
+  assertNoClientSecretLeak,
+  ensureLocalEnvLoaded,
+  getBunnyCdnOriginServer,
+  hydrateRuntimeEnv,
+  sanitizeServerError,
+} from "./lib/env.server";
 import { consumeLastCapturedError, isAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import {
+  apiErrorResponse,
+  applySecurityHeaders,
+  enforceAllowedHttpMethods,
+  resolveRequestTimeoutMs,
+  verifyCsrfOrigin,
+  withRequestTimeout,
+} from "./lib/http-security.server";
+import {
+  RateLimitExceededError,
+  buildRateLimitedResponse,
+  checkRateLimit,
+  getClientIpAddress,
+} from "./lib/rate-limit.server";
+import { logSecurityEvent } from "./lib/security-log.server";
 
 ensureLocalEnvLoaded();
+assertNoClientSecretLeak();
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -70,7 +92,7 @@ async function normalizeCatastrophicSsrResponse(response: Response, request: Req
     return new Response(null, { status: 499 });
   }
 
-  console.error(captured ?? new Error(`h3 swallowed SSR error: ${body}`));
+  console.error("[SSR Error]", sanitizeServerError(captured ?? body));
   return new Response(renderErrorPage(), {
     status: 500,
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -114,47 +136,68 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/local-db",
 ];
 
+const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
+  "/api/munowatch/play",
+  "/api/munowatch/download",
+  "/api/yocinema/play",
+  "/api/yocinema/download",
+  "/api/yocinema/image",
+  "/api/download",
+  "/api/app/download",
+  "/api/preview/beat",
+  "/api/mobile/preview-heartbeat",
+  "/api/mobile/stream",
+  "/api/public/marzpay/webhook",
+  "/api/cron/",
+];
+
 const PUBLIC_STATIC_EXT_RE = /\.(?:css|js|mjs|svg|ico|png|jpe?g|webp|avif|gif|woff2?|ttf|eot)$/i;
 
 export function applyResponseCachePolicy(request: Request, response: Response): Response {
   const url = new URL(request.url);
   const path = url.pathname;
   const isPrivatePath = PRIVATE_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
+  const headers = new Headers(response.headers);
+  applySecurityHeaders(headers, request, path);
 
   // Always lock down private, auth, payment, account, and playback/download routes
   if (isPrivatePath || request.headers.has("authorization")) {
-    const current = response.headers.get("cache-control") ?? "";
-    const currentCdn = response.headers.get("cdn-cache-control") ?? "";
+    const current = headers.get("cache-control") ?? "";
+    const currentCdn = headers.get("cdn-cache-control") ?? "";
     if (!current.includes("no-store") || !currentCdn.includes("no-store")) {
-      const headers = new Headers(response.headers);
       headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
       headers.set("CDN-Cache-Control", "no-store");
       headers.set("Pragma", "no-cache");
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
     }
-    return response;
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   }
 
   // Only add public cache headers to successful GET/HEAD responses without cookies
   if (
     (request.method !== "GET" && request.method !== "HEAD") ||
     response.status !== 200 ||
-    response.headers.has("set-cookie")
+    headers.has("set-cookie")
   ) {
-    return response;
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   }
 
   // Respect explicit Cache-Control headers already set by specialized API routes
-  const existingCc = response.headers.get("cache-control");
+  const existingCc = headers.get("cache-control");
   if (existingCc && existingCc !== "no-cache") {
-    return response;
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   }
-
-  const headers = new Headers(response.headers);
 
   if (path.startsWith("/assets/")) {
     headers.set("Cache-Control", "public, max-age=31536000, immutable");
@@ -168,13 +211,11 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
       headers.set("Access-Control-Allow-Origin", "*");
     }
   } else {
-    const contentType = response.headers.get("content-type") ?? "";
+    const contentType = headers.get("content-type") ?? "";
     if (contentType.includes("text/html")) {
       // Public catalog SSR HTML: revalidate immediately in browser, allow brief edge SWR cache
       headers.set("Cache-Control", "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
       headers.set("CDN-Cache-Control", "public, max-age=30, stale-while-revalidate=120");
-    } else {
-      return response;
     }
   }
 
@@ -192,33 +233,136 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureLocalEnvLoaded();
     hydrateRuntimeEnv(env);
+    assertNoClientSecretLeak();
     void import("./lib/munowatch-sync.server")
       .then(({ ensureMunowatchScheduler }) => ensureMunowatchScheduler())
       .catch(() => {});
+
+    const pathname = new URL(request.url).pathname;
+
+    // 1. Enforce strict HTTP method allowlists per API route
+    const methodDenied = enforceAllowedHttpMethods(request);
+    if (methodDenied) {
+      return applyResponseCachePolicy(request, methodDenied);
+    }
+
+    // 2. Enforce CSRF origin verification on cookie-authenticated mutations
+    const csrf = verifyCsrfOrigin(request);
+    if (!csrf.ok) {
+      logSecurityEvent({
+        event: "api.csrf_blocked",
+        severity: "high",
+        request,
+        statusCode: 403,
+        reason: csrf.reason,
+      });
+      return applyResponseCachePolicy(
+        request,
+        apiErrorResponse(csrf.reason, 403, "CSRF_FORBIDDEN", request),
+      );
+    }
+
+    // 3. Apply non-disruptive general API rate limit (playback, download, stream & image routes are exempt)
+    if (
+      pathname.startsWith("/api/") &&
+      request.method !== "OPTIONS" &&
+      !PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+    ) {
+      const ip = getClientIpAddress(request);
+      const rl = await checkRateLimit("general_api", `${ip}:${pathname}`);
+      if (!rl.allowed) {
+        logSecurityEvent({
+          event: "api.rate_limited",
+          severity: "warn",
+          request,
+          statusCode: 429,
+          reason: "general_api_limit_exceeded",
+        });
+        return applyResponseCachePolicy(request, buildRateLimitedResponse(rl));
+      }
+    }
+
     try {
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
+      const timeoutMs = resolveRequestTimeoutMs(pathname);
+      const response = await withRequestTimeout(
+        async () => handler.fetch(request, env, ctx),
+        timeoutMs,
+        request,
+      );
       const normalized = await normalizeCatastrophicSsrResponse(response, request);
       return applyResponseCachePolicy(request, normalized);
     } catch (error) {
       if (isAbortError(error, request)) {
         return new Response(null, { status: 499 });
       }
-      console.error(error);
+      if (error instanceof RateLimitExceededError) {
+        logSecurityEvent({
+          event: "api.rate_limited",
+          severity: "warn",
+          request,
+          statusCode: 429,
+          reason: "server_fn_rate_limit_exceeded",
+        });
+        const res = new Response(
+          JSON.stringify({
+            ok: false,
+            error: error.message,
+            code: "RATE_LIMITED",
+            retryAfterSeconds: error.retryAfterSeconds,
+          }),
+          {
+            status: 429,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "Retry-After": String(error.retryAfterSeconds),
+              "X-RateLimit-Limit": String(error.limit),
+              "X-RateLimit-Remaining": "0",
+              "X-RateLimit-Reset": String(Math.ceil(error.resetAtMs / 1000)),
+            },
+          },
+        );
+        return applyResponseCachePolicy(request, res);
+      }
+
+      const safeMessage = sanitizeServerError(error, "Server request failed");
+      console.error("[Server Error]", safeMessage);
       const isServerFn =
         request.headers.get("x-tsr-serverfn") === "true" || request.url.includes("/_serverFn");
-      if (isServerFn) {
-        const msg = error instanceof Error ? error.message : "Server function failed";
-        const status = msg.startsWith("Unauthorized") ? 401 : msg === "Forbidden" ? 403 : 500;
-        return new Response(msg, {
-          status,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        });
+      const isApi = pathname.startsWith("/api/");
+
+      if (isApi) {
+        return applyResponseCachePolicy(
+          request,
+          apiErrorResponse("Request failed. Please try again.", 500, "INTERNAL_ERROR", request),
+        );
       }
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      if (isServerFn) {
+        const status = safeMessage.startsWith("Unauthorized")
+          ? 401
+          : safeMessage.startsWith("Forbidden") || safeMessage.startsWith("MFA_REQUIRED")
+            ? 403
+            : 500;
+        const clientMessage = status === 500 ? "Request failed. Please try again." : safeMessage;
+        return applyResponseCachePolicy(
+          request,
+          new Response(clientMessage, {
+            status,
+            headers: {
+              "content-type": "text/plain; charset=utf-8",
+            },
+          }),
+        );
+      }
+      return applyResponseCachePolicy(
+        request,
+        new Response(renderErrorPage(), {
+          status: 500,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+          },
+        }),
+      );
     }
   },
 };

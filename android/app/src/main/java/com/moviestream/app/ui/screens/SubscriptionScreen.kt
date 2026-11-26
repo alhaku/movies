@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.moviestream.app.data.model.SubscriptionPlanDto
 import com.moviestream.app.ui.components.MovieRoomGradientButton
+import com.moviestream.app.ui.components.PromoRedeemCard
 import com.moviestream.app.ui.components.formatUgx
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
@@ -67,9 +68,9 @@ import com.moviestream.app.ui.viewmodel.AppViewModel
 import com.moviestream.app.util.Validators
 
 /**
- * Screen F: Movie Room Subscription Plans & MarzPay Mobile Money Checkout.
+ * Screen F: Movie Stream Subscription Plans, Promo Code Redemption & MarzPay Mobile Money Checkout.
  * Plans are loaded live from the Supabase `subscription_plans` table via `/api/mobile/catalog`.
- * Premium access is ONLY activated after the backend confirms the MarzPay payment.
+ * Premium access is ONLY activated after the backend confirms the MarzPay payment or promo redemption.
  */
 @Composable
 fun SubscriptionScreen(
@@ -79,6 +80,7 @@ fun SubscriptionScreen(
     val state by viewModel.uiState.collectAsState()
     val plans = state.catalog.plans
     val sub = state.account.subscription
+    val promo = state.account.promo
     val payments = state.account.payments
     val paymentFlow = state.paymentFlow
 
@@ -133,7 +135,7 @@ fun SubscriptionScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Unlock Unlimited\nMovie Room",
+                        text = "Unlock Unlimited\nMovie Stream",
                         style = MaterialTheme.typography.headlineLarge,
                         color = MsTextPrimary,
                         textAlign = TextAlign.Center
@@ -148,8 +150,10 @@ fun SubscriptionScreen(
                 }
             }
 
-            // Current Subscription Status Card
+            // Current Subscription & Promotional Access Status Card
             item {
+                val isPromoActive = sub.hasUnlimitedAccess && sub.accessType == "promotional"
+                val isPromoExpired = !sub.hasUnlimitedAccess && promo.accountState == "expired_promo"
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -157,7 +161,12 @@ fun SubscriptionScreen(
                         .background(MsBgSecondary)
                         .border(
                             1.dp,
-                            if (sub.hasUnlimitedAccess) MsSuccess.copy(alpha = 0.6f) else MsBorder,
+                            when {
+                                isPromoActive -> MsGold.copy(alpha = 0.65f)
+                                sub.hasUnlimitedAccess -> MsSuccess.copy(alpha = 0.6f)
+                                isPromoExpired -> MsRed.copy(alpha = 0.65f)
+                                else -> MsBorder
+                            },
                             RoundedCornerShape(16.dp)
                         )
                         .padding(16.dp)
@@ -170,18 +179,58 @@ fun SubscriptionScreen(
                         Text("Membership Status", style = MaterialTheme.typography.labelLarge, color = MsTextSecondary)
                         Text(
                             text = when {
+                                isPromoActive -> "PROMOTIONAL ACCESS"
                                 sub.hasUnlimitedAccess && sub.cancelledAt != null -> "ACTIVE · CANCELLING"
                                 sub.hasUnlimitedAccess -> "ACTIVE PREMIUM"
+                                isPromoExpired -> "PROMO EXPIRED"
                                 sub.reason == "expired" -> "EXPIRED"
                                 else -> "FREE PREVIEW"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (sub.hasUnlimitedAccess) MsSuccess else MsRed
+                            color = when {
+                                isPromoActive -> MsGold
+                                sub.hasUnlimitedAccess -> MsSuccess
+                                else -> MsRed
+                            }
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    if (sub.hasUnlimitedAccess) {
+                    if (isPromoActive) {
+                        Text(
+                            text = "Premium Access – Promotional",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MsTextPrimary
+                        )
+                        val pAccess = promo.promotionalAccess
+                        if (pAccess != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Promo Code: ${pAccess.promoCode}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MsGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Redeemed: ${pAccess.redeemedAt.take(10)} · Expires: ${pAccess.expiresAt.take(10)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MsTextSecondary
+                            )
+                        } else if (!sub.expiresAt.isNullOrBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Valid until ${sub.expiresAt.take(10)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MsTextSecondary
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Subscribe anytime below to upgrade to a paid plan — paid subscriptions always take priority.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MsTextSecondary
+                        )
+                    } else if (sub.hasUnlimitedAccess) {
                         Text(
                             text = sub.planName ?: "Premium Plan",
                             style = MaterialTheme.typography.titleLarge,
@@ -212,6 +261,19 @@ fun SubscriptionScreen(
                                 color = MsWarning
                             )
                         }
+                    } else if (isPromoExpired) {
+                        Text(
+                            text = "Your promotional access has expired.",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MsTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Subscribe below to continue enjoying premium movies, series, and offline downloads on Movie Stream.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MsTextSecondary
+                        )
                     } else {
                         Text(
                             text = "2-Minute Free Preview (${sub.previewRemaining ?: 0}s left)",
@@ -225,7 +287,24 @@ fun SubscriptionScreen(
                             color = MsTextSecondary
                         )
                     }
+                    promo.activeDiscountPromo?.let { disc ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Active Discount: ${disc.promoCode} (${disc.discountPercentage}% off valid until ${disc.expiresAt.take(10)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MsSuccess,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
+            }
+
+            // Promo Code Redemption Card
+            item {
+                PromoRedeemCard(
+                    isRedeeming = state.isRedeemingPromo,
+                    onRedeem = { code, onResult -> viewModel.redeemPromoCode(code, onResult) }
+                )
             }
 
             if (plans.isEmpty()) {
@@ -241,7 +320,7 @@ fun SubscriptionScreen(
                     ) {
                         CircularProgressIndicator(color = MsRed, modifier = Modifier.size(28.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("Loading live plans from Movie Room…", color = MsTextSecondary)
+                        Text("Loading live plans from Movie Stream…", color = MsTextSecondary)
                     }
                 }
             } else {
@@ -352,7 +431,7 @@ fun SubscriptionScreen(
                     listOf(
                         "Unlimited Streaming — No 2-minute viewing limit",
                         "Offline Full-Movie & Episode Downloads",
-                        "Synced across Movie Room Android & Web",
+                        "Synced across Movie Stream Android & Web",
                         "Instant activation once MarzPay verifies payment"
                     ).forEach { benefit ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -451,7 +530,7 @@ fun SubscriptionScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    paymentFlow.message ?: "Your Movie Room subscription is active.",
+                                    paymentFlow.message ?: "Your Movie Stream subscription is active.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MsTextPrimary,
                                     textAlign = TextAlign.Center
@@ -601,7 +680,7 @@ fun SubscriptionScreen(
             title = { Text("Cancel Subscription?", color = MsTextPrimary) },
             text = {
                 Text(
-                    "You will keep full unlimited Movie Room access until your current expiry date (${sub.expiresAt?.take(10) ?: "end of period"}).",
+                    "You will keep full unlimited Movie Stream access until your current expiry date (${sub.expiresAt?.take(10) ?: "end of period"}).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MsTextSecondary
                 )

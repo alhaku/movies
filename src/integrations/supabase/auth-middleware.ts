@@ -43,17 +43,35 @@ function hashTokenKey(url: string, token: string): string {
   return crypto.createHash("sha256").update(`${url}:${token}`).digest("base64url");
 }
 
-function readJwtExpMs(token: string): number | null {
+function readJwtPayload(token: string): Record<string, unknown> | null {
   try {
     const payloadSegment = token.split(".")[1];
     if (!payloadSegment) return null;
-    const parsed = JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8")) as {
-      exp?: unknown;
-    };
-    return typeof parsed.exp === "number" && Number.isFinite(parsed.exp) ? parsed.exp * 1000 : null;
+    return JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8")) as Record<
+      string,
+      unknown
+    >;
   } catch {
     return null;
   }
+}
+
+function readJwtExpMs(token: string): number | null {
+  const parsed = readJwtPayload(token);
+  const exp = parsed?.["exp"];
+  return typeof exp === "number" && Number.isFinite(exp) ? exp * 1000 : null;
+}
+
+export function invalidateAuthCacheForUser(userId: string): void {
+  for (const [key, entry] of verifiedTokenCache.entries()) {
+    if (entry.userId === userId) {
+      verifiedTokenCache.delete(key);
+    }
+  }
+}
+
+export function invalidateAuthCacheForToken(url: string, token: string): void {
+  verifiedTokenCache.delete(hashTokenKey(url, token));
 }
 
 function getCachedVerification(cacheKey: string): CachedAuthVerification | null {
@@ -69,6 +87,7 @@ function getCachedVerification(cacheKey: string): CachedAuthVerification | null 
 function setCachedVerification(cacheKey: string, token: string, userId: string, claims: JwtPayload) {
   const nowMs = Date.now();
   const jwtExpMs = readJwtExpMs(token);
+  if (jwtExpMs !== null && jwtExpMs <= nowMs) return;
   const expCap = jwtExpMs ? Math.min(nowMs + AUTH_CACHE_TTL_MS, jwtExpMs - 1_000) : nowMs + AUTH_CACHE_TTL_MS;
   if (expCap <= nowMs + 1_000) return;
 
@@ -101,22 +120,28 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
       throw new Error("Unauthorized: Invalid token");
     }
 
+    // Reject expired tokens immediately before cache or network lookup
+    const jwtExpMs = readJwtExpMs(token);
+    if (jwtExpMs !== null && jwtExpMs <= Date.now()) {
+      throw new Error("Unauthorized: Session expired");
+    }
+
     if (!config.url || !config.publishableKey) {
       const { verifyLocalToken } = await import("./local-store.server");
       const { createLocalSupabaseClient } = await import("./local-client");
       const claims = verifyLocalToken(token);
       if (!claims?.sub) {
-        throw new Error("Unauthorized: Invalid token");
+        throw new Error("Unauthorized: Invalid or expired session");
       }
       const nowSec = Math.floor(Date.now() / 1000);
       const localClaims: JwtPayload = {
         iss: "moviestream-local",
         sub: claims.sub,
         aud: "authenticated",
-        exp: nowSec + 86400,
+        exp: claims.exp ?? nowSec + 3600,
         iat: nowSec,
         role: "authenticated",
-        aal: "aal1",
+        aal: claims.aal ?? "aal1",
         session_id: "local",
         amr: [],
         is_anonymous: false,
@@ -160,6 +185,10 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
     const verifier = getSharedAuthVerifier(config.url, config.publishableKey);
     const claimsRes = await verifier.auth.getClaims(token);
     if (!claimsRes.error && claimsRes.data?.claims?.sub) {
+      const claimExp = claimsRes.data.claims.exp;
+      if (typeof claimExp === "number" && claimExp * 1000 <= Date.now()) {
+        throw new Error("Unauthorized: Session expired");
+      }
       setCachedVerification(cacheKey, token, claimsRes.data.claims.sub, claimsRes.data.claims);
       return next({
         context: {
@@ -178,16 +207,27 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
 
     const userId = userRes.data.user.id;
     const nowSec = Math.floor(Date.now() / 1000);
+    // Token signature was just verified by Supabase Auth getUser(token); safely extract aal/amr/exp claims
+    const verifiedPayload = readJwtPayload(token);
+    const verifiedAal = verifiedPayload?.["aal"] === "aal2" ? "aal2" : "aal1";
+    const verifiedSessionId =
+      typeof verifiedPayload?.["session_id"] === "string" ? verifiedPayload["session_id"] : "";
+    const verifiedExp =
+      typeof verifiedPayload?.["exp"] === "number" ? verifiedPayload["exp"] : nowSec + 3600;
+    const verifiedAmr = Array.isArray(verifiedPayload?.["amr"])
+      ? (verifiedPayload["amr"] as NonNullable<JwtPayload["amr"]>)
+      : [];
+
     const fallbackClaims: JwtPayload = {
       iss: config.url,
       sub: userId,
       aud: "authenticated",
-      exp: nowSec + 3600,
+      exp: verifiedExp,
       iat: nowSec,
       role: userRes.data.user.role ?? "authenticated",
-      aal: "aal1",
-      session_id: "",
-      amr: [],
+      aal: verifiedAal,
+      session_id: verifiedSessionId,
+      amr: verifiedAmr,
       is_anonymous: false,
       ...(userRes.data.user.email ? { email: userRes.data.user.email } : {}),
     };

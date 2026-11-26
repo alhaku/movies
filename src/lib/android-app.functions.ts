@@ -21,21 +21,13 @@ import {
 } from "./android-app.server";
 
 type AdminCheckContext = {
-  supabase: {
-    rpc: (
-      fn: "has_role",
-      args: { _user_id: string; _role: "admin" },
-    ) => PromiseLike<{ data: boolean | null }>;
-  };
   userId: string;
+  claims?: { email?: unknown; aal?: unknown; amr?: unknown };
 };
 
-async function assertAdmin(ctx: AdminCheckContext): Promise<void> {
-  const { data } = await ctx.supabase.rpc("has_role", {
-    _user_id: ctx.userId,
-    _role: "admin",
-  });
-  if (!data) throw new Error("Forbidden");
+async function assertAdmin(ctx: AdminCheckContext) {
+  const { requireAdminAccess } = await import("./admin-auth.server");
+  return requireAdminAccess(ctx);
 }
 
 /** Public: fetch the latest published Android APK metadata for `/app`. Never returns unpublished drafts. */
@@ -97,8 +89,17 @@ export const saveAndroidAppRelease = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }): Promise<AndroidAppRelease> => {
-    await assertAdmin(context);
-    return saveAndroidAppReleaseServer(data);
+    const actor = await assertAdmin(context);
+    const saved = await saveAndroidAppReleaseServer(data);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: data.id ? "admin.android_release.update" : "admin.android_release.create",
+      targetType: "android_app_release",
+      targetId: saved.id,
+      metadata: { versionName: saved.version_name, versionCode: saved.version_code, isPublished: saved.is_published },
+    });
+    return saved;
   });
 
 /** Admin: publish or unpublish an APK release. */
@@ -113,8 +114,16 @@ export const togglePublishAndroidAppRelease = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }): Promise<AndroidAppRelease> => {
-    await assertAdmin(context);
-    return togglePublishAndroidReleaseServer(data.id, data.isPublished);
+    const actor = await assertAdmin(context);
+    const updated = await togglePublishAndroidReleaseServer(data.id, data.isPublished);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: data.isPublished ? "admin.android_release.publish" : "admin.android_release.unpublish",
+      targetType: "android_app_release",
+      targetId: data.id,
+    });
+    return updated;
   });
 
 /** Admin: mark a published APK release as the latest release shown on `/app` and update checks. */
@@ -128,8 +137,16 @@ export const markLatestAndroidAppRelease = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }): Promise<AndroidAppRelease> => {
-    await assertAdmin(context);
-    return markLatestAndroidReleaseServer(data.id);
+    const actor = await assertAdmin(context);
+    const updated = await markLatestAndroidReleaseServer(data.id);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.android_release.mark_latest",
+      targetType: "android_app_release",
+      targetId: data.id,
+    });
+    return updated;
   });
 
 /** Admin: delete an outdated APK release record and remove its stored APK file. */
@@ -143,6 +160,14 @@ export const deleteAndroidAppRelease = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }): Promise<{ deletedId: string }> => {
-    await assertAdmin(context);
-    return deleteAndroidReleaseServer(data.id);
+    const actor = await assertAdmin(context);
+    const res = await deleteAndroidReleaseServer(data.id);
+    const { logAdminAction } = await import("./admin-auth.server");
+    await logAdminAction({
+      actor,
+      action: "admin.android_release.delete",
+      targetType: "android_app_release",
+      targetId: data.id,
+    });
+    return res;
   });

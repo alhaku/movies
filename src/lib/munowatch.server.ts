@@ -182,9 +182,79 @@ const recentErrors: Array<{
   message: string;
 }> = [];
 
+const DEAD_MOVIE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for upstream dead/deleted movie IDs
+const TRANSIENT_MOVIE_TTL_MS = 10 * 60 * 1000; // 10 min cooldown for transient failures
+const MAX_UNAVAILABLE_MOVIE_ENTRIES = 2_000;
+
+const unavailableMovieIds = new Map<
+  string,
+  { expiresAt: number; status: number; reason: string }
+>();
+
+export function isMunowatchDeadItemResponse(status: number, bodyText?: string | null): boolean {
+  if (status === 404 || status === 410) return true;
+  if (status === 500 && bodyText && /download failed:\s*(?:404|410|500)/i.test(bodyText)) {
+    return true;
+  }
+  return false;
+}
+
+export function markMunowatchMovieUnavailable(
+  munowatchId: string,
+  status: number,
+  reason = "Upstream media unavailable",
+  ttlMs = status === 404 || status === 410 || status === 500
+    ? DEAD_MOVIE_TTL_MS
+    : TRANSIENT_MOVIE_TTL_MS,
+) {
+  const cleanId = munowatchId.trim();
+  if (!cleanId) return;
+  if (unavailableMovieIds.size >= MAX_UNAVAILABLE_MOVIE_ENTRIES && !unavailableMovieIds.has(cleanId)) {
+    const oldestKey = unavailableMovieIds.keys().next().value;
+    if (oldestKey) unavailableMovieIds.delete(oldestKey);
+  }
+  unavailableMovieIds.set(cleanId, {
+    expiresAt: Date.now() + Math.max(1_000, ttlMs),
+    status,
+    reason,
+  });
+}
+
+export function isMunowatchMovieUnavailable(munowatchId: string): boolean {
+  const cleanId = munowatchId.trim();
+  if (!cleanId) return false;
+  const entry = unavailableMovieIds.get(cleanId);
+  if (!entry) return false;
+  if (Date.now() >= entry.expiresAt) {
+    unavailableMovieIds.delete(cleanId);
+    return false;
+  }
+  return true;
+}
+
+export function clearMunowatchUnavailableCache() {
+  unavailableMovieIds.clear();
+}
+
+export function clearMunowatchRecentErrors() {
+  recentErrors.length = 0;
+}
+
 function recordMunowatchError(endpoint: string, status: number, message: string) {
+  const now = Date.now();
+  const duplicate = recentErrors.find(
+    (entry) =>
+      entry.endpoint === endpoint &&
+      entry.status === status &&
+      now - Date.parse(entry.timestamp) < 60_000,
+  );
+  if (duplicate) {
+    duplicate.timestamp = new Date(now).toISOString();
+    duplicate.message = message;
+    return;
+  }
   recentErrors.unshift({
-    timestamp: new Date().toISOString(),
+    timestamp: new Date(now).toISOString(),
     endpoint,
     status,
     message,
@@ -444,11 +514,21 @@ export function sanitizeMunowatchImageUrl(raw?: string | null): string {
   return isSafeMunowatchMediaUrl(trimmed) ? trimmed : "";
 }
 
+async function readErrorBodySnippet(res: Response): Promise<string> {
+  try {
+    const text = await res.text();
+    return text.slice(0, 512).trim();
+  } catch {
+    await res.body?.cancel().catch(() => {});
+    return "";
+  }
+}
+
 async function munoFetchJson<T>(
   endpoint: string,
-  options: { timeoutMs?: number; retries?: number } = {},
+  options: { timeoutMs?: number; retries?: number; suppressErrorLog?: boolean } = {},
 ): Promise<T> {
-  const { timeoutMs = 15_000, retries = 1 } = options;
+  const { timeoutMs = 15_000, retries = 1, suppressErrorLog = false } = options;
   const url = `${munowatchBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
 
   let attempt = 0;
@@ -463,15 +543,21 @@ async function munoFetchJson<T>(
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if ((res.status === 429 || res.status >= 500) && attempt <= retries + 1) {
-        await res.body?.cancel().catch(() => {});
-        await new Promise((r) => setTimeout(r, 350 * attempt));
-        continue;
-      }
       if (!res.ok) {
-        const msg = `Munowatch API error (${res.status}) on ${endpoint}`;
-        await res.body?.cancel().catch(() => {});
-        recordMunowatchError(endpoint, res.status, msg);
+        const snippet = await readErrorBodySnippet(res);
+        const deadItem = isMunowatchDeadItemResponse(res.status, snippet);
+
+        if (!deadItem && (res.status === 429 || res.status >= 500) && attempt <= retries + 1) {
+          await new Promise((r) => setTimeout(r, 400 * attempt));
+          continue;
+        }
+
+        const msg = snippet
+          ? `Munowatch API error (${res.status}) on ${endpoint}: ${snippet.slice(0, 120)}`
+          : `Munowatch API error (${res.status}) on ${endpoint}`;
+        if (!suppressErrorLog && !deadItem) {
+          recordMunowatchError(endpoint, res.status, msg);
+        }
         throw new MunowatchApiError(msg, res.status, endpoint);
       }
       const data = (await res.json()) as T;
@@ -480,10 +566,12 @@ async function munoFetchJson<T>(
       if (err instanceof MunowatchApiError) throw err;
       const msg = err instanceof Error ? err.message : `Failed contacting Munowatch ${endpoint}`;
       if (attempt <= retries + 1) {
-        await new Promise((r) => setTimeout(r, 350 * attempt));
+        await new Promise((r) => setTimeout(r, 400 * attempt));
         continue;
       }
-      recordMunowatchError(endpoint, 0, msg);
+      if (!suppressErrorLog) {
+        recordMunowatchError(endpoint, 0, msg);
+      }
       throw new MunowatchApiError(msg, 0, endpoint);
     }
   }
@@ -505,11 +593,37 @@ export async function searchMunowatch(
   });
 }
 
-export async function fetchMunowatchMovie(id: string): Promise<MunowatchMovieDetail> {
-  return munoFetchJson<MunowatchMovieDetail>(`/movie/${encodeURIComponent(id.trim())}`, {
-    timeoutMs: 14_000,
-    retries: 1,
-  });
+export async function fetchMunowatchMovie(
+  id: string,
+  options: {
+    retries?: number;
+    suppressErrorLog?: boolean;
+    bypassUnavailableCache?: boolean;
+  } = {},
+): Promise<MunowatchMovieDetail> {
+  const cleanId = id.trim();
+  const endpoint = `/movie/${encodeURIComponent(cleanId)}`;
+  if (!options.bypassUnavailableCache && isMunowatchMovieUnavailable(cleanId)) {
+    throw new MunowatchApiError(`Munowatch item ${cleanId} is unavailable upstream`, 404, endpoint);
+  }
+  try {
+    const detail = await munoFetchJson<MunowatchMovieDetail>(endpoint, {
+      timeoutMs: 12_000,
+      retries: options.retries ?? 1,
+      suppressErrorLog: options.suppressErrorLog ?? false,
+    });
+    unavailableMovieIds.delete(cleanId);
+    return detail;
+  } catch (err) {
+    if (err instanceof MunowatchApiError) {
+      if (isMunowatchDeadItemResponse(err.status, err.message)) {
+        markMunowatchMovieUnavailable(cleanId, err.status, err.message, DEAD_MOVIE_TTL_MS);
+      } else if (err.status >= 500) {
+        markMunowatchMovieUnavailable(cleanId, err.status, err.message, TRANSIENT_MOVIE_TTL_MS);
+      }
+    }
+    throw err;
+  }
 }
 
 export async function fetchMunowatchSeries(codeOrSlug: string): Promise<MunowatchSeriesDetail> {
@@ -598,16 +712,22 @@ export async function resolveMunowatchPlayUrl(
   const cleanId = munowatchId.trim();
   if (!cleanId) return null;
 
+  if (!options.forceRefresh && isMunowatchMovieUnavailable(cleanId)) {
+    return null;
+  }
+
   const { playUrlCache } = await import("./cache.server");
   const cacheKey = `munowatch:play:v1:${cleanId}`;
   if (options.forceRefresh) {
     playUrlCache.invalidate(cacheKey);
+    unavailableMovieIds.delete(cleanId);
   }
 
   const resolved = await playUrlCache.getOrLoad<string | null>(
     cacheKey,
     async () => {
       const targetUrl = `${munowatchBaseUrl()}/movie/${encodeURIComponent(cleanId)}/play`;
+      let deadItemUpstream = false;
       try {
         const res = await fetch(targetUrl, {
           method: "GET",
@@ -624,6 +744,12 @@ export async function resolveMunowatchPlayUrl(
             const candidate = new URL(loc, targetUrl).toString();
             if (isSafeMunowatchMediaUrl(candidate)) return candidate;
           }
+        } else if (!res.ok) {
+          const snippet = await readErrorBodySnippet(res);
+          if (isMunowatchDeadItemResponse(res.status, snippet)) {
+            deadItemUpstream = true;
+            markMunowatchMovieUnavailable(cleanId, res.status, snippet || "Unavailable upstream");
+          }
         } else {
           await res.body?.cancel().catch(() => {});
         }
@@ -631,8 +757,15 @@ export async function resolveMunowatchPlayUrl(
         // Fall through to movie detail endpoint
       }
 
+      if (deadItemUpstream) {
+        return null;
+      }
+
       try {
-        const detail = await fetchMunowatchMovie(cleanId);
+        const detail = await fetchMunowatchMovie(cleanId, {
+          retries: 0,
+          suppressErrorLog: true,
+        });
         const direct = detail.playingurl?.trim() || detail.streamurl?.trim() || "";
         if (isSafeMunowatchMediaUrl(direct)) return direct;
       } catch {
@@ -837,10 +970,7 @@ export async function resolveMunowatchChannelPlayUrl(
 let ephemeralMunowatchSecret: string | null = null;
 
 function getMunowatchTicketSecret(): Buffer {
-  const baseSecret =
-    getServerEnv("MUNOWATCH_TICKET_SECRET") ||
-    getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
-    getServerEnv("YOCINEMA_API_KEY");
+  const baseSecret = getServerEnv("MUNOWATCH_TICKET_SECRET");
   if (baseSecret) {
     return crypto
       .createHmac("sha256", baseSecret)

@@ -237,6 +237,9 @@ class ApiClient(
         .apply {
             if (BuildConfig.DEBUG) {
                 addInterceptor(HttpLoggingInterceptor().apply {
+                    redactHeader("Authorization")
+                    redactHeader("Cookie")
+                    redactHeader("X-Device-Id")
                     level = HttpLoggingInterceptor.Level.BASIC
                 })
             }
@@ -315,8 +318,8 @@ class ApiClient(
     }
 
     companion object {
-        private const val HEADER_AUTH_RETRY = "X-MovieRoom-Auth-Retry"
-        const val USER_AGENT = "MovieRoomAndroid/2.0 (Linux; Android)"
+        private const val HEADER_AUTH_RETRY = "X-MovieStream-Auth-Retry"
+        const val USER_AGENT = "MovieStreamAndroid/2.1 (Linux; Android)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

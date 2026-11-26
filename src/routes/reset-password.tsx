@@ -25,8 +25,22 @@ function Reset() {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const isRecovery = window.location.hash.includes("type=recovery");
-    const { data } = supabase.auth.onAuthStateChange((ev) => { if (ev === "PASSWORD_RECOVERY" || ev === "SIGNED_IN") setReady(true); });
-    supabase.auth.getSession().then(({ data: s }) => { if (s.session || isRecovery) setReady(true); });
+    const { data } = supabase.auth.onAuthStateChange((ev) => {
+      if (ev === "PASSWORD_RECOVERY" || ev === "SIGNED_IN") {
+        setReady(true);
+        if (window.location.hash) {
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+      }
+    });
+    supabase.auth.getSession().then(({ data: s }) => {
+      if (s.session || isRecovery) {
+        setReady(true);
+        if (window.location.hash && s.session) {
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+      }
+    });
     return () => data.subscription.unsubscribe();
   }, []);
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -37,10 +51,17 @@ function Reset() {
     if (password !== String(f.get("confirm"))) { toast.error("Passwords don't match"); return; }
     setBusy(true);
     const { error } = await supabase.auth.updateUser({ password });
+    if (error) {
+      setBusy(false);
+      toast.error("This reset link is invalid or has expired. Please request a new reset link.");
+      return;
+    }
+    // Revoke all other sessions on password change so stolen tokens cannot persist
+    await supabase.auth.signOut({ scope: "others" }).catch(() => {});
     setBusy(false);
-    if (error) { toast.error(error.message); return; }
-    toast.success("Password updated");
-    navigate({ to: "/account" });
+    setReady(false);
+    toast.success("Password updated. Other active sessions have been signed out.");
+    navigate({ to: "/account", replace: true });
   }
   return (
     <AuthShell>

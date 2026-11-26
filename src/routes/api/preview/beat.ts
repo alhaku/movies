@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { recordPreviewBeat, type PreviewBeatAction } from "@/lib/access.server";
+import { PreviewBeatBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 async function resolveBearerUserId(request: Request): Promise<string | null> {
   const authHeader = request.headers.get("authorization");
@@ -40,15 +41,12 @@ export const Route = createFileRoute("/api/preview/beat")({
           });
         }
 
-        let action: PreviewBeatAction = "pause";
-        try {
-          const body = (await request.json()) as { action?: string };
-          if (body?.action === "start" || body?.action === "tick" || body?.action === "pause") {
-            action = body.action;
-          }
-        } catch {
-          // Empty or non-JSON keepalive flush defaults to "pause"
-        }
+        const parsed = await parseStrictJsonBody(request, PreviewBeatBodySchema, {
+          allowEmpty: true,
+          maxBytes: 4096,
+        });
+        if (!parsed.ok) return parsed.response;
+        const action: PreviewBeatAction = parsed.data.action ?? "pause";
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const result = await recordPreviewBeat(supabaseAdmin, userId, action);

@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import {
   getMobileRequestOrigin,
   mobileJson,
@@ -6,18 +7,16 @@ import {
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
 import {
+  buildRateLimitedResponse,
+  checkRateLimit,
+  getClientIpAddress,
+} from "@/lib/rate-limit.server";
+import {
   getUserReferralDashboard,
   requestReferralWithdrawalServer,
   validateReferralCodePublic,
 } from "@/lib/referrals.server";
-
-type MobileReferralPostBody = {
-  action?: "withdraw" | "validate-code";
-  amount?: number;
-  paymentNetwork?: string;
-  phoneNumber?: string;
-  code?: string;
-};
+import { MobileReferralsBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 export const Route = createFileRoute("/api/mobile/referrals")({
   server: {
@@ -34,26 +33,19 @@ export const Route = createFileRoute("/api/mobile/referrals")({
           const origin = getMobileRequestOrigin(request);
           const dashboard = await getUserReferralDashboard(authUser.userId, origin);
           return mobileJson(dashboard, 200, request);
-        } catch (err) {
-          return mobileJson(
-            { error: err instanceof Error ? err.message : "Could not load referral dashboard" },
-            500,
-            request,
-          );
+        } catch {
+          return mobileJson({ error: "Could not load referral dashboard." }, 500, request);
         }
       },
 
       /** POST /api/mobile/referrals -> Submit withdrawal request or validate a referral code. */
       POST: async ({ request }) => {
-        let body: MobileReferralPostBody = {};
-        try {
-          body = (await request.json()) as MobileReferralPostBody;
-        } catch {
-          return mobileJson({ error: "Invalid JSON request body" }, 400, request);
-        }
+        const parsed = await parseStrictJsonBody(request, MobileReferralsBodySchema);
+        if (!parsed.ok) return parsed.response;
+        const body = parsed.data;
 
         if (body.action === "validate-code") {
-          const result = await validateReferralCodePublic(body.code ?? "");
+          const result = await validateReferralCodePublic(body.code);
           return mobileJson(result, 200, request);
         }
 
@@ -63,12 +55,22 @@ export const Route = createFileRoute("/api/mobile/referrals")({
         }
 
         if (body.action === "withdraw") {
+          const clientIp = getClientIpAddress(request);
+          const rl = await checkRateLimit("referral_withdraw", `${clientIp}:${authUser.userId}`);
+          if (!rl.allowed) {
+            return buildRateLimitedResponse(
+              rl,
+              buildStrictCorsHeaders(request, ["GET", "POST", "OPTIONS"]),
+              "Too many withdrawal requests. Please wait before trying again.",
+            );
+          }
+
           try {
             const result = await requestReferralWithdrawalServer({
               userId: authUser.userId,
-              amount: Number(body.amount ?? 0),
-              paymentNetwork: String(body.paymentNetwork ?? ""),
-              phoneNumber: String(body.phoneNumber ?? ""),
+              amount: body.amount,
+              paymentNetwork: body.paymentNetwork,
+              phoneNumber: body.phoneNumber,
             });
             return mobileJson({ ok: true, ...result }, 200, request);
           } catch (err) {

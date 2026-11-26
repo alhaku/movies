@@ -2,7 +2,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { isCdnEligiblePath } from "@/lib/cdn";
-import { getBunnyCdnOriginServer, getPublicSiteOrigin, getServerEnv } from "@/lib/env.server";
+import { getBunnyCdnOriginServer, getPublicSiteOrigin } from "@/lib/env.server";
+import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 
 export type MobileAuthUser = {
@@ -37,39 +38,7 @@ export function buildPhoneLookupCandidates(raw: string): string[] {
 }
 
 function buildCorsHeaders(request?: Request): Record<string, string> {
-  const headers: Record<string, string> = {
-    "access-control-allow-headers": "authorization, content-type, x-device-id",
-    "access-control-allow-methods": "GET, POST, OPTIONS",
-  };
-  const reqOrigin = request?.headers.get("origin");
-  if (!reqOrigin) return headers;
-
-  const allowedOrigins = new Set<string>();
-  const rawPublicSite = getServerEnv("PUBLIC_SITE_URL")?.replace(/\/+$/, "");
-  if (rawPublicSite) {
-    try {
-      const normalized = new URL(
-        /^https?:\/\//i.test(rawPublicSite) ? rawPublicSite : `https://${rawPublicSite}`,
-      ).origin;
-      allowedOrigins.add(normalized);
-    } catch {
-      // ignore malformed PUBLIC_SITE_URL
-    }
-  }
-  if (request) {
-    try {
-      allowedOrigins.add(new URL(request.url).origin);
-      allowedOrigins.add(getPublicSiteOrigin(request));
-    } catch {
-      // ignore malformed request URL
-    }
-  }
-
-  if (allowedOrigins.has(reqOrigin)) {
-    headers["access-control-allow-origin"] = reqOrigin;
-    headers["vary"] = "Origin";
-  }
-  return headers;
+  return buildStrictCorsHeaders(request, ["GET", "POST", "OPTIONS"]);
 }
 
 export function mobileJson(body: unknown, status = 200, request?: Request): Response {
@@ -233,10 +202,29 @@ export async function createServerAuthClient(): Promise<SupabaseClient<Database>
   return cachedMobileAuthClient;
 }
 
+export function invalidateMobileAuthCacheForUser(userId: string): void {
+  for (const [key, entry] of mobileAuthCache.entries()) {
+    if (entry.userId === userId) {
+      mobileAuthCache.delete(key);
+    }
+  }
+}
+
+export async function invalidateMobileAuthCacheForToken(token: string): Promise<void> {
+  if (!token) return;
+  const key = await hashMobileTokenKey(token);
+  mobileAuthCache.delete(key);
+}
+
 export async function resolveMobileBearerUser(request: Request): Promise<MobileAuthUser | null> {
   const authHeader = request.headers.get("authorization");
   const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!token) return null;
+  if (!token || token.split(".").length !== 3) return null;
+
+  const tokenExpMs = readMobileJwtExpMs(token);
+  if (tokenExpMs !== null && tokenExpMs <= Date.now()) {
+    return null;
+  }
 
   const sb = await createServerAuthClient();
   if (!sb) {
@@ -256,6 +244,7 @@ export async function resolveMobileBearerUser(request: Request): Promise<MobileA
 
   const storeVerified = (userId: string, email: string | null) => {
     const expMs = readMobileJwtExpMs(token);
+    if (expMs !== null && expMs <= nowMs) return;
     const expiresAtMs = expMs
       ? Math.min(nowMs + MOBILE_AUTH_CACHE_TTL_MS, expMs - 1_000)
       : nowMs + MOBILE_AUTH_CACHE_TTL_MS;
@@ -269,6 +258,10 @@ export async function resolveMobileBearerUser(request: Request): Promise<MobileA
 
   const claimsRes = await sb.auth.getClaims(token);
   if (!claimsRes.error && claimsRes.data?.claims?.sub) {
+    const claimExp = claimsRes.data.claims.exp;
+    if (typeof claimExp === "number" && claimExp * 1000 <= Date.now()) {
+      return null;
+    }
     const email =
       typeof claimsRes.data.claims.email === "string" ? claimsRes.data.claims.email : null;
     storeVerified(claimsRes.data.claims.sub, email);

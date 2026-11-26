@@ -30,6 +30,8 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ cancelQueries: vi.fn(), clear: vi.fn() }),
+  useQuery: () => ({ data: undefined, isFetching: false }),
+  queryOptions: <T,>(opts: T) => opts,
 }));
 
 vi.mock("@/hooks/use-auth", () => ({
@@ -44,7 +46,7 @@ vi.mock("@/components/ms/Premium", () => ({
 const sampleRelease: PublicAndroidAppRelease = {
   id: "11111111-1111-1111-1111-111111111111",
   packageName: "com.moviestream.app",
-  appName: "Movie Room",
+  appName: "Movie Stream",
   versionName: "2.1.0",
   versionCode: 3,
   apkFileSize: 28_412_928,
@@ -57,10 +59,10 @@ const sampleRelease: PublicAndroidAppRelease = {
 };
 
 describe("Public /app Android Download Page", () => {
-  it("renders Movie Room branding, version info, download CTA, installation guide, security notice, and FAQ", () => {
+  it("renders Movie Stream branding, version info, download CTA, installation guide, security notice, and FAQ", () => {
     render(<AppDownloadPageContent release={sampleRelease} />);
 
-    expect(screen.getByRole("heading", { name: /Movie Room for Android/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Movie Stream for Android/i })).toBeInTheDocument();
     expect(screen.getAllByText(/v2\.1\.0/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/27\.1 MB/i).length).toBeGreaterThan(0);
 
@@ -69,7 +71,7 @@ describe("Public /app Android Download Page", () => {
 
     expect(screen.getByText(/Added Bunny Stream adaptive player/i)).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: /How to Install Movie Room on Android/i }),
+      screen.getByRole("heading", { name: /How to Install Movie Stream on Android/i }),
     ).toBeInTheDocument();
     expect(screen.getAllByText(/moviestream\.uk\/app/i).length).toBeGreaterThan(0);
     expect(

@@ -60,7 +60,7 @@ import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
 
 /**
- * Movie Room — My Devices Screen (Android).
+ * Movie Stream — My Devices Screen (Android).
  * Shows connected devices across Web & Android, remaining device slots, and lets users
  * remotely log out or remove existing devices.
  */

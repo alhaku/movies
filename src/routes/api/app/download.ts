@@ -16,6 +16,15 @@ async function handleApkDownload(request: Request, isHead: boolean): Promise<Res
   try {
     const url = new URL(request.url);
     const releaseId = url.searchParams.get("releaseId")?.trim() ?? "";
+    if (releaseId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(releaseId)) {
+      return new Response(JSON.stringify({ error: "Invalid releaseId parameter." }), {
+        status: 400,
+        headers: {
+          "Content-Type": "application/json",
+          ...NO_STORE_HEADERS,
+        },
+      });
+    }
 
     // Strictly fetch published releases only; unpublished drafts are never accessible
     const release = releaseId

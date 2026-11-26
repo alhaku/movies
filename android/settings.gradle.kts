@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MovieRoom"
+rootProject.name = "MovieStream"
 include(":app")

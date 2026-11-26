@@ -223,13 +223,8 @@ function AuthPage() {
     try {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
-        const msg =
-          error.message === "Invalid login credentials"
-            ? "Wrong email or password. If you haven't created an account yet, switch to Register."
-            : error.message;
-        if (error.message.toLowerCase().includes("email not confirmed")) {
-          setUnconfirmedEmail(email);
-        }
+        // Uniform message prevents attackers from enumerating valid emails or confirmation status
+        const msg = "Invalid email or password. Check your credentials or create a new account.";
         setFormError(msg);
         toast.error(msg);
         return;
@@ -281,7 +276,12 @@ function AuthPage() {
         },
       });
       if (error) {
-        fail(error.message);
+        if (/already registered|already exists/i.test(error.message)) {
+          // Anti-enumeration: show generic email confirmation screen instead of revealing existing accounts
+          setSentTo(email);
+          return;
+        }
+        fail("Unable to create account. Please verify your details and try again.");
         return;
       }
       if (data.session) {

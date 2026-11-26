@@ -4,11 +4,11 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
 async function assertAdmin(ctx: {
-  supabase: (typeof import("@/integrations/supabase/client"))["supabase"];
   userId: string;
+  claims?: { email?: unknown; aal?: unknown; amr?: unknown };
 }) {
-  const { data } = await ctx.supabase.rpc("has_role", { _user_id: ctx.userId, _role: "admin" });
-  if (!data) throw new Error("Forbidden");
+  const { requireAdminAccess } = await import("./admin-auth.server");
+  return requireAdminAccess(ctx);
 }
 
 /** Public SWR-cached showcase of Munowatch today's stats, VJs, sections, and live TV channels. */

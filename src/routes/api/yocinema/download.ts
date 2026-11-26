@@ -4,36 +4,9 @@ import {
   verifyDownloadTicket,
   type DownloadTarget,
 } from "@/lib/download.server";
-
-async function resolveUserId(request: Request): Promise<string | null> {
-  const u = new URL(request.url);
-  const authHeader = request.headers.get("authorization");
-  const token = authHeader?.startsWith("Bearer ")
-    ? authHeader.slice(7)
-    : u.searchParams.get("token");
-  if (!token) return null;
-
-  const { resolveServerSupabaseConfig } = await import("@/lib/supabase-url.server");
-  const { createDirectSupabaseFetch } = await import("@/lib/supabase-config");
-  const config = resolveServerSupabaseConfig();
-  if (!config.url || !config.publishableKey) {
-    const { verifyLocalToken } = await import("@/integrations/supabase/local-store.server");
-    const claims = verifyLocalToken(token);
-    return claims?.sub ?? null;
-  }
-
-  const { createClient } = await import("@supabase/supabase-js");
-  const sb = createClient(config.url, config.publishableKey, {
-    global: {
-      fetch: createDirectSupabaseFetch(config.publishableKey),
-    },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const { data } = await sb.auth.getClaims(token);
-  if (data?.claims?.sub) return data.claims.sub;
-  const userRes = await sb.auth.getUser(token);
-  return userRes.data?.user?.id ?? null;
-}
+import { resolveMobileBearerUser } from "@/lib/mobile-auth.server";
+import { logSecurityEvent } from "@/lib/security-log.server";
+import { StrictUuidSchema } from "@/lib/validation.server";
 
 async function handleYocinemaDownload(request: Request): Promise<Response> {
   const u = new URL(request.url);
@@ -43,6 +16,13 @@ async function handleYocinemaDownload(request: Request): Promise<Response> {
   if (ticket) {
     const payload = verifyDownloadTicket(ticket);
     if (!payload) {
+      logSecurityEvent({
+        event: "video.invalid_ticket",
+        severity: "warn",
+        request,
+        statusCode: 403,
+        reason: "Invalid or expired download ticket",
+      });
       return new Response(JSON.stringify({ error: "Invalid or expired download link" }), {
         status: 403,
         headers: { "content-type": "application/json", "cache-control": "no-store" },
@@ -58,25 +38,36 @@ async function handleYocinemaDownload(request: Request): Promise<Response> {
     });
   }
 
-  const userId = await resolveUserId(request);
-  if (!userId) {
+  // Strictly require Authorization Bearer header (never accept raw JWT in URL query strings)
+  const authUser = await resolveMobileBearerUser(request);
+  if (!authUser) {
+    logSecurityEvent({
+      event: "auth.unauthorized",
+      severity: "warn",
+      request,
+      statusCode: 401,
+      reason: "Unauthenticated download request",
+    });
     return new Response(JSON.stringify({ error: "Authentication required" }), {
       status: 401,
       headers: { "content-type": "application/json", "cache-control": "no-store" },
     });
   }
 
-  const movieId = u.searchParams.get("movieId");
-  const episodeId = u.searchParams.get("episodeId");
-  if (!movieId && !episodeId) {
-    return new Response(JSON.stringify({ error: "Missing movieId or episodeId" }), {
+  const rawMovieId = u.searchParams.get("movieId");
+  const rawEpisodeId = u.searchParams.get("episodeId");
+  const movieId = rawMovieId ? StrictUuidSchema.safeParse(rawMovieId) : null;
+  const episodeId = rawEpisodeId ? StrictUuidSchema.safeParse(rawEpisodeId) : null;
+  if ((!movieId || !movieId.success) && (!episodeId || !episodeId.success)) {
+    return new Response(JSON.stringify({ error: "Valid movieId or episodeId UUID is required" }), {
       status: 400,
       headers: { "content-type": "application/json", "cache-control": "no-store" },
     });
   }
 
-  const target: DownloadTarget = movieId ? { movieId } : { episodeId: episodeId! };
-  return serveDownloadRequest(request, supabaseAdmin, userId, target);
+  const target: DownloadTarget =
+    movieId && movieId.success ? { movieId: movieId.data } : { episodeId: episodeId!.data! };
+  return serveDownloadRequest(request, supabaseAdmin, authUser.userId, target);
 }
 
 export const Route = createFileRoute("/api/yocinema/download")({

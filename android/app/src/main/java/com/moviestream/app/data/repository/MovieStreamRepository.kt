@@ -241,12 +241,19 @@ class MovieStreamRepository(
         query: String? = null,
         genre: String? = null,
         category: String? = null,
+        vj: String? = null,
+        year: Int? = null,
         page: Int = 1,
         limit: Int = 30,
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
-        val isHome = query.isNullOrBlank() && genre.isNullOrBlank() && category.isNullOrBlank() && page == 1
-        val normalizedKey = "cat:${if (isHome) "home" else "search"}:${query.orEmpty().trim().lowercase()}:${genre.orEmpty().lowercase()}:${category.orEmpty().lowercase()}:$page:$limit"
+        val isHome = query.isNullOrBlank() &&
+            genre.isNullOrBlank() &&
+            category.isNullOrBlank() &&
+            vj.isNullOrBlank() &&
+            year == null &&
+            page == 1
+        val normalizedKey = "cat:${if (isHome) "home" else "search"}:${query.orEmpty().trim().lowercase()}:${genre.orEmpty().lowercase()}:${category.orEmpty().lowercase()}:${vj.orEmpty().lowercase()}:${year ?: ""}:$page:$limit"
 
         if (forceRefresh) {
             clearCatalogCaches()
@@ -261,6 +268,8 @@ class MovieStreamRepository(
             query = query?.takeIf { it.isNotBlank() },
             genre = genre?.takeIf { it.isNotBlank() },
             category = category?.takeIf { it.isNotBlank() },
+            vj = vj?.takeIf { it.isNotBlank() },
+            year = year,
             page = page,
             limit = limit
         )
@@ -280,12 +289,17 @@ class MovieStreamRepository(
         page: Int,
         limit: Int = 24,
         genre: String? = null,
+        category: String? = null,
+        vj: String? = null,
+        year: Int? = null,
         sort: String? = null,
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
         val normalizedGenre = genre?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val normalizedCategory = category?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val normalizedVj = vj?.trim()?.takeIf { it.isNotBlank() }
         val normalizedSort = sort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-        val cacheKey = "movies:${normalizedGenre.orEmpty()}:${normalizedSort.orEmpty()}:$page:$limit"
+        val cacheKey = "movies:${normalizedGenre.orEmpty()}:${normalizedCategory.orEmpty()}:${normalizedVj.orEmpty().lowercase()}:${year ?: ""}:${normalizedSort.orEmpty()}:$page:$limit"
         if (!forceRefresh) {
             catalogQueryCache.get(cacheKey)?.let { cached ->
                 return@runCatching cached
@@ -295,6 +309,9 @@ class MovieStreamRepository(
         val res = api.getCatalog(
             type = "movies",
             genre = normalizedGenre,
+            category = normalizedCategory,
+            vj = normalizedVj,
+            year = year,
             sort = normalizedSort,
             page = page,
             limit = limit
@@ -303,7 +320,7 @@ class MovieStreamRepository(
         if (!res.isSuccessful || body == null) error(extractError(res))
         catalogQueryCache.put(cacheKey, body)
 
-        if (normalizedGenre == null && normalizedSort == null && body.movies.isNotEmpty()) {
+        if (normalizedGenre == null && normalizedCategory == null && normalizedVj == null && year == null && normalizedSort == null && body.movies.isNotEmpty()) {
             val offset = (page - 1) * limit
             withContext(Dispatchers.IO) {
                 runCatching { localDb.appendMovies(body.movies, offset) }
@@ -315,9 +332,16 @@ class MovieStreamRepository(
     suspend fun loadSeriesPage(
         page: Int,
         limit: Int = 24,
+        genre: String? = null,
+        vj: String? = null,
+        year: Int? = null,
+        sort: String? = null,
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
-        val cacheKey = "series:$page:$limit"
+        val normalizedGenre = genre?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val normalizedVj = vj?.trim()?.takeIf { it.isNotBlank() }
+        val normalizedSort = sort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val cacheKey = "series:${normalizedGenre.orEmpty()}:${normalizedVj.orEmpty().lowercase()}:${year ?: ""}:${normalizedSort.orEmpty()}:$page:$limit"
         if (!forceRefresh) {
             catalogQueryCache.get(cacheKey)?.let { cached ->
                 return@runCatching cached
@@ -326,6 +350,10 @@ class MovieStreamRepository(
 
         val res = api.getCatalog(
             type = "series",
+            genre = normalizedGenre,
+            vj = normalizedVj,
+            year = year,
+            sort = normalizedSort,
             page = page,
             limit = limit
         )
@@ -333,7 +361,7 @@ class MovieStreamRepository(
         if (!res.isSuccessful || body == null) error(extractError(res))
         catalogQueryCache.put(cacheKey, body)
 
-        if (body.series.isNotEmpty()) {
+        if (normalizedGenre == null && normalizedVj == null && year == null && normalizedSort == null && body.series.isNotEmpty()) {
             val offset = (page - 1) * limit
             withContext(Dispatchers.IO) {
                 runCatching { localDb.appendSeries(body.series, offset) }
@@ -487,6 +515,28 @@ class MovieStreamRepository(
         val res = api.accountAction(
             AccountActionRequest(action = "update-profile", fullName = fullName, phone = phone)
         )
+        if (!res.isSuccessful) error(extractError(res))
+    }
+
+    suspend fun redeemPromoCode(code: String): Result<AccountActionResponse> = runCatching {
+        val res = api.accountAction(
+            AccountActionRequest(action = "redeem-promo", code = code.trim().uppercase())
+        )
+        val body = res.body()
+        if (res.isSuccessful && body != null && body.ok) {
+            return@runCatching body
+        }
+        val rawError = runCatching { res.errorBody()?.string() }.getOrNull()
+        if (!rawError.isNullOrBlank()) {
+            val parsed = runCatching { gson.fromJson(rawError, AccountActionResponse::class.java) }.getOrNull()
+            val msg = parsed?.error ?: parsed?.message
+            if (!msg.isNullOrBlank()) error(msg)
+        }
+        error(body?.error ?: body?.message ?: extractError(res))
+    }
+
+    suspend fun dismissPromoPopup(): Result<Unit> = runCatching {
+        val res = api.accountAction(AccountActionRequest(action = "dismiss-promo-popup"))
         if (!res.isSuccessful) error(extractError(res))
     }
 

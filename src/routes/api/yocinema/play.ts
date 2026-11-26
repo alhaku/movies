@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
-import { checkFreePreviewPlaybackAllowed } from "@/lib/access.server";
+import { checkFreePreviewPlaybackAllowed, verifyActiveSubscription } from "@/lib/access.server";
 import { getServerEnv } from "@/lib/env.server";
 import { isAbortError } from "@/lib/error-capture";
+import { logSecurityEvent } from "@/lib/security-log.server";
 import {
   buildEpisodePlayUrl,
   buildPlayUrl,
@@ -14,13 +15,11 @@ import {
 let ephemeralPlaybackSecret: string | null = null;
 
 function getPlaybackTicketSecret(): Buffer {
-  const baseSecret =
-    getServerEnv("YOCINEMA_API_KEY") ||
-    getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
+  const baseSecret = getServerEnv("PLAYBACK_TICKET_SECRET");
   if (baseSecret) {
     return crypto
       .createHmac("sha256", baseSecret)
-      .update("moviestream:playback-ticket:v1")
+      .update("moviestream:playback-ticket:v2")
       .digest();
   }
   if (!ephemeralPlaybackSecret) {
@@ -28,8 +27,24 @@ function getPlaybackTicketSecret(): Buffer {
   }
   return crypto
     .createHmac("sha256", ephemeralPlaybackSecret)
-    .update("moviestream:playback-ticket:v1")
+    .update("moviestream:playback-ticket:v2")
     .digest();
+}
+
+// Fast 30s entitlement cache so continuous Range requests never stall while expired/revoked access is promptly blocked
+const paidEntitlementCache = new Map<string, { allowed: boolean; expiresAtMs: number }>();
+
+async function verifyCachedPaidEntitlement(userId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = paidEntitlementCache.get(userId);
+  if (cached && cached.expiresAtMs > now) return cached.allowed;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const access = await verifyActiveSubscription(supabaseAdmin, userId);
+  if (paidEntitlementCache.size > 2000) {
+    paidEntitlementCache.clear();
+  }
+  paidEntitlementCache.set(userId, { allowed: access.hasUnlimitedAccess, expiresAtMs: now + 30_000 });
+  return access.hasUnlimitedAccess;
 }
 
 export type PlaybackTicketPayload = {
@@ -49,7 +64,9 @@ export function signPlaybackTicket(payload: PlaybackTicketPayload): string {
 }
 
 export function verifyPlaybackTicket(ticket: string): PlaybackTicketPayload | null {
-  const [data, sig] = ticket.split(".");
+  const parts = ticket.split(".");
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
   if (!data || !sig) return null;
   const expected = crypto.createHmac("sha256", getPlaybackTicketSecret()).update(data).digest("base64url");
   try {
@@ -111,6 +128,13 @@ async function handlePlay(request: Request): Promise<Response> {
   const ticket = u.searchParams.get("ticket") ?? "";
   const payload = verifyPlaybackTicket(ticket);
   if (!payload) {
+    logSecurityEvent({
+      event: "video.invalid_ticket",
+      severity: "warn",
+      request,
+      statusCode: 403,
+      reason: "Invalid or expired YoCinema playback ticket",
+    });
     return new Response(
       JSON.stringify({ error: "invalid_ticket", message: "Invalid or expired playback ticket" }),
       {
@@ -122,8 +146,6 @@ async function handlePlay(request: Request): Promise<Response> {
 
   const primaryAudio: "translated" | "original" = payload.audioType ?? "translated";
 
-  // Start resolving the cached Hop-1 CDN URL in parallel with free-preview enforcement
-  // so Supabase checks and YoCinema Hop-1 overlap rather than stacking sequentially.
   const playTargetPromise = resolveYocinemaPlayRedirect({
     yocinemaId: payload.yocinemaId,
     season: payload.season,
@@ -132,22 +154,56 @@ async function handlePlay(request: Request): Promise<Response> {
     signal: request.signal,
   }).catch(() => null);
 
-  // Re-verify subscription and remaining preview allowance on every free-preview request
-  // so direct API calls or range fetches cannot bypass the 2-minute viewing restriction.
+  // Re-verify entitlement on every playback request (both free-preview and paid tickets)
+  if (!payload.userId) {
+    logSecurityEvent({
+      event: "video.entitlement_denied",
+      severity: "warn",
+      request,
+      statusCode: 403,
+      reason: "Playback ticket missing user identity",
+    });
+    return new Response(
+      JSON.stringify({ error: "subscription_required", message: "Authentication required for playback." }),
+      { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
+
   if (payload.isFreePreview) {
-    if (!payload.userId) {
-      return new Response(
-        JSON.stringify({ error: "subscription_required", message: "Authentication required for playback." }),
-        { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
-      );
-    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const gate = await checkFreePreviewPlaybackAllowed(supabaseAdmin, payload.userId);
     if (!gate.allowed) {
+      logSecurityEvent({
+        event: "video.entitlement_denied",
+        severity: "info",
+        request,
+        userId: payload.userId,
+        statusCode: 403,
+        reason: "Free preview allowance exhausted",
+      });
       return new Response(
         JSON.stringify({
           error: "subscription_required",
           message: "Your free viewing time has ended. Subscribe now to enjoy unlimited movies and series.",
+        }),
+        { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+      );
+    }
+  } else {
+    const hasPaidAccess = await verifyCachedPaidEntitlement(payload.userId);
+    if (!hasPaidAccess) {
+      logSecurityEvent({
+        event: "video.entitlement_denied",
+        severity: "warn",
+        request,
+        userId: payload.userId,
+        statusCode: 403,
+        reason: "Paid playback ticket denied: subscription no longer active",
+      });
+      return new Response(
+        JSON.stringify({
+          error: "subscription_required",
+          message: "An active subscription is required to continue watching.",
         }),
         { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
       );

@@ -1,9 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  deleteAdminMovieFn,
+  saveAdminMovieFn,
+  toggleAdminMovieFlagFn,
+} from "@/lib/admin.functions";
 import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer, moviesQuery, type Movie } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
@@ -90,6 +96,9 @@ const empty: Form = {
 
 function AdminMovies() {
   const qc = useQueryClient();
+  const saveMovieServer = useServerFn(saveAdminMovieFn);
+  const deleteMovieServer = useServerFn(deleteAdminMovieFn);
+  const toggleFlagServer = useServerFn(toggleAdminMovieFlagFn);
   const { data: movies = [], isLoading } = useQuery(moviesQuery());
   const { data: genres = [] } = useQuery(genresQuery());
   const { data: categories = [] } = useQuery(categoriesQuery());
@@ -184,33 +193,21 @@ function AdminMovies() {
         qualities: f.qualities,
         is_featured: f.is_featured,
         published: f.published,
-        updated_at: new Date().toISOString(),
       };
-      const res = f.id
-        ? await supabase.from("movies").update(row).eq("id", f.id).select("id").single()
-        : await supabase.from("movies").insert(row).select("id").single();
-      if (res.error) throw res.error;
-      const id = res.data.id;
-      await supabase.from("movie_genres").delete().eq("movie_id", id);
-      if (f.genreIds.length) {
-        await supabase.from("movie_genres").insert(f.genreIds.map((genre_id) => ({ movie_id: id, genre_id })));
-      }
-      await supabase.from("movie_categories").delete().eq("movie_id", id);
-      if (f.categoryIds.length) {
-        await supabase
-          .from("movie_categories")
-          .insert(f.categoryIds.map((category_id) => ({ movie_id: id, category_id })));
-      }
       const src = buildMediaSourcePayload(f.video, {
         bunnyStatus: f.bunnyStatus ?? null,
         bunnyThumb: f.bunnyThumb ?? null,
         bunnyDuration: f.bunnyDuration ?? null,
       });
-      const { data: existing } = await supabase.from("media_sources").select("id").eq("movie_id", id).maybeSingle();
-      const r2 = existing
-        ? await supabase.from("media_sources").update(src).eq("id", existing.id)
-        : await supabase.from("media_sources").insert({ movie_id: id, ...src });
-      if (r2.error) throw r2.error;
+      await saveMovieServer({
+        data: {
+          ...(f.id ? { id: f.id } : {}),
+          row,
+          genreIds: f.genreIds,
+          categoryIds: f.categoryIds,
+          mediaSource: src as Record<string, unknown>,
+        },
+      });
     },
     onSuccess: () => {
       toast.success("Movie saved");
@@ -223,8 +220,7 @@ function AdminMovies() {
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("movies").delete().eq("id", id);
-      if (error) throw error;
+      await deleteMovieServer({ data: { id } });
     },
     onSuccess: () => {
       toast.success("Movie deleted");
@@ -237,22 +233,18 @@ function AdminMovies() {
 
   const toggleFeatured = useMutation({
     mutationFn: async (m: Movie) => {
-      const { error } = await supabase.from("movies").update({ is_featured: !m.is_featured }).eq("id", m.id);
-      if (error) throw error;
+      await toggleFlagServer({ data: { id: m.id, field: "is_featured", value: !m.is_featured } });
     },
     onSuccess: () => {
       void invalidateCatalogClientAndServer(qc);
     },
+    onError: (e: Error) => toast.error(e.message),
   });
 
   const togglePublished = useMutation({
     mutationFn: async (m: Movie) => {
       const nextState = !m.published;
-      const { error } = await supabase
-        .from("movies")
-        .update({ published: nextState, updated_at: new Date().toISOString() })
-        .eq("id", m.id);
-      if (error) throw error;
+      await toggleFlagServer({ data: { id: m.id, field: "published", value: nextState } });
       return nextState;
     },
     onSuccess: (nextState) => {

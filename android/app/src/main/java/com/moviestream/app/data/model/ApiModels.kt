@@ -12,7 +12,7 @@ data class AppUpdateResponse(
     val available: Boolean = false,
     val updateAvailable: Boolean = false,
     val packageName: String = "com.moviestream.app",
-    val appName: String = "Movie Room",
+    val appName: String = "Movie Stream",
     val versionName: String? = null,
     val versionCode: Int = 0,
     val releaseDate: String? = null,
@@ -61,7 +61,23 @@ data class GenreDto(
 data class CategoryDto(
     val id: String = "",
     val name: String = "",
-    val slug: String = ""
+    val slug: String = "",
+    val description: String = "",
+    val count: Int = 0
+)
+
+data class VjFacetDto(
+    val name: String = "",
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val totalCount: Int = 0
+)
+
+data class YearFacetDto(
+    val year: Int = 0,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val totalCount: Int = 0
 )
 
 data class GenreSectionDto(
@@ -84,6 +100,7 @@ data class MovieDto(
     @SerializedName("vj_name") val vjName: String = "",
     @SerializedName("cast_members") val castMembers: List<String> = emptyList(),
     val director: String = "",
+    val country: String = "",
     @SerializedName("poster_url") val posterUrl: String = "",
     @SerializedName("backdrop_url") val backdropUrl: String = "",
     @SerializedName("trailer_url") val trailerUrl: String = "",
@@ -114,6 +131,8 @@ data class SeriesDto(
     @SerializedName("age_rating") val ageRating: String = "",
     val rating: Double = 0.0,
     val genre: String = "",
+    @SerializedName("vj_name") val vjName: String = "",
+    @SerializedName("episode_count") val episodeCount: Int = 0,
     @SerializedName("cast_members") val castMembers: List<String> = emptyList(),
     @SerializedName("poster_url") val posterUrl: String = "",
     @SerializedName("backdrop_url") val backdropUrl: String = "",
@@ -126,6 +145,7 @@ data class SubscriptionPlanDto(
     val id: String = "",
     val code: String = "",
     val name: String = "",
+    val description: String = "",
     @SerializedName("price_ugx") val priceUgx: Int = 0,
     @SerializedName("duration_days") val durationDays: Int = 0,
     @SerializedName("is_recommended") val isRecommended: Boolean = false,
@@ -137,6 +157,8 @@ data class CatalogResponse(
     val series: List<SeriesDto> = emptyList(),
     val genres: List<GenreDto> = emptyList(),
     val categories: List<CategoryDto> = emptyList(),
+    val vjs: List<VjFacetDto> = emptyList(),
+    val years: List<YearFacetDto> = emptyList(),
     val genreSections: List<GenreSectionDto> = emptyList(),
     val plans: List<SubscriptionPlanDto> = emptyList(),
     val totalMovies: Int = 0,
@@ -166,10 +188,53 @@ data class ProfileDto(
 data class ViewingAccessStatusDto(
     val hasUnlimitedAccess: Boolean = false,
     val reason: String = "none",
+    val accessType: String = "none",
+    val accountState: String = "free",
     val planName: String? = null,
+    val promoCode: String? = null,
     val expiresAt: String? = null,
+    val cancelledAt: String? = null,
     val previewRemaining: Int? = null,
     val previewLimitSeconds: Int = 120
+)
+
+data class PromotionalAccessDto(
+    val redemptionId: String = "",
+    val promoCode: String = "",
+    val benefitType: String = "free_premium",
+    val accessDurationDays: Int = 0,
+    val redeemedAt: String = "",
+    val startsAt: String = "",
+    val expiresAt: String = "",
+    val status: String = "active"
+)
+
+data class ActiveDiscountPromoDto(
+    val redemptionId: String = "",
+    val promoCode: String = "",
+    val discountPercentage: Int = 0,
+    val expiresAt: String = ""
+)
+
+data class PromoRedemptionHistoryDto(
+    val id: String = "",
+    val promoCode: String = "",
+    val benefitType: String = "free_premium",
+    val accessDurationDays: Int = 0,
+    val discountPercentage: Int? = null,
+    val customRewardLabel: String? = null,
+    val redeemedAt: String = "",
+    val accessExpiresAt: String = "",
+    val status: String = "active"
+)
+
+data class PromoStatusDto(
+    val accountState: String = "free",
+    val shouldShowWelcomePopup: Boolean = false,
+    val onboardingStatus: String = "none",
+    val promotionalAccess: PromotionalAccessDto? = null,
+    val activeDiscountPromo: ActiveDiscountPromoDto? = null,
+    val redemptionHistory: List<PromoRedemptionHistoryDto> = emptyList()
 )
 
 data class WatchHistoryEntryDto(
@@ -181,6 +246,7 @@ data class WatchHistoryEntryDto(
     val title: String = "",
     val subtitle: String? = null,
     @SerializedName("poster_url") val posterUrl: String = "",
+    @SerializedName("backdrop_url") val backdropUrl: String = "",
     val slug: String? = null
 )
 
@@ -203,6 +269,7 @@ data class PaymentRecordDto(
 data class AccountResponse(
     val profile: ProfileDto = ProfileDto(),
     val subscription: ViewingAccessStatusDto = ViewingAccessStatusDto(),
+    val promo: PromoStatusDto = PromoStatusDto(),
     val watchHistory: List<WatchHistoryEntryDto> = emptyList(),
     val watchlist: List<WatchlistEntryDto> = emptyList(),
     val payments: List<PaymentRecordDto> = emptyList()
@@ -256,12 +323,19 @@ data class AccountActionRequest(
     val progressSeconds: Int? = null,
     val durationSeconds: Int? = null,
     val fullName: String? = null,
-    val phone: String? = null
+    val phone: String? = null,
+    val code: String? = null
 )
 
 data class AccountActionResponse(
     val ok: Boolean = false,
     val inWatchlist: Boolean? = null,
+    val outcome: String? = null,
+    val promoCode: String? = null,
+    val benefitType: String? = null,
+    val accessDurationDays: Int? = null,
+    val accessExpiresAt: String? = null,
+    val discountPercentage: Int? = null,
     val message: String? = null,
     val error: String? = null
 )
@@ -299,13 +373,13 @@ data class LocalDownloadItem(
     val totalBytes: Long = 0L,
     val localUri: String? = null,
     val failureReason: String? = null,
-    val storageLocationLabel: String? = "Downloads/MovieRoom",
+    val storageLocationLabel: String? = "Downloads/MovieStream",
     val destinationMode: String? = "DOWNLOADS_PUBLIC",
     val customFolderTreeUri: String? = null,
     val exportedToCustomFolder: Boolean = false
 ) {
     val safeLocationLabel: String
-        get() = storageLocationLabel?.takeIf { it.isNotBlank() } ?: "Downloads/MovieRoom"
+        get() = storageLocationLabel?.takeIf { it.isNotBlank() } ?: "Downloads/MovieStream"
 }
 
 // -----------------------------------------------------------------------------
@@ -419,4 +493,3 @@ data class DeviceLimitBlockedError(
     val devices: List<DeviceItemDto> = emptyList(),
     val deviceSwapToken: String? = null
 )
-

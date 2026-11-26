@@ -11,15 +11,7 @@ import {
   verifyActiveDeviceSessionServer,
   verifyDeviceSwapToken,
 } from "@/lib/devices.server";
-
-type MobileDevicesBody = {
-  action?: "register" | "verify" | "remove" | "revoke" | "swap-device";
-  deviceId?: string;
-  deviceName?: string;
-  deviceType?: string;
-  deviceRecordId?: string;
-  deviceSwapToken?: string;
-};
+import { MobileDevicesBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 function getClientIp(request: Request): string | null {
   return (
@@ -40,19 +32,17 @@ export const Route = createFileRoute("/api/mobile/devices")({
         if (!authUser) {
           return mobileJson({ error: "Authentication required" }, 401, request);
         }
-        const currentDeviceId = request.headers.get("x-device-id") || new URL(request.url).searchParams.get("deviceId");
+        const currentDeviceId =
+          request.headers.get("x-device-id") || new URL(request.url).searchParams.get("deviceId");
         const list = await listUserDevicesServer(authUser.userId, currentDeviceId);
         return mobileJson(list, 200, request);
       },
 
       /** POST /api/mobile/devices -> Register/verify device, remove/revoke device, or swap a slot during login. */
       POST: async ({ request }) => {
-        let body: MobileDevicesBody = {};
-        try {
-          body = (await request.json()) as MobileDevicesBody;
-        } catch {
-          return mobileJson({ error: "Invalid JSON body" }, 400, request);
-        }
+        const parsed = await parseStrictJsonBody(request, MobileDevicesBodySchema);
+        if (!parsed.ok) return parsed.response;
+        const body = parsed.data;
 
         // Scoped device swap flow when user is blocked at 3-device limit during login
         if (body.action === "swap-device") {
@@ -64,9 +54,6 @@ export const Route = createFileRoute("/api/mobile/devices")({
               request,
             );
           }
-          if (!body.deviceRecordId) {
-            return mobileJson({ error: "deviceRecordId is required" }, 400, request);
-          }
           try {
             const updated = await removeOrRevokeUserDeviceServer({
               userId: verified.userId,
@@ -75,12 +62,8 @@ export const Route = createFileRoute("/api/mobile/devices")({
               actorUserId: verified.userId,
             });
             return mobileJson({ ok: true, ...updated }, 200, request);
-          } catch (err) {
-            return mobileJson(
-              { error: err instanceof Error ? err.message : "Could not remove device" },
-              400,
-              request,
-            );
+          } catch {
+            return mobileJson({ error: "Could not remove device." }, 400, request);
           }
         }
 
@@ -89,11 +72,13 @@ export const Route = createFileRoute("/api/mobile/devices")({
           return mobileJson({ error: "Authentication required" }, 401, request);
         }
 
-        const headerDeviceId = request.headers.get("x-device-id") || body.deviceId || "";
+        const headerDeviceId =
+          request.headers.get("x-device-id")?.trim() ||
+          ("deviceId" in body ? (body.deviceId ?? "") : "");
 
         if (body.action === "register") {
-          if (!headerDeviceId) {
-            return mobileJson({ error: "deviceId is required" }, 400, request);
+          if (!headerDeviceId || headerDeviceId.length < 4 || headerDeviceId.length > 128) {
+            return mobileJson({ error: "Valid deviceId is required" }, 400, request);
           }
           const result = await registerOrVerifyDeviceServer({
             userId: authUser.userId,
@@ -130,9 +115,6 @@ export const Route = createFileRoute("/api/mobile/devices")({
         }
 
         if (body.action === "remove" || body.action === "revoke") {
-          if (!body.deviceRecordId) {
-            return mobileJson({ error: "deviceRecordId is required" }, 400, request);
-          }
           try {
             const updated = await removeOrRevokeUserDeviceServer({
               userId: authUser.userId,
@@ -141,12 +123,8 @@ export const Route = createFileRoute("/api/mobile/devices")({
               actorUserId: authUser.userId,
             });
             return mobileJson({ ok: true, ...updated }, 200, request);
-          } catch (err) {
-            return mobileJson(
-              { error: err instanceof Error ? err.message : "Could not update device" },
-              400,
-              request,
-            );
+          } catch {
+            return mobileJson({ error: "Could not update device." }, 400, request);
           }
         }
 

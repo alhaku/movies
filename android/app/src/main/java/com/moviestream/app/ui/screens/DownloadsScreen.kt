@@ -74,8 +74,8 @@ import kotlinx.coroutines.delay
 
 /**
  * Offline Downloads Screen powered by Android DownloadManager and Storage Access Framework.
- * Saves downloaded videos directly to user-accessible device files (Downloads/MovieRoom,
- * Movies/MovieRoom, or any custom folder), supports live progress polling, local file
+ * Saves downloaded videos directly to user-accessible device files (Downloads/MovieStream,
+ * Movies/MovieStream, or any custom folder), supports live progress polling, local file
  * verification before playback, opening in device Files/Video apps, and retry/removal.
  */
 @Composable
@@ -271,7 +271,7 @@ fun DownloadsScreen(
                 Text("No Downloads Yet", style = MaterialTheme.typography.headlineMedium, color = MsTextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Movies and episodes you download with an active Movie Room subscription are saved to ${state.activeDownloadLocationLabel} for offline viewing in Movie Room or your device Files app.",
+                    text = "Movies and episodes you download with an active Movie Stream subscription are saved to ${state.activeDownloadLocationLabel} for offline viewing in Movie Stream or your device Files app.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MsTextSecondary,
                     textAlign = TextAlign.Center

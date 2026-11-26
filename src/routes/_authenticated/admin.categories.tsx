@@ -1,9 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { useState, type FormEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  deleteAdminTaxonomyFn,
+  renameAdminTaxonomyFn,
+  saveAdminTaxonomyFn,
+} from "@/lib/admin.functions";
 import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
@@ -13,22 +18,34 @@ export const Route = createFileRoute("/_authenticated/admin/categories")({ compo
 
 function Manager({ kind }: { kind: "genres" | "categories" }) {
   const qc = useQueryClient();
+  const saveTaxonomy = useServerFn(saveAdminTaxonomyFn);
+  const deleteTaxonomy = useServerFn(deleteAdminTaxonomyFn);
+  const renameTaxonomy = useServerFn(renameAdminTaxonomyFn);
   const g = useQuery(genresQuery());
   const c = useQuery(categoriesQuery());
   const data: { id: string; name: string }[] = (kind === "genres" ? g.data : c.data) ?? [];
   const [name, setName] = useState("");
   const add = useMutation({
-    mutationFn: async () => { const r = await supabase.from(kind).insert({ name: name.trim(), slug: slugify(name) }); if (r.error) throw r.error; },
+    mutationFn: async () => {
+      await saveTaxonomy({ data: { table: kind, name: name.trim(), slug: slugify(name) } });
+    },
     onSuccess: () => { setName(""); toast.success("Added"); void invalidateCatalogClientAndServer(qc); },
     onError: (e: Error) => toast.error(e.message),
   });
   const del = useMutation({
-    mutationFn: async (id: string) => { const r = await supabase.from(kind).delete().eq("id", id); if (r.error) throw r.error; },
+    mutationFn: async (id: string) => {
+      await deleteTaxonomy({ data: { table: kind, id } });
+    },
     onSuccess: () => { toast.success("Removed"); void invalidateCatalogClientAndServer(qc); },
+    onError: (e: Error) => toast.error(e.message),
   });
   const rename = async (id: string, value: string) => {
-    const r = await supabase.from(kind).update({ name: value }).eq("id", id);
-    if (r.error) toast.error(r.error.message); else void invalidateCatalogClientAndServer(qc);
+    try {
+      await renameTaxonomy({ data: { table: kind, id, name: value } });
+      void invalidateCatalogClientAndServer(qc);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to rename");
+    }
   };
   return (
     <div className="min-w-0 rounded-2xl border border-border bg-surface p-4 sm:p-5">

@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   boundMunowatchProxyRange,
   buildMunowatchVideoRef,
+  clearMunowatchRecentErrors,
+  clearMunowatchUnavailableCache,
   extractDirectMunowatchPlayUrl,
   extractMunowatchIdFromPlaceholder,
+  fetchMunowatchMovie,
+  getMunowatchRecentErrors,
+  isMunowatchDeadItemResponse,
+  isMunowatchMovieUnavailable,
   isMunowatchPlaceholderDescription,
   isMunowatchPlaceholderTitle,
   isMunowatchPlaceholderVj,
@@ -13,11 +19,18 @@ import {
   parseMunowatchQualities,
   parseMunowatchRefFromVideoUrl,
   parseMunowatchSizeBytes,
+  resolveMunowatchPlayUrl,
   signMunowatchTicket,
   verifyMunowatchTicket,
 } from "./munowatch.server";
 
 describe("munowatch parsers & validators", () => {
+  afterEach(() => {
+    clearMunowatchUnavailableCache();
+    clearMunowatchRecentErrors();
+    vi.restoreAllMocks();
+  });
+
   it("normalizes VJ names without double 'VJ' prefixes", () => {
     expect(normalizeVjName("vj junior")).toBe("Junior");
     expect(normalizeVjName("VJ Ice P")).toBe("Ice P");
@@ -161,5 +174,48 @@ describe("munowatch parsers & validators", () => {
         streamurl: "/stream/1990",
       }),
     ).toBeNull();
+  });
+
+  it("detects dead upstream HTTP 500 items, negative-caches them without retries, and avoids recentErrors spam", async () => {
+    expect(isMunowatchDeadItemResponse(500, '{"error":"download failed: 500"}')).toBe(true);
+    expect(isMunowatchDeadItemResponse(404, "not found")).toBe(true);
+    expect(isMunowatchDeadItemResponse(500, "internal gateway error")).toBe(false);
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error: "download failed: 500" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    // First call hits upstream once (no retry loop on dead item) and caches 4760 as unavailable
+    await expect(fetchMunowatchMovie("4760")).rejects.toThrow(/500/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(isMunowatchMovieUnavailable("4760")).toBe(true);
+    expect(getMunowatchRecentErrors()).toHaveLength(0);
+
+    // Second call short-circuits immediately via negative cache with zero upstream calls
+    await expect(fetchMunowatchMovie("4760")).rejects.toThrow(/unavailable/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // resolveMunowatchPlayUrl also short-circuits cleanly for cached dead IDs
+    const playUrl = await resolveMunowatchPlayUrl("4760");
+    expect(playUrl).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("short-circuits resolveMunowatchPlayUrl when /movie/:id/play returns dead-item 500 without falling back to /movie/:id", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error: "download failed: 500" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const playUrl = await resolveMunowatchPlayUrl("4604");
+    expect(playUrl).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(isMunowatchMovieUnavailable("4604")).toBe(true);
+    expect(getMunowatchRecentErrors()).toHaveLength(0);
   });
 });
