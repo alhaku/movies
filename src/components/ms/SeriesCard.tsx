@@ -2,7 +2,12 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Film, Play, Star, Tv } from "lucide-react";
 import { rememberSeriesPreview, type SeriesCardItem } from "@/lib/catalog";
-import { buildImageCandidateUrls } from "@/lib/cdn";
+import {
+  buildImageCandidateUrls,
+  buildResponsiveImageProps,
+  markCloudflareImageResizingFailed,
+} from "@/lib/cdn";
+import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { cn } from "@/lib/utils";
 
 export const SeriesCard = memo(function SeriesCard({
@@ -23,29 +28,59 @@ export const SeriesCard = memo(function SeriesCard({
 
   const imgRef = useRef<HTMLImageElement>(null);
   const [idx, setIdx] = useState(0);
+  const [cfBypassed, setCfBypassed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
     setIdx(0);
+    setCfBypassed(false);
     setImgLoaded(false);
   }, [series.id, series.poster_url]);
 
-  const src = candidates[idx] ?? null;
+  const rawSrc = candidates[idx] ?? null;
+  const responsiveImg = useMemo(
+    () =>
+      rawSrc
+        ? buildResponsiveImageProps(rawSrc, "cover", {
+            enabled: cfBypassed ? false : undefined,
+          })
+        : null,
+    [rawSrc, cfBypassed],
+  );
+  const src = responsiveImg?.src || null;
+
+  const handleImgError = () => {
+    if (responsiveImg?.src.startsWith("/cdn-cgi/image/") && !cfBypassed) {
+      markCloudflareImageResizingFailed();
+      setCfBypassed(true);
+      return;
+    }
+    setIdx((n) => n + 1);
+  };
+
+  const { ref: cardRef, isInView } = useViewportPrefetch<HTMLAnchorElement>({
+    priority,
+    kind: "series",
+    slug: series.slug,
+    coverUrl: src,
+  });
 
   useEffect(() => {
+    if (!isInView) return;
     const img = imgRef.current;
     if (!img || !src) return;
     if (img.complete) {
       if (img.naturalWidth > 0) {
         setImgLoaded(true);
       } else {
-        setIdx((n) => n + 1);
+        handleImgError();
       }
     }
-  }, [src]);
+  }, [isInView, src]);
 
   return (
     <Link
+      ref={cardRef}
       to="/series/$slug"
       params={{ slug: series.slug }}
       onPointerEnter={() => rememberSeriesPreview(series)}
@@ -56,11 +91,13 @@ export const SeriesCard = memo(function SeriesCard({
         className,
       )}
     >
-      {!imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
-      {src ? (
+      {isInView && !imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
+      {isInView && src ? (
         <img
           ref={imgRef}
           src={src}
+          srcSet={responsiveImg?.srcSet}
+          sizes={responsiveImg?.sizes}
           alt={series.title}
           loading={priority ? "eager" : "lazy"}
           decoding="async"
@@ -69,16 +106,18 @@ export const SeriesCard = memo(function SeriesCard({
           width={400}
           height={600}
           onLoad={() => setImgLoaded(true)}
-          onError={() => setIdx((n) => n + 1)}
+          onError={handleImgError}
           className="relative size-full object-cover transition-transform duration-300 sm:group-hover:scale-105"
         />
-      ) : (
+      ) : !src ? (
         <div
           aria-hidden
           className="flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
         >
           <Film className="size-10" />
         </div>
+      ) : (
+        <div aria-hidden className="size-full bg-muted/60" />
       )}
       <div className="absolute inset-0 bg-card-fade" />
       <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold sm:left-2 sm:top-2 sm:text-xs">

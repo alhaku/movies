@@ -1,11 +1,13 @@
-// Isomorphic Bunny.net Pull Zone CDN URL resolver and fallback utilities.
+// Isomorphic Bunny.net Pull Zone CDN & Cloudflare Image Resizing (WebP/AVIF) utilities.
 // Safe to import in both browser components and server/edge runtimes.
-// Only rewrites public, cacheable static assets (/assets/*, /images/*, /favicon.*, /api/yocinema/image).
-// Never rewrites auth, account, payment, download, or third-party YoCinema streaming URLs.
+// Only rewrites public, cacheable static assets (/assets/*, /images/*, /favicon.*, /api/yocinema/image)
+// and public movie cover images. Never rewrites auth, account, payment, download, or streaming URLs.
 
 export type PublicCdnRuntimeConfig = {
   origin: string | null;
   failed?: boolean;
+  cfImageResizing?: boolean;
+  cfImageResizingFailed?: boolean;
 };
 
 declare global {
@@ -14,9 +16,36 @@ declare global {
   }
 }
 
+export const COVER_IMAGE_WIDTHS = [240, 360, 480, 640] as const;
+export const POSTER_IMAGE_WIDTHS = [320, 480, 640] as const;
+export const HERO_IMAGE_WIDTHS = [640, 960, 1280, 1600] as const;
+
+export const COVER_IMAGE_SIZES = "(max-width: 640px) 46vw, (max-width: 1024px) 24vw, 220px";
+export const POSTER_IMAGE_SIZES = "(max-width: 640px) 176px, (max-width: 768px) 224px, 300px";
+export const HERO_IMAGE_SIZES = "100vw";
+
+export type CloudflareImageOptions = {
+  width: number;
+  quality?: number | undefined;
+  fit?: "cover" | "scale-down" | "contain" | undefined;
+  format?: "auto" | "avif" | "webp" | undefined;
+  dpr?: number | undefined;
+  enabled?: boolean | undefined;
+  cdnOrigin?: string | null | undefined;
+};
+
+export type ResponsiveImagePreset = "cover" | "poster" | "hero";
+
+export type ResponsiveImageProps = {
+  src: string;
+  srcSet?: string | undefined;
+  sizes: string;
+};
+
 const CDN_STATIC_EXT_RE = /\.(?:css|js|mjs|svg|ico|png|jpe?g|webp|avif|gif|woff2?|ttf|eot)$/i;
 const PRIVATE_OR_LOCAL_HOST_RE =
   /^(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0|169\.254\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/i;
+const CF_IMAGE_PREFIX_RE = /^\/cdn-cgi\/image\/[^/]+\/(.+)$/;
 
 function stripOuterQuotes(raw: string): string {
   const trimmed = raw.trim();
@@ -73,12 +102,49 @@ export function getBunnyCdnOrigin(
   return normalizeBunnyCdnOrigin(window.__MOVIESTREAM_CDN__?.origin);
 }
 
+/**
+ * Returns true when Cloudflare Image Resizing (`/cdn-cgi/image/...`) is active in this environment.
+ * Consistently synchronized between SSR and client hydration via `window.__MOVIESTREAM_CDN__`.
+ */
+export function isCloudflareImageResizingEnabled(
+  override?: boolean,
+  envOverride?: Record<string, string | undefined>,
+): boolean {
+  if (typeof override === "boolean") return override;
+  if (typeof window === "undefined") {
+    const source = envOverride ?? (typeof process !== "undefined" ? process.env : undefined);
+    const raw = (
+      source?.["CLOUDFLARE_IMAGE_RESIZING"] ??
+      source?.["VITE_CLOUDFLARE_IMAGE_RESIZING"] ??
+      ""
+    )
+      .trim()
+      .toLowerCase();
+    return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  }
+  if (window.__MOVIESTREAM_CDN__?.cfImageResizingFailed) {
+    return false;
+  }
+  return Boolean(window.__MOVIESTREAM_CDN__?.cfImageResizing);
+}
+
 /** Marks the CDN as degraded in the current browser session after a core asset load failure. */
 export function markBunnyCdnFailed(): void {
   if (typeof window === "undefined") return;
   window.__MOVIESTREAM_CDN__ = {
+    ...window.__MOVIESTREAM_CDN__,
     origin: window.__MOVIESTREAM_CDN__?.origin ?? null,
     failed: true,
+  };
+}
+
+/** Marks Cloudflare Image Resizing as unavailable in the current session after a transform failure. */
+export function markCloudflareImageResizingFailed(): void {
+  if (typeof window === "undefined") return;
+  window.__MOVIESTREAM_CDN__ = {
+    ...window.__MOVIESTREAM_CDN__,
+    origin: window.__MOVIESTREAM_CDN__?.origin ?? null,
+    cfImageResizingFailed: true,
   };
 }
 
@@ -119,6 +185,39 @@ export function isCdnEligiblePath(pathOrUrl: string | null | undefined): boolean
 }
 
 /**
+ * Returns true if the URL is safe to pass through Cloudflare Image Resizing (`/cdn-cgi/image/...`).
+ * Accepts public same-origin image paths (`/images/*`, `/api/yocinema/image*`) and public HTTPS
+ * movie cover URLs while rejecting `data:`, `blob:`, private hosts, and non-image API routes.
+ */
+export function isCloudflareResizableImageUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/cdn-cgi/image/")) return false;
+  if (trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return false;
+
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return isCdnEligiblePath(trimmed) && !trimmed.toLowerCase().endsWith(".svg");
+  }
+
+  if (/^https:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (!host || !host.includes(".") || PRIVATE_OR_LOCAL_HOST_RE.test(host) || host.endsWith(".local")) {
+        return false;
+      }
+      if (parsed.pathname.toLowerCase().endsWith(".svg")) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Rewrites a public, cacheable same-origin static/image path through `BUNNY_CDN_URL` when configured.
  * Leaves external URLs (e.g. YoCinema streams, TMDB, Supabase Storage) and private/API URLs untouched.
  */
@@ -139,6 +238,125 @@ export function toCdnAssetUrl(
   }
 
   return trimmed;
+}
+
+/**
+ * Transforms a movie/series cover image URL into a Cloudflare Image Resizing URL
+ * (`/cdn-cgi/image/width=...,quality=...,format=auto,fit=cover,metadata=none,onerror=redirect/...`)
+ * that automatically serves WebP or AVIF based on browser `Accept` headers and device width.
+ * Safely returns the direct/CDN asset URL when Cloudflare Image Resizing is disabled or inapplicable.
+ */
+export function toCloudflareImageUrl(
+  rawUrl: string | null | undefined,
+  options: CloudflareImageOptions,
+): string {
+  if (!rawUrl) return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+
+  const enabled = isCloudflareImageResizingEnabled(options.enabled);
+  if (!enabled || !isCloudflareResizableImageUrl(trimmed)) {
+    return toCdnAssetUrl(trimmed, options.cdnOrigin);
+  }
+
+  const width = Math.max(64, Math.min(2400, Math.round(options.width)));
+  const quality = Math.max(40, Math.min(95, Math.round(options.quality ?? 80)));
+  const fit = options.fit ?? "cover";
+  const format = options.format ?? "auto";
+
+  const directives = [
+    `width=${width}`,
+    `quality=${quality}`,
+    `format=${format}`,
+    `fit=${fit}`,
+    "metadata=none",
+    "onerror=redirect",
+  ];
+  if (options.dpr && options.dpr > 1) {
+    directives.push(`dpr=${Math.min(3, Math.round(options.dpr))}`);
+  }
+
+  // Strip a single leading slash for same-origin paths so Cloudflare sees `/cdn-cgi/image/<opts>/images/...`
+  const sourcePart = trimmed.startsWith("/") ? trimmed.slice(1) : trimmed;
+  return `/cdn-cgi/image/${directives.join(",")}/${sourcePart}`;
+}
+
+/**
+ * Unwraps a `/cdn-cgi/image/<directives>/<source>` URL back to its original direct path or HTTPS URL.
+ */
+export function stripCloudflareImagePrefix(rawUrl: string | null | undefined): string {
+  if (!rawUrl) return "";
+  const trimmed = rawUrl.trim();
+  const match = CF_IMAGE_PREFIX_RE.exec(trimmed);
+  if (!match?.[1]) return trimmed;
+  const inner = match[1];
+  if (/^https?:\/\//i.test(inner)) return inner;
+  return inner.startsWith("/") ? inner : `/${inner}`;
+}
+
+/**
+ * Builds responsive `{ src, srcSet, sizes }` attributes for movie/series cover art and hero backdrops.
+ * When Cloudflare Image Resizing is active, emits multi-width `srcSet` candidates with `format=auto`
+ * so mobile, tablet, and desktop screens download optimally sized WebP/AVIF covers.
+ */
+export function buildResponsiveImageProps(
+  rawUrl: string | null | undefined,
+  preset: ResponsiveImagePreset,
+  options?: { enabled?: boolean | undefined; cdnOrigin?: string | null | undefined },
+): ResponsiveImageProps {
+  const sizes =
+    preset === "hero"
+      ? HERO_IMAGE_SIZES
+      : preset === "poster"
+        ? POSTER_IMAGE_SIZES
+        : COVER_IMAGE_SIZES;
+
+  if (!rawUrl || !rawUrl.trim()) {
+    return { src: "", sizes };
+  }
+
+  const enabled = isCloudflareImageResizingEnabled(options?.enabled);
+  const widths =
+    preset === "hero"
+      ? HERO_IMAGE_WIDTHS
+      : preset === "poster"
+        ? POSTER_IMAGE_WIDTHS
+        : COVER_IMAGE_WIDTHS;
+  const quality = preset === "hero" ? 82 : 80;
+  const defaultWidth = preset === "hero" ? 1280 : preset === "poster" ? 480 : 360;
+
+  if (!enabled || !isCloudflareResizableImageUrl(rawUrl)) {
+    return {
+      src: toCdnAssetUrl(rawUrl, options?.cdnOrigin),
+      srcSet: undefined,
+      sizes,
+    };
+  }
+
+  const src = toCloudflareImageUrl(rawUrl, {
+    width: defaultWidth,
+    quality,
+    format: "auto",
+    fit: "cover",
+    enabled: true,
+    cdnOrigin: options?.cdnOrigin,
+  });
+
+  const srcSet = widths
+    .map(
+      (w) =>
+        `${toCloudflareImageUrl(rawUrl, {
+          width: w,
+          quality,
+          format: "auto",
+          fit: "cover",
+          enabled: true,
+          cdnOrigin: options?.cdnOrigin,
+        })} ${w}w`,
+    )
+    .join(", ");
+
+  return { src, srcSet, sizes };
 }
 
 /**
@@ -201,8 +419,10 @@ export function buildImageCandidateUrls(
 
 /**
  * Handles `onError` on an `<img>` element with multi-step fallback:
- * 1) If the failed URL was served from Bunny CDN, retry the direct Vercel origin path.
- * 2) Otherwise advance through optional secondary fallback URLs (each also supporting origin fallback).
+ * 1) If the failed URL was served via Cloudflare Image Resizing (`/cdn-cgi/image/...`), clear `srcset`
+ *    and retry the unwrapped direct/CDN image URL.
+ * 2) If the failed URL was served from Bunny CDN, retry the direct Vercel origin path.
+ * 3) Otherwise advance through optional secondary fallback URLs (each also supporting origin fallback).
  * Returns true if a fallback URL was applied, false if all options are exhausted.
  */
 export function applyCdnImageFallback(
@@ -215,6 +435,10 @@ export function applyCdnImageFallback(
   if (currentAttr) tried.add(currentAttr);
 
   const nextCandidates: string[] = [];
+  if (currentAttr.startsWith("/cdn-cgi/image/")) {
+    img.removeAttribute("srcset");
+    nextCandidates.push(stripCloudflareImagePrefix(currentAttr));
+  }
   if (origin && currentAttr.startsWith(`${origin}/`)) {
     nextCandidates.push(currentAttr.slice(origin.length));
   }

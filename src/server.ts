@@ -134,6 +134,7 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/public/marzpay/",
   "/api/cron/",
   "/api/local-db",
+  "/api/vitals",
 ];
 
 const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [

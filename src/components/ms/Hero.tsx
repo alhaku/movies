@@ -3,7 +3,11 @@ import { Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Info, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { rememberMoviePreview, type Movie } from "@/lib/catalog";
-import { buildImageCandidateUrls } from "@/lib/cdn";
+import {
+  buildImageCandidateUrls,
+  buildResponsiveImageProps,
+  markCloudflareImageResizingFailed,
+} from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
 
@@ -71,9 +75,11 @@ export const Hero = memo(function Hero({
     [backdropUrl, posterUrl],
   );
   const [srcIdx, setSrcIdx] = useState(0);
+  const [cfBypassed, setCfBypassed] = useState(false);
 
   useEffect(() => {
     setSrcIdx(0);
+    setCfBypassed(false);
   }, [activeMovie?.id, activeMovie?.backdrop_url, activeMovie?.poster_url]);
 
   // Preload the next featured movie's backdrop so the 10s switch is smooth and instant
@@ -82,14 +88,27 @@ export const Hero = memo(function Hero({
     const nextSlide = slides[(safeIndex + 1) % slides.length];
     if (!nextSlide) return;
     const nextCandidates = buildImageCandidateUrls([nextSlide.backdrop_url, nextSlide.poster_url]);
-    const nextUrl = nextCandidates[0];
-    if (!nextUrl || typeof window === "undefined") return;
+    const nextRaw = nextCandidates[0];
+    if (!nextRaw || typeof window === "undefined") return;
+    const nextResponsive = buildResponsiveImageProps(nextRaw, "hero", {
+      enabled: cfBypassed ? false : undefined,
+    });
     const img = new window.Image();
     img.referrerPolicy = "no-referrer";
-    img.src = nextUrl;
-  }, [slides, safeIndex, tabHidden]);
+    img.src = nextResponsive.src;
+  }, [slides, safeIndex, tabHidden, cfBypassed]);
 
-  const src = candidates[srcIdx] ?? "";
+  const rawSrc = candidates[srcIdx] ?? "";
+  const responsiveHero = useMemo(
+    () =>
+      rawSrc
+        ? buildResponsiveImageProps(rawSrc, "hero", {
+            enabled: cfBypassed ? false : undefined,
+          })
+        : null,
+    [rawSrc, cfBypassed],
+  );
+  const src = responsiveHero?.src ?? "";
 
   if (!activeMovie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
 
@@ -107,12 +126,21 @@ export const Hero = memo(function Hero({
         <img
           key={activeMovie.id}
           src={src}
+          srcSet={responsiveHero?.srcSet}
+          sizes={responsiveHero?.sizes}
           alt=""
           loading="eager"
           decoding="async"
           fetchPriority="high"
           referrerPolicy="no-referrer"
-          onError={() => setSrcIdx((idx) => idx + 1)}
+          onError={() => {
+            if (src.startsWith("/cdn-cgi/image/") && !cfBypassed) {
+              markCloudflareImageResizingFailed();
+              setCfBypassed(true);
+              return;
+            }
+            setSrcIdx((idx) => idx + 1);
+          }}
           className="absolute inset-0 size-full animate-fade-in object-cover"
           width={1920}
           height={1088}

@@ -437,6 +437,21 @@ export function getBunnyCdnOriginServer(
 }
 
 /**
+ * Returns true when Cloudflare Image Resizing (`/cdn-cgi/image/...`) is explicitly enabled
+ * via `CLOUDFLARE_IMAGE_RESIZING=true` (or `1`) on a Cloudflare-proxied deployment.
+ */
+export function isCloudflareImageResizingEnabledServer(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = (
+    getServerEnv("CLOUDFLARE_IMAGE_RESIZING", env) ??
+    getServerEnv("VITE_CLOUDFLARE_IMAGE_RESIZING", env) ??
+    ""
+  ).toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+/**
  * Returns strictly boolean configuration presence per expected variable name.
  * NEVER exposes or returns secret values.
  */

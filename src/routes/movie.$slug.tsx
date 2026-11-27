@@ -6,7 +6,7 @@ import { Globe, Mic, Play, Star, User } from "lucide-react";
 import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
-import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
+import { applyCdnImageFallback, buildResponsiveImageProps, toCdnAssetUrl } from "@/lib/cdn";
 import { warmMovieStream } from "@/lib/stream-warm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -106,11 +106,16 @@ function MovieDetails() {
       ? movie.cast_details
       : movie.cast_members.map((name) => ({ name, role: "cast" }));
 
+  const backdropImg = buildResponsiveImageProps(movie.backdrop_url || movie.poster_url, "hero");
+  const posterImg = buildResponsiveImageProps(movie.poster_url, "poster");
+
   return (
     <div>
       <section className="relative min-h-[70vh] overflow-hidden md:min-h-[80vh]">
         <img
-          src={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
+          src={backdropImg.src}
+          srcSet={backdropImg.srcSet}
+          sizes={backdropImg.sizes}
           alt=""
           loading="eager"
           decoding="async"
@@ -130,7 +135,9 @@ function MovieDetails() {
           </div>
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
             <img
-              src={toCdnAssetUrl(movie.poster_url)}
+              src={posterImg.src}
+              srcSet={posterImg.srcSet}
+              sizes={posterImg.sizes}
               alt={`${movie.title} poster`}
               loading="eager"
               decoding="async"

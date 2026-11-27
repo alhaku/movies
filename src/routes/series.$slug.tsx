@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Globe, Mic, Play, Star } from "lucide-react";
 import { getSeriesPreview, seriesQuery } from "@/lib/catalog";
-import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
+import { applyCdnImageFallback, buildResponsiveImageProps, toCdnAssetUrl } from "@/lib/cdn";
 import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -108,11 +108,15 @@ function SeriesDetails() {
 
   const progressMap = new Map(history.map((h) => [h.episode_id, h]));
 
+  const backdropImg = buildResponsiveImageProps(s.backdrop_url || s.poster_url, "hero");
+
   return (
     <div>
       <section className="relative min-h-[60vh] overflow-hidden md:min-h-[70vh]">
         <img
-          src={toCdnAssetUrl(s.backdrop_url || s.poster_url)}
+          src={backdropImg.src}
+          srcSet={backdropImg.srcSet}
+          sizes={backdropImg.sizes}
           alt=""
           loading="eager"
           decoding="async"

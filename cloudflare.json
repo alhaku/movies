@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json.schemastore.org/cloudflare-ruleset.json",
+  "name": "MovieStream Edge Caching, Image Resizing & Security Bypass Rules",
+  "description": "Cloudflare Cache Rules (http_request_cache_settings) explicitly bypassing authentication, payment, admin, telemetry, and private user API routes while enabling aggressive CDN caching for static media, immutable assets, and Cloudflare Image Resizing WebP/AVIF movie cover transforms.",
+  "kind": "zone",
+  "phase": "http_request_cache_settings",
+  "rules": [
+    {
+      "id": "bypass-auth-payment-admin-private-api",
+      "description": "Priority 1: Explicitly bypass CDN cache for authentication, payment, admin, server function, playback, download, telemetry, and authenticated user routes",
+      "enabled": true,
+      "action": "set_cache_settings",
+      "expression": "(http.request.uri.path starts_with \"/auth\" or http.request.uri.path starts_with \"/register\" or http.request.uri.path starts_with \"/forgot-password\" or http.request.uri.path starts_with \"/reset-password\" or http.request.uri.path starts_with \"/account\" or http.request.uri.path starts_with \"/admin\" or http.request.uri.path starts_with \"/checkout\" or http.request.uri.path starts_with \"/referrals\" or http.request.uri.path starts_with \"/watch\" or http.request.uri.path starts_with \"/_serverFn\" or http.request.uri.path starts_with \"/api/vitals\" or http.request.uri.path starts_with \"/api/mobile/auth\" or http.request.uri.path starts_with \"/api/mobile/account\" or http.request.uri.path starts_with \"/api/mobile/payments\" or http.request.uri.path starts_with \"/api/mobile/devices\" or http.request.uri.path starts_with \"/api/mobile/referrals\" or http.request.uri.path starts_with \"/api/mobile/stream\" or http.request.uri.path starts_with \"/api/mobile/download\" or http.request.uri.path starts_with \"/api/mobile/preview-heartbeat\" or http.request.uri.path starts_with \"/api/mobile/health\" or http.request.uri.path starts_with \"/api/public/marzpay/\" or http.request.uri.path starts_with \"/api/preview/\" or http.request.uri.path starts_with \"/api/download\" or http.request.uri.path starts_with \"/api/yocinema/play\" or http.request.uri.path starts_with \"/api/yocinema/download\" or http.request.uri.path starts_with \"/api/munowatch/play\" or http.request.uri.path starts_with \"/api/munowatch/download\" or http.request.uri.path starts_with \"/api/app/download\" or http.request.uri.path starts_with \"/api/cron/\" or http.request.uri.path starts_with \"/api/local-db\" or len(http.request.headers[\"authorization\"]) > 0 or http.cookie contains \"sb-\")",
+      "action_parameters": {
+        "cache": false
+      }
+    },
+    {
+      "id": "cache-immutable-build-assets",
+      "description": "Priority 2: Cache fingerprinted JS, CSS, and font build assets under /assets/ at the CDN edge for 1 year",
+      "enabled": true,
+      "action": "set_cache_settings",
+      "expression": "(http.request.method in {\"GET\" \"HEAD\"} and http.request.uri.path starts_with \"/assets/\")",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "override_origin",
+          "default": 31536000,
+          "status_code_ttl": [
+            {
+              "status_code": 200,
+              "value": 31536000
+            },
+            {
+              "status_code": 404,
+              "value": 60
+            }
+          ]
+        },
+        "browser_ttl": {
+          "mode": "override_origin",
+          "default": 31536000
+        },
+        "cache_key": {
+          "ignore_query_strings_order": true
+        }
+      }
+    },
+    {
+      "id": "cache-cloudflare-resized-cover-images",
+      "description": "Priority 3: Aggressively cache Cloudflare Image Resizing WebP/AVIF transformed movie cover art under /cdn-cgi/image/",
+      "enabled": true,
+      "action": "set_cache_settings",
+      "expression": "(http.request.method in {\"GET\" \"HEAD\"} and http.request.uri.path starts_with \"/cdn-cgi/image/\")",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "override_origin",
+          "default": 2592000,
+          "status_code_ttl": [
+            {
+              "status_code": 200,
+              "value": 2592000
+            },
+            {
+              "status_code": 404,
+              "value": 120
+            }
+          ]
+        },
+        "browser_ttl": {
+          "mode": "override_origin",
+          "default": 604800
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        },
+        "cache_key": {
+          "ignore_query_strings_order": true
+        }
+      }
+    },
+    {
+      "id": "cache-static-media-and-cover-art",
+      "description": "Priority 4: Enable CDN edge caching for static media, images, cover art proxies, icons, and web fonts",
+      "enabled": true,
+      "action": "set_cache_settings",
+      "expression": "(http.request.method in {\"GET\" \"HEAD\"} and (http.request.uri.path starts_with \"/images/\" or http.request.uri.path starts_with \"/api/yocinema/image\" or http.request.uri.path.extension in {\"jpg\" \"jpeg\" \"png\" \"webp\" \"avif\" \"gif\" \"svg\" \"ico\" \"woff\" \"woff2\" \"ttf\" \"eot\" \"css\" \"js\" \"mjs\"}))",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "override_origin",
+          "default": 2592000,
+          "status_code_ttl": [
+            {
+              "status_code": 200,
+              "value": 2592000
+            },
+            {
+              "status_code": 404,
+              "value": 120
+            }
+          ]
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        },
+        "cache_key": {
+          "ignore_query_strings_order": true
+        }
+      }
+    },
+    {
+      "id": "cache-public-catalog-api",
+      "description": "Priority 5: Short SWR edge caching for public unauthenticated mobile catalog API responses",
+      "enabled": true,
+      "action": "set_cache_settings",
+      "expression": "(http.request.method eq \"GET\" and http.request.uri.path eq \"/api/mobile/catalog\" and len(http.request.headers[\"authorization\"]) eq 0 and not (http.cookie contains \"sb-\"))",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "respect_origin"
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        },
+        "cache_key": {
+          "ignore_query_strings_order": true
+        }
+      }
+    },
+    {
+      "id": "cache-public-catalog-html",
+      "description": "Priority 6: Short SWR edge caching for unauthenticated public SSR catalog pages",
+      "enabled": true,
+      "action": "set_cache_settings",
+      "expression": "(http.request.method eq \"GET\" and (http.request.uri.path in {\"/\" \"/movies\" \"/series\" \"/categories\" \"/plans\" \"/search\" \"/munowatch\" \"/app\" \"/about\" \"/help\" \"/privacy\" \"/terms\" \"/contact\"} or http.request.uri.path starts_with \"/movie/\" or http.request.uri.path starts_with \"/series/\") and len(http.request.headers[\"authorization\"]) eq 0 and not (http.cookie contains \"sb-\"))",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "respect_origin"
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        }
+      }
+    }
+  ],
+  "image_resizing": {
+    "name": "MovieStream Responsive Movie Cover WebP/AVIF Image Resizing",
+    "description": "Cloudflare Image Resizing & URL Rewrite Transform Ruleset (http_request_transform) that automatically negotiates AVIF or WebP (format=auto) and resizes movie/series cover art and hero backdrops based on device screen size.",
+    "enabled": true,
+    "kind": "zone",
+    "phase": "http_request_transform",
+    "endpoint_prefix": "/cdn-cgi/image",
+    "format_negotiation": {
+      "format": "auto",
+      "supported_formats": ["avif", "webp", "jpeg", "png"],
+      "fallback_format": "webp",
+      "vary_header": "Accept"
+    },
+    "default_options": {
+      "format": "auto",
+      "fit": "cover",
+      "quality": 80,
+      "metadata": "none",
+      "onerror": "redirect",
+      "sharpen": 1
+    },
+    "responsive_widths": {
+      "cover": [240, 360, 480, 640],
+      "poster": [320, 480, 640],
+      "hero": [640, 960, 1280, 1600]
+    },
+    "device_breakpoints": {
+      "mobile": {
+        "max_viewport_px": 639,
+        "cover_width": 320,
+        "hero_width": 640,
+        "dpr": 2,
+        "quality": 78
+      },
+      "tablet": {
+        "max_viewport_px": 1023,
+        "cover_width": 480,
+        "hero_width": 1024,
+        "dpr": 2,
+        "quality": 80
+      },
+      "desktop": {
+        "min_viewport_px": 1024,
+        "cover_width": 640,
+        "hero_width": 1600,
+        "dpr": 1,
+        "quality": 82
+      }
+    },
+    "allowed_image_origins": [
+      "self",
+      "image.tmdb.org",
+      "*.b-cdn.net",
+      "*.supabase.co"
+    ],
+    "rules": [
+      {
+        "id": "resize-cover-images-mobile-webp-avif",
+        "description": "Serve 320w AVIF/WebP cover images for mobile viewports when requesting raw cover art paths",
+        "enabled": true,
+        "action": "rewrite",
+        "expression": "(http.request.method in {\"GET\" \"HEAD\"} and not (http.request.uri.path starts_with \"/cdn-cgi/image/\") and (http.request.uri.path starts_with \"/images/\" or http.request.uri.path eq \"/api/yocinema/image\") and (http.user_agent contains \"Mobile\" or http.user_agent contains \"Android\" or http.user_agent contains \"iPhone\"))",
+        "action_parameters": {
+          "uri": {
+            "path": {
+              "expression": "concat(\"/cdn-cgi/image/width=320,quality=78,format=auto,fit=cover,metadata=none,onerror=redirect\", http.request.uri.path)"
+            }
+          }
+        }
+      },
+      {
+        "id": "resize-cover-images-tablet-webp-avif",
+        "description": "Serve 480w AVIF/WebP cover images for tablet viewports when requesting raw cover art paths",
+        "enabled": true,
+        "action": "rewrite",
+        "expression": "(http.request.method in {\"GET\" \"HEAD\"} and not (http.request.uri.path starts_with \"/cdn-cgi/image/\") and (http.request.uri.path starts_with \"/images/\" or http.request.uri.path eq \"/api/yocinema/image\") and (http.user_agent contains \"iPad\" or http.user_agent contains \"Tablet\"))",
+        "action_parameters": {
+          "uri": {
+            "path": {
+              "expression": "concat(\"/cdn-cgi/image/width=480,quality=80,format=auto,fit=cover,metadata=none,onerror=redirect\", http.request.uri.path)"
+            }
+          }
+        }
+      },
+      {
+        "id": "resize-cover-images-desktop-webp-avif",
+        "description": "Serve 640w AVIF/WebP cover images for desktop viewports when requesting raw cover art paths",
+        "enabled": true,
+        "action": "rewrite",
+        "expression": "(http.request.method in {\"GET\" \"HEAD\"} and not (http.request.uri.path starts_with \"/cdn-cgi/image/\") and (http.request.uri.path starts_with \"/images/\" or http.request.uri.path eq \"/api/yocinema/image\") and not (http.user_agent contains \"Mobile\" or http.user_agent contains \"Android\" or http.user_agent contains \"iPhone\" or http.user_agent contains \"iPad\" or http.user_agent contains \"Tablet\"))",
+        "action_parameters": {
+          "uri": {
+            "path": {
+              "expression": "concat(\"/cdn-cgi/image/width=640,quality=82,format=auto,fit=cover,metadata=none,onerror=redirect\", http.request.uri.path)"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

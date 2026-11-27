@@ -2,8 +2,13 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Film, Play, Star } from "lucide-react";
 import { rememberMoviePreview, type Movie } from "@/lib/catalog";
-import { buildImageCandidateUrls } from "@/lib/cdn";
+import {
+  buildImageCandidateUrls,
+  buildResponsiveImageProps,
+  markCloudflareImageResizingFailed,
+} from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
+import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { cn } from "@/lib/utils";
 
 function appendRetryParam(url: string, attempt: number): string {
@@ -33,6 +38,7 @@ export const MovieCard = memo(function MovieCard({
 
   const [sourceIndex, setSourceIndex] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
+  const [cfBypassed, setCfBypassed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [allFailed, setAllFailed] = useState(candidates.length === 0);
 
@@ -43,6 +49,7 @@ export const MovieCard = memo(function MovieCard({
     }
     setSourceIndex(0);
     setRetryCount(0);
+    setCfBypassed(false);
     setImgLoaded(false);
     setAllFailed(candidates.length === 0);
   }, [movie.id, movie.poster_url, candidates.length]);
@@ -53,7 +60,28 @@ export const MovieCard = memo(function MovieCard({
     };
   }, []);
 
+  const rawCurrentSrc = !allFailed && candidates[sourceIndex]
+    ? appendRetryParam(candidates[sourceIndex]!, retryCount)
+    : null;
+
+  const responsiveImg = useMemo(
+    () =>
+      rawCurrentSrc
+        ? buildResponsiveImageProps(rawCurrentSrc, "cover", {
+            enabled: cfBypassed ? false : undefined,
+          })
+        : null,
+    [rawCurrentSrc, cfBypassed],
+  );
+
   const handleError = useCallback(() => {
+    // If a Cloudflare /cdn-cgi/image transform failed, immediately fall back to the direct URL
+    if (responsiveImg?.src.startsWith("/cdn-cgi/image/") && !cfBypassed) {
+      markCloudflareImageResizingFailed();
+      setCfBypassed(true);
+      return;
+    }
+
     const currentUrl = candidates[sourceIndex];
     // Retry transient /api/yocinema/image failures once with a short backoff before falling back
     if (currentUrl && currentUrl.startsWith("/api/yocinema/image") && retryCount < 1) {
@@ -73,9 +101,19 @@ export const MovieCard = memo(function MovieCard({
 
     setAllFailed(true);
     setImgLoaded(true);
-  }, [candidates, sourceIndex, retryCount]);
+  }, [candidates, sourceIndex, retryCount, responsiveImg?.src, cfBypassed]);
+
+  const currentSrc = responsiveImg?.src || null;
+
+  const { ref: cardRef, isInView } = useViewportPrefetch<HTMLAnchorElement>({
+    priority,
+    kind: "movie",
+    slug: movie.slug,
+    coverUrl: currentSrc,
+  });
 
   useEffect(() => {
+    if (!isInView) return;
     const img = imgRef.current;
     if (!img || allFailed) return;
     if (img.complete) {
@@ -85,14 +123,11 @@ export const MovieCard = memo(function MovieCard({
         handleError();
       }
     }
-  }, [sourceIndex, retryCount, allFailed, handleError]);
-
-  const currentSrc = !allFailed && candidates[sourceIndex]
-    ? appendRetryParam(candidates[sourceIndex]!, retryCount)
-    : null;
+  }, [isInView, sourceIndex, retryCount, allFailed, handleError]);
 
   return (
     <Link
+      ref={cardRef}
       to="/movie/$slug"
       params={{ slug: movie.slug }}
       onPointerEnter={() => rememberMoviePreview(movie)}
@@ -103,11 +138,13 @@ export const MovieCard = memo(function MovieCard({
         className,
       )}
     >
-      {!imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
-      {currentSrc ? (
+      {isInView && !imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
+      {isInView && currentSrc ? (
         <img
           ref={imgRef}
           src={currentSrc}
+          srcSet={responsiveImg?.srcSet}
+          sizes={responsiveImg?.sizes}
           alt={movie.title}
           loading={priority ? "eager" : "lazy"}
           decoding="async"
@@ -119,13 +156,15 @@ export const MovieCard = memo(function MovieCard({
           onError={handleError}
           className="relative size-full object-cover transition-transform duration-300 sm:group-hover:scale-105"
         />
-      ) : (
+      ) : allFailed || !currentSrc ? (
         <div
           aria-hidden
           className="flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
         >
           <Film className="size-10" />
         </div>
+      ) : (
+        <div aria-hidden className="size-full bg-muted/60" />
       )}
       <div className="absolute inset-0 bg-card-fade" />
       <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold sm:left-2 sm:top-2 sm:text-xs">

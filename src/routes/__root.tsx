@@ -157,7 +157,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     if (typeof window !== "undefined") {
       const w = window as unknown as {
         __MOVIESTREAM_SUPABASE__?: { url?: string | null; publishableKey?: string | null };
-        __MOVIESTREAM_CDN__?: { origin?: string | null };
+        __MOVIESTREAM_CDN__?: { origin?: string | null; cfImageResizing?: boolean };
       };
       if (w.__MOVIESTREAM_SUPABASE__ || w.__MOVIESTREAM_CDN__) {
         return {
@@ -166,6 +166,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             publishableKey: w.__MOVIESTREAM_SUPABASE__?.publishableKey ?? null,
           },
           bunnyCdnOrigin: w.__MOVIESTREAM_CDN__?.origin ?? null,
+          cfImageResizing: Boolean(w.__MOVIESTREAM_CDN__?.cfImageResizing),
         };
       }
     }
@@ -177,11 +178,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           publishableKey: publicConfig.publishableKey,
         },
         bunnyCdnOrigin: publicConfig.bunnyCdnOrigin ?? null,
+        cfImageResizing: Boolean(publicConfig.cfImageResizing),
       };
     } catch {
       return {
         publicSupabase: { url: null, publishableKey: null },
         bunnyCdnOrigin: null,
+        cfImageResizing: false,
       };
     }
   },
@@ -191,8 +194,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   errorComponent: ErrorComponent,
 });
 
-function buildCdnBootstrapScript(cdnOrigin: string | null): string {
-  const safeCdn = JSON.stringify({ origin: cdnOrigin }).replace(/</g, "\\u003c");
+function buildCdnBootstrapScript(cdnOrigin: string | null, cfImageResizing: boolean): string {
+  const safeCdn = JSON.stringify({ origin: cdnOrigin, cfImageResizing }).replace(/</g, "\\u003c");
   if (!cdnOrigin) {
     return `window.__MOVIESTREAM_CDN__=${safeCdn};`;
   }
@@ -204,10 +207,11 @@ function RootShell({ children }: { children: ReactNode }) {
   const rootMatch = useMatch({ from: "__root__", shouldThrow: false });
   const publicSupabase = rootMatch?.loaderData?.publicSupabase;
   const bunnyCdnOrigin = rootMatch?.loaderData?.bunnyCdnOrigin ?? null;
+  const cfImageResizing = Boolean(rootMatch?.loaderData?.cfImageResizing);
   const serializedConfig = publicSupabase
     ? JSON.stringify(publicSupabase).replace(/</g, "\\u003c")
     : null;
-  const cdnBootstrap = buildCdnBootstrapScript(bunnyCdnOrigin);
+  const cdnBootstrap = buildCdnBootstrapScript(bunnyCdnOrigin, cfImageResizing);
 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>

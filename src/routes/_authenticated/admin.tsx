@@ -5,6 +5,7 @@ import {
   Clapperboard,
   CreditCard,
   FolderTree,
+  Gauge,
   Gift,
   Home,
   ListVideo,
@@ -46,6 +47,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
 
 const NAV = [
   { to: "/admin", label: "Overview", icon: BarChart3, exact: true },
+  { to: "/admin/performance", label: "Web Vitals", icon: Gauge },
   { to: "/admin/movies", label: "Movies", icon: Clapperboard },
   { to: "/admin/series", label: "Series & episodes", icon: ListVideo },
   { to: "/admin/categories", label: "Genres & categories", icon: FolderTree },
