@@ -1,12 +1,13 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Globe, Mic, Play, Star } from "lucide-react";
+import { Globe, Loader2, Mic, Play, Star } from "lucide-react";
 import { getSeriesPreview, seriesQuery } from "@/lib/catalog";
 import { applyCdnImageFallback, buildResponsiveImageProps, toCdnAssetUrl } from "@/lib/cdn";
 import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useWatchGuard } from "@/hooks/use-watch-guard";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ms/PageHeader";
 import { BackButton } from "@/components/ms/BackButton";
@@ -83,9 +84,11 @@ function SeriesDetails() {
   const lastWatched = history[0] ? s?.episodes.find((e) => e.id === history[0]!.episode_id) : undefined;
   const primaryEpisode = lastWatched ?? s?.episodes[0];
 
+  const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
+
   useEffect(() => {
-    if (primaryEpisode?.id) warmEpisodeStream(primaryEpisode.id);
-  }, [primaryEpisode?.id]);
+    if (isAuthenticated && primaryEpisode?.id) warmEpisodeStream(primaryEpisode.id);
+  }, [isAuthenticated, primaryEpisode?.id]);
 
   if (isLoading && !s) return <Spinner />;
   if (!s) {
@@ -164,17 +167,39 @@ function SeriesDetails() {
           )}
           {primaryEpisode && (
             <div className="pt-1">
-              <Button asChild variant="hero" size="xl" className="w-full sm:w-auto">
-                <Link
-                  to="/watch/episode/$id"
-                  params={{ id: primaryEpisode.id }}
-                  onPointerEnter={() => warmEpisodeStream(primaryEpisode.id)}
-                  onFocus={() => warmEpisodeStream(primaryEpisode.id)}
-                  onTouchStart={() => warmEpisodeStream(primaryEpisode.id)}
-                >
-                  <Play className="fill-current" />{" "}
-                  {lastWatched ? "Resume" : "Play"} S{primaryEpisode.season_number} E{primaryEpisode.episode_number}
-                </Link>
+              <Button
+                type="button"
+                variant="hero"
+                size="xl"
+                disabled={checkingKey === `episode:${primaryEpisode.id}`}
+                className="w-full sm:w-auto"
+                onPointerEnter={() => {
+                  if (isAuthenticated) warmEpisodeStream(primaryEpisode.id);
+                }}
+                onFocus={() => {
+                  if (isAuthenticated) warmEpisodeStream(primaryEpisode.id);
+                }}
+                onTouchStart={() => {
+                  if (isAuthenticated) warmEpisodeStream(primaryEpisode.id);
+                }}
+                onClick={() => {
+                  void openWatch({
+                    kind: "episode",
+                    episodeId: primaryEpisode.id,
+                    title: `${s.title} S${primaryEpisode.season_number} E${primaryEpisode.episode_number}`,
+                  });
+                }}
+              >
+                {checkingKey === `episode:${primaryEpisode.id}` ? (
+                  <>
+                    <Loader2 className="animate-spin" /> Checking…
+                  </>
+                ) : (
+                  <>
+                    <Play className="fill-current" />{" "}
+                    {lastWatched ? "Resume" : "Play"} S{primaryEpisode.season_number} E{primaryEpisode.episode_number}
+                  </>
+                )}
               </Button>
             </div>
           )}
@@ -218,9 +243,26 @@ function SeriesDetails() {
                 <Link
                   to="/watch/episode/$id"
                   params={{ id: e.id }}
-                  onPointerEnter={() => warmEpisodeStream(e.id)}
-                  onFocus={() => warmEpisodeStream(e.id)}
-                  onTouchStart={() => warmEpisodeStream(e.id)}
+                  preload={isAuthenticated ? "intent" : false}
+                  onPointerEnter={() => {
+                    if (isAuthenticated) warmEpisodeStream(e.id);
+                  }}
+                  onFocus={() => {
+                    if (isAuthenticated) warmEpisodeStream(e.id);
+                  }}
+                  onTouchStart={() => {
+                    if (isAuthenticated) warmEpisodeStream(e.id);
+                  }}
+                  onClick={(ev) => {
+                    if (!isAuthenticated) {
+                      ev.preventDefault();
+                      void openWatch({
+                        kind: "episode",
+                        episodeId: e.id,
+                        title: `${s.title} S${e.season_number} E${e.episode_number}`,
+                      });
+                    }
+                  }}
                   className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-4"
                 >
                   <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44 md:w-56">

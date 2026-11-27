@@ -1,8 +1,8 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState, type FormEvent } from "react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { CheckCircle2, Gift } from "lucide-react";
+import { CheckCircle2, Film, Gift } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AuthShell } from "@/components/ms/AuthShell";
 import { DeviceLimitBlockedCard } from "@/components/ms/MyDevicesPanel";
@@ -12,6 +12,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/use-auth";
+import {
+  clearPendingAuthIntent,
+  isSessionUsable,
+  readPendingAuthIntent,
+  sanitizeAuthRedirect,
+  sanitizeMovieIntentId,
+  sanitizeMovieIntentTitle,
+  savePendingAuthIntent,
+  withAuthTimeout,
+} from "@/lib/auth-guard";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { normalizeReferralCode } from "@/lib/referral-rules";
 import { claimReferralAtSignupFn, validateReferralCodeFn } from "@/lib/referrals.functions";
@@ -25,26 +35,23 @@ import {
   savePendingReferralCode,
 } from "@/lib/web-device-id";
 
-function safeRedirect(r: unknown) {
-  if (typeof r !== "string") return undefined;
-  try {
-    const u = new URL(r, "http://x");
-    if (r.startsWith("//") || (u.origin !== "http://x" && !r.startsWith("/"))) return undefined;
-    return u.pathname + u.search;
-  } catch {
-    return undefined;
-  }
-}
-
 export const Route = createFileRoute("/auth")({
   validateSearch: (
     s: Record<string, unknown>,
-  ): { redirect?: string | undefined; mode?: string | undefined; ref?: string | undefined } => {
+  ): {
+    redirect?: string | undefined;
+    mode?: string | undefined;
+    ref?: string | undefined;
+    movie?: string | undefined;
+    title?: string | undefined;
+  } => {
     const ref = typeof s["ref"] === "string" ? normalizeReferralCode(s["ref"]) : "";
     return {
-      redirect: safeRedirect(s["redirect"]),
+      redirect: sanitizeAuthRedirect(s["redirect"]),
       mode: s["mode"] === "register" || Boolean(ref) ? "register" : undefined,
       ref: ref || undefined,
+      movie: sanitizeMovieIntentId(s["movie"]),
+      title: sanitizeMovieIntentTitle(s["title"]),
     };
   },
   head: () => ({
@@ -60,13 +67,17 @@ export const Route = createFileRoute("/auth")({
 
 function AuthPage() {
   const search = Route.useSearch();
-  const navigate = useNavigate();
-  const { user, loading } = useAuth();
+  const router = useRouter();
+  const { session, user, loading } = useAuth();
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
+
+  // Synchronous submission & redirect guards prevent duplicate login requests or redirect loops
+  const submitLockRef = useRef(false);
+  const redirectedRef = useRef(false);
 
   // Referral code state
   const [referralCodeInput, setReferralCodeInput] = useState<string>(
@@ -89,7 +100,21 @@ function AuthPage() {
   const removeDeviceFn = useServerFn(removeMyDeviceFn);
   const markPromoPendingFn = useServerFn(markPromoOnboardingPendingFn);
 
-  const dest = search.redirect ?? "/";
+  // Preserve intended movie/destination across URL search params and sessionStorage
+  const storedIntent = typeof window !== "undefined" ? readPendingAuthIntent() : null;
+  const dest = sanitizeAuthRedirect(search.redirect) ?? storedIntent?.redirect ?? "/";
+  const intentTitle = search.title ?? storedIntent?.title;
+  const intentMovieId = search.movie ?? storedIntent?.movieId;
+
+  useEffect(() => {
+    if (search.redirect) {
+      savePendingAuthIntent({
+        redirect: search.redirect,
+        movieId: search.movie,
+        title: search.title,
+      });
+    }
+  }, [search.redirect, search.movie, search.title]);
 
   useEffect(() => {
     if (search.ref) {
@@ -127,31 +152,61 @@ function AuthPage() {
     };
   }, [referralCodeInput, validateRefFn]);
 
+  const navigateToDestination = useCallback(
+    async (targetHref: string) => {
+      if (redirectedRef.current) return;
+      redirectedRef.current = true;
+      clearPendingAuthIntent();
+      const safeTarget = sanitizeAuthRedirect(targetHref) ?? "/";
+      try {
+        await router.navigate({ href: safeTarget, replace: true });
+      } catch {
+        redirectedRef.current = false;
+        await router.navigate({ to: "/", replace: true });
+      }
+    },
+    [router],
+  );
+
+  // Only auto-redirect when the user holds a genuinely valid, unexpired session (prevents loops)
   useEffect(() => {
-    if (!loading && user && !deviceBlocked && !checkingDeviceGate && !busy) {
-      navigate({ to: dest, replace: true });
+    if (
+      !loading &&
+      user &&
+      isSessionUsable(session) &&
+      !deviceBlocked &&
+      !checkingDeviceGate &&
+      !busy &&
+      !submitLockRef.current
+    ) {
+      void navigateToDestination(dest);
     }
-  }, [user, loading, dest, navigate, deviceBlocked, checkingDeviceGate, busy]);
+  }, [user, session, loading, dest, navigateToDestination, deviceBlocked, checkingDeviceGate, busy]);
 
   async function enforceWebDeviceRegistration(): Promise<boolean> {
     setCheckingDeviceGate(true);
     try {
       const deviceId = await getOrCreateWebDeviceId();
       const info = getWebDeviceInfo();
-      const res = await registerDeviceFn({
-        data: {
-          deviceId,
-          deviceName: info.deviceName,
-          deviceType: info.deviceType,
-          platform: "web",
-        },
-      });
-      if (res.allowed) {
+      const res = await withAuthTimeout(
+        registerDeviceFn({
+          data: {
+            deviceId,
+            deviceName: info.deviceName,
+            deviceType: info.deviceType,
+            platform: "web",
+          },
+        }),
+        5000,
+        null,
+      );
+      // Do not freeze login if device registration times out transiently
+      if (!res || res.allowed) {
         setDeviceBlocked(null);
         return true;
       }
       if (res.code === "DEVICE_BLOCKED") {
-        await supabase.auth.signOut().catch(() => {});
+        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
         setFormError(res.message);
         toast.error(res.message);
         return false;
@@ -180,7 +235,7 @@ function AuthPage() {
       const allowed = await enforceWebDeviceRegistration();
       if (allowed) {
         toast.success("Welcome back!");
-        navigate({ to: dest, replace: true });
+        await navigateToDestination(dest);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not remove device.");
@@ -191,28 +246,36 @@ function AuthPage() {
 
   async function onCancelDeviceLimit() {
     setDeviceBlocked(null);
-    await supabase.auth.signOut().catch(() => {});
+    await supabase.auth.signOut({ scope: "local" }).catch(() => {});
   }
 
   async function onResendConfirmation(email: string) {
+    if (resending) return;
     setResending(true);
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email,
-      options: { emailRedirectTo: window.location.origin + dest },
-    });
-    setResending(false);
-    if (error) {
-      toast.error(error.message);
-      setFormError(error.message);
-      return;
+    try {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email,
+        options: { emailRedirectTo: window.location.origin + dest },
+      });
+      if (error) {
+        toast.error(error.message);
+        setFormError(error.message);
+        return;
+      }
+      toast.success(`Confirmation link resent to ${email}`);
+      setSentTo(email);
+    } catch {
+      toast.error("Could not resend confirmation email. Please try again.");
+    } finally {
+      setResending(false);
     }
-    toast.success(`Confirmation link resent to ${email}`);
-    setSentTo(email);
   }
 
   async function onLogin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitLockRef.current || busy) return;
+    submitLockRef.current = true;
     setFormError(null);
     setUnconfirmedEmail(null);
     const f = new FormData(e.currentTarget);
@@ -232,13 +295,14 @@ function AuthPage() {
       const allowed = await enforceWebDeviceRegistration();
       if (allowed) {
         toast.success("Welcome back!");
-        navigate({ to: dest, replace: true });
+        await navigateToDestination(dest);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not reach authentication server.";
       setFormError(msg);
       toast.error(msg);
     } finally {
+      submitLockRef.current = false;
       setCheckingDeviceGate(false);
       setBusy(false);
     }
@@ -246,6 +310,7 @@ function AuthPage() {
 
   async function onRegister(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitLockRef.current || busy) return;
     setFormError(null);
     setUnconfirmedEmail(null);
     const f = new FormData(e.currentTarget);
@@ -263,6 +328,7 @@ function AuthPage() {
     if (password.length < 8) return fail("Password must be at least 8 characters");
     if (password !== String(f.get("confirm"))) return fail("Passwords don't match");
 
+    submitLockRef.current = true;
     setBusy(true);
     setCheckingDeviceGate(true);
     try {
@@ -294,7 +360,7 @@ function AuthPage() {
         const allowed = await enforceWebDeviceRegistration();
         if (allowed) {
           toast.success("Account created! Welcome to MovieStream.");
-          navigate({ to: dest, replace: true });
+          await navigateToDestination(dest);
         }
       } else {
         setSentTo(email);
@@ -302,6 +368,7 @@ function AuthPage() {
     } catch (err) {
       fail(err instanceof Error ? err.message : "Could not reach authentication server.");
     } finally {
+      submitLockRef.current = false;
       setCheckingDeviceGate(false);
       setBusy(false);
     }
@@ -344,6 +411,16 @@ function AuthPage() {
 
   return (
     <AuthShell>
+      {(intentTitle || (dest.startsWith("/watch/") && intentMovieId)) && (
+        <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-xs text-foreground sm:text-sm">
+          <Film className="size-4 shrink-0 text-primary" />
+          <span className="truncate">
+            Sign in to continue watching{" "}
+            {intentTitle ? <strong className="font-semibold">{intentTitle}</strong> : "your selected title"}
+          </span>
+        </div>
+      )}
+
       <Tabs
         defaultValue={search.mode === "register" ? "register" : "login"}
         onValueChange={() => {

@@ -2,12 +2,13 @@ import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
-import { Globe, Mic, Play, Star, User } from "lucide-react";
+import { Globe, Loader2, Mic, Play, Star, User } from "lucide-react";
 import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
 import { applyCdnImageFallback, buildResponsiveImageProps, toCdnAssetUrl } from "@/lib/cdn";
 import { warmMovieStream } from "@/lib/stream-warm";
+import { useWatchGuard } from "@/hooks/use-watch-guard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -77,11 +78,13 @@ function MovieDetails() {
     queryFn: () => fetchCast({ data: { castId: selectedCast!.castId! } }),
   });
 
-  // Pre-warm the server CDN redirect & browser TLS preconnect while the user views this page
+  const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
+
+  // Pre-warm the server CDN redirect & browser TLS preconnect for signed-in users viewing this page
   // (read-only; never exposes stream URLs or starts the 2-minute free-preview timer).
   useEffect(() => {
-    if (movie?.id) warmMovieStream(movie.id);
-  }, [movie?.id]);
+    if (isAuthenticated && movie?.id) warmMovieStream(movie.id);
+  }, [isAuthenticated, movie?.id]);
 
   if (isLoading && !movie) return <Spinner />;
   if (!movie) {
@@ -232,16 +235,38 @@ function MovieDetails() {
               )}
             </dl>
             <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3 [&>*]:w-full sm:[&>*]:w-auto">
-              <Button asChild variant="hero" size="xl">
-                <Link
-                  to="/watch/$slug"
-                  params={{ slug: movie.slug }}
-                  onPointerEnter={() => warmMovieStream(movie.id)}
-                  onFocus={() => warmMovieStream(movie.id)}
-                  onTouchStart={() => warmMovieStream(movie.id)}
-                >
-                  <Play className="fill-current" /> Watch Now
-                </Link>
+              <Button
+                type="button"
+                variant="hero"
+                size="xl"
+                disabled={checkingKey === `movie:${movie.slug}`}
+                onPointerEnter={() => {
+                  if (isAuthenticated) warmMovieStream(movie.id);
+                }}
+                onFocus={() => {
+                  if (isAuthenticated) warmMovieStream(movie.id);
+                }}
+                onTouchStart={() => {
+                  if (isAuthenticated) warmMovieStream(movie.id);
+                }}
+                onClick={() => {
+                  void openWatch({
+                    kind: "movie",
+                    movieId: movie.id,
+                    slug: movie.slug,
+                    title: movie.title,
+                  });
+                }}
+              >
+                {checkingKey === `movie:${movie.slug}` ? (
+                  <>
+                    <Loader2 className="animate-spin" /> Checking…
+                  </>
+                ) : (
+                  <>
+                    <Play className="fill-current" /> Watch Now
+                  </>
+                )}
               </Button>
               <WatchlistButton movieId={movie.id} />
               <DownloadButton movieId={movie.id} />

@@ -1,4 +1,13 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,37 +16,122 @@ import { supabase } from "@/integrations/supabase/client";
 import { verifyDeviceSessionFn } from "@/lib/devices.functions";
 import { claimReferralAtSignupFn } from "@/lib/referrals.functions";
 import {
+  getSafeSessionSnapshot,
+  isSessionUsable,
+  verifyAuthenticatedSession,
+} from "@/lib/auth-guard";
+import {
   getOrCreateWebDeviceId,
   readPendingReferralCode,
   savePendingReferralCode,
 } from "@/lib/web-device-id";
 
+export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+
 type AuthCtx = {
   session: Session | null;
   user: User | null;
   loading: boolean;
+  status: AuthStatus;
+  error: string | null;
   isAdmin: boolean;
+  refreshAuth: () => Promise<boolean>;
 };
 
-const Ctx = createContext<AuthCtx>({ session: null, user: null, loading: true, isAdmin: false });
+const Ctx = createContext<AuthCtx>({
+  session: null,
+  user: null,
+  loading: true,
+  status: "loading",
+  error: null,
+  isAdmin: false,
+  refreshAuth: async () => false,
+});
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const verifyDeviceFn = useServerFn(verifyDeviceSessionFn);
   const claimRefFn = useServerFn(claimReferralAtSignupFn);
   const lastVerifiedUserRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
+  const refreshAuth = useCallback(async (): Promise<boolean> => {
+    try {
+      const result = await verifyAuthenticatedSession();
+      if (result.authenticated) {
+        setSession(result.session);
+        setError(null);
+        setLoading(false);
+        return true;
+      }
+      setSession(null);
+      setError(null);
       setLoading(false);
-    });
-    return () => sub.subscription.unsubscribe();
+      return false;
+    } catch {
+      setSession(null);
+      setError("Could not verify your session.");
+      setLoading(false);
+      return false;
+    }
   }, []);
 
-  const user = session?.user ?? null;
+  useEffect(() => {
+    let active = true;
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return;
+      if (nextSession && isSessionUsable(nextSession)) {
+        setSession(nextSession);
+        setError(null);
+      } else if (!nextSession) {
+        setSession(null);
+      } else {
+        // Expired session emitted from storage — verify/refresh asynchronously without exposing stale user
+        setSession(null);
+        void verifyAuthenticatedSession().then((res) => {
+          if (!active) return;
+          setSession(res.authenticated ? res.session : null);
+        });
+      }
+      setLoading(false);
+    });
+
+    // Always resolve initial auth state within a bounded timeout so UI never stays stuck loading
+    void getSafeSessionSnapshot(3500)
+      .then(async (initialSession) => {
+        if (!active) return;
+        if (!initialSession) {
+          setSession(null);
+          setLoading(false);
+          return;
+        }
+        if (isSessionUsable(initialSession)) {
+          setSession(initialSession);
+          setLoading(false);
+          return;
+        }
+        // Stored session is expired — attempt a single clean refresh or silent local cleanup
+        const verified = await verifyAuthenticatedSession();
+        if (!active) return;
+        setSession(verified.authenticated ? verified.session : null);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSession(null);
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  const usableSession = isSessionUsable(session) ? session : null;
+  const user = usableSession?.user ?? null;
   const userId = user?.id ?? null;
   const userRef = useRef<User | null>(user);
   userRef.current = user;
@@ -76,7 +170,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         if (!res.valid && (res.reason === "revoked" || res.reason === "blocked")) {
           toast.error(res.message || "This device was logged out. Please sign in again.");
-          await supabase.auth.signOut().catch(() => {});
+          await supabase.auth.signOut({ scope: "local" }).catch(() => {});
         }
       } catch {
         // ignore transient network errors
@@ -106,9 +200,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
   });
 
+  const status: AuthStatus = loading
+    ? "loading"
+    : user
+      ? "authenticated"
+      : "unauthenticated";
+
   const value = useMemo<AuthCtx>(
-    () => ({ session, user, loading, isAdmin: !!user && isAdmin }),
-    [session, user, loading, isAdmin],
+    () => ({
+      session: usableSession,
+      user,
+      loading,
+      status,
+      error,
+      isAdmin: !!user && isAdmin,
+      refreshAuth,
+    }),
+    [usableSession, user, loading, status, error, isAdmin, refreshAuth],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
@@ -134,7 +242,12 @@ export function useSubscription() {
         .maybeSingle();
       if (error) {
         const msg = (error.message ?? "").toLowerCase();
-        if (error.code === "42P01" || error.code === "PGRST205" || msg.includes("schema cache") || msg.includes("does not exist")) {
+        if (
+          error.code === "42P01" ||
+          error.code === "PGRST205" ||
+          msg.includes("schema cache") ||
+          msg.includes("does not exist")
+        ) {
           return null;
         }
         throw error;

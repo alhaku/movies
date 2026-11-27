@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { buildAuthRedirectSearch, savePendingAuthIntent } from "@/lib/auth-guard";
 
 export function WatchlistButton({ movieId }: { movieId: string }) {
   const { user } = useAuth();
@@ -40,7 +41,15 @@ export function WatchlistButton({ movieId }: { movieId: string }) {
       variant="glass"
       size="xl"
       disabled={m.isPending}
-      onClick={() => (user ? m.mutate() : navigate({ to: "/auth" }))}
+      onClick={() => {
+        if (user) {
+          m.mutate();
+          return;
+        }
+        const redirect = typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/";
+        savePendingAuthIntent({ redirect, movieId });
+        void navigate({ to: "/auth", search: buildAuthRedirectSearch({ redirect, movieId }) });
+      }}
     >
       {inList ? <Check /> : <Plus />} {inList ? "In my list" : "My list"}
     </Button>

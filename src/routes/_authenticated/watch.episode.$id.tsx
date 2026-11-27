@@ -1,9 +1,17 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
+import {
+  buildAuthRedirectSearch,
+  isUnauthorizedAuthError,
+  savePendingAuthIntent,
+} from "@/lib/auth-guard";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
@@ -39,18 +47,57 @@ export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
 function WatchEpisode() {
   const { id } = Route.useParams();
   const { userId } = Route.useRouteContext();
+  const navigate = useNavigate();
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
+  const authRedirectedRef = useRef(false);
   const ep = useQuery(episodeDetailQuery(id));
   const stream = useQuery({
     queryKey: ["stream-ep", id],
     staleTime: 0,
     gcTime: 0,
+    retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     queryFn: async () => fetchStream({ data: { episodeId: id } }),
   });
   const save = useSaveProgress(userId, { episodeId: id });
+
+  const isAuthErr = isUnauthorizedAuthError(stream.error);
+
+  useEffect(() => {
+    if (!isAuthErr || authRedirectedRef.current) return;
+    authRedirectedRef.current = true;
+    const destination = `/watch/episode/${encodeURIComponent(id)}`;
+    const title = ep.data?.series?.title;
+    savePendingAuthIntent({
+      redirect: destination,
+      movieId: id,
+      title,
+    });
+    void supabase.auth.signOut({ scope: "local" }).catch(() => null);
+    void navigate({
+      to: "/auth",
+      search: buildAuthRedirectSearch({
+        redirect: destination,
+        movieId: id,
+        title,
+      }),
+      replace: true,
+    });
+  }, [isAuthErr, id, ep.data?.series?.title, navigate]);
+
+  if (isAuthErr) {
+    return (
+      <PlayerLoading
+        backdrop={ep.data?.thumbnail_url || ep.data?.series?.backdrop_url || ep.data?.series?.poster_url}
+        title={ep.data?.series?.title}
+        subtitle={ep.data ? `S${ep.data.season_number} E${ep.data.episode_number} · ${ep.data.title}` : undefined}
+        backTo={ep.data?.series?.slug ? `/series/${ep.data.series.slug}` : "/series"}
+        stage="Session expired — redirecting to sign in…"
+      />
+    );
+  }
 
   if (ep.isLoading || stream.isLoading) {
     return (
@@ -66,7 +113,31 @@ function WatchEpisode() {
   const e = ep.data;
   if (!e || !e.series) return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
   const s = stream.data;
-  if (!s || stream.error) return <div className="p-20 text-center">Couldn't start playback. Please try again.</div>;
+  if (!s || stream.error) {
+    return (
+      <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
+        <p className="text-base font-medium text-foreground">Couldn&apos;t start playback.</p>
+        <p className="mt-1.5 text-sm text-muted-foreground">
+          Please check your connection and try again.
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          <Button
+            variant="hero"
+            disabled={stream.isFetching}
+            onClick={() => void stream.refetch()}
+          >
+            <RefreshCw className={`size-4 ${stream.isFetching ? "animate-spin" : ""}`} />
+            {stream.isFetching ? "Retrying…" : "Try again"}
+          </Button>
+          <Button asChild variant="glass">
+            <Link to="/series/$slug" params={{ slug: e.series.slug }}>
+              Back to series
+            </Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
     return (
       <Paywall

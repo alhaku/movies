@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronLeft, ChevronRight, Info, Play, Star } from "lucide-react";
+import { ChevronLeft, ChevronRight, Info, Loader2, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { rememberMoviePreview, type Movie } from "@/lib/catalog";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
+import { useWatchGuard } from "@/hooks/use-watch-guard";
 
 const DEFAULT_HERO_ROTATE_MS = 10_000;
 
@@ -37,6 +38,7 @@ export const Hero = memo(function Hero({
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [tabHidden, setTabHidden] = useState(false);
+  const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
 
   // Keep index valid if the featured list changes length
   const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
@@ -176,27 +178,51 @@ export const Hero = memo(function Hero({
             {activeMovie.description}
           </p>
           <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3">
-            <Button asChild variant="hero" size="xl" className="w-full sm:w-auto">
-              <Link
-                to="/watch/$slug"
-                params={{ slug: activeMovie.slug }}
-                onPointerEnter={() => {
-                  rememberMoviePreview(activeMovie);
-                  warmMovieStream(activeMovie.id);
-                }}
-                onPointerDown={() => rememberMoviePreview(activeMovie)}
-                onFocus={() => {
-                  rememberMoviePreview(activeMovie);
-                  warmMovieStream(activeMovie.id);
-                }}
-                onTouchStart={() => {
-                  rememberMoviePreview(activeMovie);
-                  warmMovieStream(activeMovie.id);
-                }}
-              >
-                <Play className="fill-current" /> Watch Now
-              </Link>
-            </Button>
+            {(() => {
+              const isCheckingThis = checkingKey === `movie:${activeMovie.slug}`;
+              return (
+                <Button
+                  type="button"
+                  variant="hero"
+                  size="xl"
+                  disabled={isCheckingThis}
+                  aria-busy={isCheckingThis}
+                  className="w-full sm:w-auto"
+                  onPointerEnter={() => {
+                    rememberMoviePreview(activeMovie);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
+                  }}
+                  onPointerDown={() => rememberMoviePreview(activeMovie)}
+                  onFocus={() => {
+                    rememberMoviePreview(activeMovie);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
+                  }}
+                  onTouchStart={() => {
+                    rememberMoviePreview(activeMovie);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
+                  }}
+                  onClick={() => {
+                    rememberMoviePreview(activeMovie);
+                    void openWatch({
+                      kind: "movie",
+                      movieId: activeMovie.id,
+                      slug: activeMovie.slug,
+                      title: activeMovie.title,
+                    });
+                  }}
+                >
+                  {isCheckingThis ? (
+                    <>
+                      <Loader2 className="animate-spin" /> Checking…
+                    </>
+                  ) : (
+                    <>
+                      <Play className="fill-current" /> Watch Now
+                    </>
+                  )}
+                </Button>
+              );
+            })()}
             <Button asChild variant="glass" size="xl" className="w-full sm:w-auto">
               <Link
                 to="/movie/$slug"

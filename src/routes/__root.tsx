@@ -253,6 +253,20 @@ function NavigationProgressBar() {
   );
 }
 
+const USER_SCOPED_QUERY_KEYS = new Set([
+  "continue",
+  "subscription",
+  "viewing-access",
+  "watchlist",
+  "watchlist-has",
+  "promo-status",
+  "is-admin",
+  "stream",
+  "stream-ep",
+  "series-history",
+  "admin-web-vitals",
+]);
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
@@ -261,10 +275,38 @@ function RootComponent() {
 
   useEffect(() => {
     void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
-    const { data } = supabase.auth.onAuthStateChange((event) => {
+    let previousUserId: string | null = null;
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        previousUserId = data.session?.user?.id ?? null;
+      })
+      .catch(() => {});
+
+    const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
-      router.invalidate();
-      if (event !== "SIGNED_OUT") queryClient.invalidateQueries();
+      const nextUserId = nextSession?.user?.id ?? null;
+      const changedUser = nextUserId !== previousUserId;
+      previousUserId = nextUserId;
+
+      // Ignore redundant SIGNED_OUT events when no user was signed in (prevents navigation deadlocks)
+      if (event === "SIGNED_OUT" && !changedUser) return;
+
+      // Invalidate only user-scoped queries so public homepage/catalog data stays warm and instant
+      void queryClient.invalidateQueries({
+        predicate: (q) => {
+          const head = Array.isArray(q.queryKey) ? q.queryKey[0] : null;
+          return typeof head === "string" && USER_SCOPED_QUERY_KEYS.has(head);
+        },
+      });
+
+      // Avoid interrupting an active redirect/login transition on /auth
+      if (typeof window !== "undefined" && window.location.pathname === "/auth") return;
+      if (changedUser || event === "USER_UPDATED") {
+        window.setTimeout(() => {
+          void router.invalidate();
+        }, 0);
+      }
     });
     return () => data.subscription.unsubscribe();
   }, [router, queryClient]);

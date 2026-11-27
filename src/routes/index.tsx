@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Mic2 } from "lucide-react";
+import { Mic2, RefreshCw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
 import {
@@ -82,7 +83,7 @@ function useContinueWatching() {
 }
 
 function Home() {
-  const { data, isLoading } = useQuery(homepageCatalogQuery());
+  const { data, isLoading, isError, isFetching, refetch } = useQuery(homepageCatalogQuery());
   const rows: HomepageCatalog =
     data && typeof data === "object" && !Array.isArray(data)
       ? { ...EMPTY_HOME, ...data }
@@ -103,6 +104,28 @@ function Home() {
           Boolean(m),
         );
   const topVjs = rows.topVjs?.slice(0, 14) ?? [];
+
+  if (isError && !data) {
+    return (
+      <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
+        <h1 className="font-display text-3xl text-foreground">Couldn&apos;t load MovieStream</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          We couldn&apos;t reach the movie catalog right now. Please check your connection and try
+          again.
+        </p>
+        <Button
+          variant="hero"
+          size="lg"
+          className="mt-6"
+          disabled={isFetching}
+          onClick={() => void refetch()}
+        >
+          <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} />
+          {isFetching ? "Retrying…" : "Try again"}
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div>
