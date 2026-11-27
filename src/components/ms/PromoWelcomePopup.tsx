@@ -14,6 +14,10 @@ import { normalizePromoCode } from "@/lib/promo-rules";
 import { formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  isWhatsAppModalOpen,
+  subscribeWhatsAppModalVisibility,
+} from "@/lib/whatsapp-community";
 import { LogoMark } from "./Logo";
 
 const LOCAL_DISMISS_PREFIX = "ms:promo-popup-dismissed:";
@@ -56,11 +60,17 @@ export function PromoWelcomePopup() {
   const [codeInput, setCodeInput] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [closedLocally, setClosedLocally] = useState(false);
+  const [whatsappOpen, setWhatsappOpen] = useState(() => isWhatsAppModalOpen());
   const [successData, setSuccessData] = useState<{
     message: string;
     promoCode: string;
     accessExpiresAt: string;
   } | null>(null);
+
+  useEffect(() => {
+    setWhatsappOpen(isWhatsAppModalOpen());
+    return subscribeWhatsAppModalVisibility(setWhatsappOpen);
+  }, []);
 
   const hiddenRoute =
     pathname.startsWith("/auth") ||
@@ -122,6 +132,7 @@ export function PromoWelcomePopup() {
     user?.id &&
       !hiddenRoute &&
       !closedLocally &&
+      !whatsappOpen &&
       (successData !== null ||
         (statusQuery.data?.shouldShowWelcomePopup && !wasLocallyDismissed(user.id))),
   );

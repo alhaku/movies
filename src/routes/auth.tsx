@@ -34,6 +34,7 @@ import {
   readPendingReferralCode,
   savePendingReferralCode,
 } from "@/lib/web-device-id";
+import { queueWhatsAppInviteAfterSignup } from "@/lib/whatsapp-community";
 
 export const Route = createFileRoute("/auth")({
   validateSearch: (
@@ -338,7 +339,12 @@ function AuthPage() {
         password,
         options: {
           emailRedirectTo: window.location.origin + dest,
-          data: { full_name, phone, ...(cleanRef ? { referral_code: cleanRef } : {}) },
+          data: {
+            full_name,
+            phone,
+            whatsapp_invite_status: "pending",
+            ...(cleanRef ? { referral_code: cleanRef } : {}),
+          },
         },
       });
       if (error) {
@@ -359,6 +365,8 @@ function AuthPage() {
         await markPromoPendingFn().catch(() => {});
         const allowed = await enforceWebDeviceRegistration();
         if (allowed) {
+          // Trigger the post-signup WhatsApp Community invitation immediately after account creation
+          queueWhatsAppInviteAfterSignup(data.user?.id ?? data.session.user?.id);
           toast.success("Account created! Welcome to MovieStream.");
           await navigateToDestination(dest);
         }

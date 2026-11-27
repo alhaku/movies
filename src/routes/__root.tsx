@@ -18,6 +18,7 @@ import { AuthProvider } from "@/hooks/use-auth";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { PromoWelcomePopup } from "@/components/ms/PromoWelcomePopup";
+import { WhatsAppCommunityPopup } from "@/components/ms/WhatsAppCommunityPopup";
 import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
@@ -321,6 +322,7 @@ function RootComponent() {
           <Outlet />
         </main>
         {!bare && <SiteFooter />}
+        <WhatsAppCommunityPopup />
         <PromoWelcomePopup />
         <Toaster richColors position="top-center" />
       </AuthProvider>
