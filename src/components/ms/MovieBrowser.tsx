@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Clapperboard, Layers, Loader2, Search, SearchX, Tv, X } from "lucide-react";
 import {
   catalogSummaryQuery,
@@ -106,6 +106,10 @@ export function MovieBrowser({
 }) {
   const [queryInput, setQueryInput] = useState(filters.q ?? "");
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const effectiveType: CatalogMediaType = showTypeTabs
     ? (filters.type ?? defaultType)
@@ -119,33 +123,31 @@ export function MovieBrowser({
   // 250ms debounce before updating URL & triggering server search query
   useEffect(() => {
     const trimmed = queryInput.trim();
-    const current = (filters.q ?? "").trim();
+    const current = (filtersRef.current.q ?? "").trim();
     if (trimmed === current) return;
     const timer = window.setTimeout(() => {
-      onChange({ ...filters, page: undefined, q: trimmed || undefined });
+      onChangeRef.current({ ...filtersRef.current, page: undefined, q: trimmed || undefined });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [queryInput, filters, onChange]);
+  }, [queryInput]);
 
-  const { data: fallbackGenres = [] } = useQuery(genresQuery());
-  const { data: fallbackCategories = [] } = useQuery(categoriesQuery());
-  const { data: summary } = useQuery(catalogSummaryQuery());
-
-  const { data, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = useInfiniteQuery({
-    queryKey: [
-      "catalog-search-infinite",
-      effectiveType,
-      filters.q ?? "",
-      filters.genre ?? "",
-      filters.category ?? "",
-      filters.year ?? "",
-      filters.vj ?? "",
-      filters.sort ?? "relevance",
-    ],
-    initialPageParam: 1,
-    staleTime: 1000 * 60 * 2,
-    gcTime: 1000 * 60 * 15,
-    refetchOnWindowFocus: false,
+  const { data, isLoading, isPlaceholderData, isFetchingNextPage, hasNextPage, fetchNextPage } =
+    useInfiniteQuery({
+      queryKey: [
+        "catalog-search-infinite",
+        effectiveType,
+        filters.q ?? "",
+        filters.genre ?? "",
+        filters.category ?? "",
+        filters.year ?? "",
+        filters.vj ?? "",
+        filters.sort ?? "relevance",
+      ],
+      initialPageParam: 1,
+      staleTime: 1000 * 60 * 2,
+      gcTime: 1000 * 60 * 15,
+      refetchOnWindowFocus: false,
+      placeholderData: keepPreviousData,
     queryFn: ({ pageParam }) =>
       fetchCatalogSearch({
         data: {
@@ -161,6 +163,21 @@ export function MovieBrowser({
         },
       }),
     getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
+  });
+
+  const firstPageFacetsMissing =
+    !isLoading && (!data?.pages[0] || (data.pages[0].genres?.length ?? 0) === 0);
+  const { data: fallbackGenres = [] } = useQuery({
+    ...genresQuery(),
+    enabled: firstPageFacetsMissing,
+  });
+  const { data: fallbackCategories = [] } = useQuery({
+    ...categoriesQuery(),
+    enabled: firstPageFacetsMissing,
+  });
+  const { data: summary } = useQuery({
+    ...catalogSummaryQuery(),
+    enabled: firstPageFacetsMissing,
   });
 
   // Infinite scroll trigger when sentinel approaches bottom of viewport
@@ -580,7 +597,11 @@ export function MovieBrowser({
               </span>
             )}
           </p>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          <div
+            className={`grid grid-cols-2 gap-3 transition-opacity duration-150 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 ${
+              isPlaceholderData ? "opacity-65" : "opacity-100"
+            }`}
+          >
             {items.map((entry, idx) =>
               entry.kind === "series" ? (
                 <SeriesCard

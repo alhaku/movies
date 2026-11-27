@@ -229,14 +229,25 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
+let runtimeEnvChecked = false;
+let munowatchSchedulerBootstrapped = false;
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureLocalEnvLoaded();
     hydrateRuntimeEnv(env);
-    assertNoClientSecretLeak();
-    void import("./lib/munowatch-sync.server")
-      .then(({ ensureMunowatchScheduler }) => ensureMunowatchScheduler())
-      .catch(() => {});
+    if (!runtimeEnvChecked) {
+      assertNoClientSecretLeak();
+      runtimeEnvChecked = true;
+    }
+    if (!munowatchSchedulerBootstrapped) {
+      munowatchSchedulerBootstrapped = true;
+      void import("./lib/munowatch-sync.server")
+        .then(({ ensureMunowatchScheduler }) => ensureMunowatchScheduler())
+        .catch(() => {
+          munowatchSchedulerBootstrapped = false;
+        });
+    }
 
     const pathname = new URL(request.url).pathname;
 

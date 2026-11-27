@@ -34,13 +34,16 @@ import { Spinner } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/munowatch")({
   loader: async ({ context }) => {
-    await context.queryClient
-      .ensureQueryData({
-        queryKey: ["munowatch-public-showcase"],
-        queryFn: () => getMunowatchPublicShowcase(),
-        staleTime: 60_000,
-      })
-      .catch(() => null);
+    const queryOpts = {
+      queryKey: ["munowatch-public-showcase"],
+      queryFn: () => getMunowatchPublicShowcase(),
+      staleTime: 60_000,
+    };
+    if (typeof window !== "undefined") {
+      void context.queryClient.prefetchQuery(queryOpts);
+      return;
+    }
+    await context.queryClient.ensureQueryData(queryOpts).catch(() => null);
   },
   head: () => ({
     meta: [
@@ -92,7 +95,9 @@ function MunowatchLivePage() {
     queryKey: ["munowatch-public-showcase"],
     queryFn: () => fetchShowcase(),
     staleTime: 60_000,
-    refetchInterval: 90_000,
+    refetchInterval: 180_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
 
   const [searchInput, setSearchInput] = useState("");

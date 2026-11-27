@@ -27,7 +27,8 @@ import {
   type SeriesCardItem,
 } from "./catalog";
 
-const ROW_CAP = 18;
+const ROW_CAP = 14;
+const HOMEPAGE_CATEGORY_ROWS_CAP = 10;
 
 /** Returns the primary YoCinema API category/genre name used when sorting movies by category. */
 export function getPrimaryYocinemaCategory(movie: Movie): string {
@@ -406,7 +407,23 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
         const trendingList = by((m) => hasCategory(m, "trending"));
         const effectiveTrending =
           trendingList.length > 0 ? trendingList : sorted((a, b) => b.rating - a.rating);
-        const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP);
+        const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP).slice(
+          0,
+          HOMEPAGE_CATEGORY_ROWS_CAP,
+        );
+
+        const vjCounts = new Map<string, { name: string; totalCount: number }>();
+        for (const m of movies) {
+          const cleanVj = m.vj_name.trim().replace(/^vj\s+/i, "").trim();
+          if (!cleanVj) continue;
+          const key = cleanVj.toLowerCase();
+          const prev = vjCounts.get(key);
+          if (prev) prev.totalCount++;
+          else vjCounts.set(key, { name: cleanVj, totalCount: 1 });
+        }
+        const topVjs = [...vjCounts.values()]
+          .sort((a, b) => b.totalCount - a.totalCount || a.name.localeCompare(b.name))
+          .slice(0, 14);
 
         const explicitFeatured = movies.filter((m) => m.is_featured).slice(0, 8);
         const featuredList: Movie[] = [...explicitFeatured];
@@ -437,6 +454,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
           african: by((m) => hasCategory(m, "african")),
           recommended: sorted((a, b) => b.rating - a.rating),
           categoryRows,
+          topVjs,
           totalCount: movies.length,
         };
       },
@@ -524,14 +542,17 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
           all: matchedMovies.length + matchedSeries.length,
         };
 
-        // Facets reflect the full catalog for the active media scope so dropdown options stay rich & navigable
-        const facetScope =
-          type === "movie"
-            ? allMovieFields
-            : type === "series"
-              ? allSeriesFields
-              : [...allMovieFields, ...allSeriesFields];
-        const facets = buildFacetsFromItems(facetScope);
+        // Facets only need to be built on page 1; subsequent infinite-scroll pages reuse page 1 facets
+        const facets =
+          requestedPage === 1
+            ? buildFacetsFromItems(
+                type === "movie"
+                  ? allMovieFields
+                  : type === "series"
+                    ? allSeriesFields
+                    : [...allMovieFields, ...allSeriesFields],
+              )
+            : { genres: [], categories: [], vjs: [], years: [] };
 
         const combined: ScoredEntry[] =
           type === "movie"

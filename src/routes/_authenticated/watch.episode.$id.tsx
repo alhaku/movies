@@ -29,8 +29,8 @@ const episodeDetailQuery = (id: string) =>
   });
 
 export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
-  loader: async ({ context, params }) => {
-    await context.queryClient.ensureQueryData(episodeDetailQuery(params.id)).catch(() => null);
+  loader: ({ context, params }) => {
+    void context.queryClient.prefetchQuery(episodeDetailQuery(params.id));
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
   component: WatchEpisode,

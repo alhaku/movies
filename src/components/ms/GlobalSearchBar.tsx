@@ -140,7 +140,7 @@ export function GlobalSearchBar() {
     const totalMatches = data?.totalMatches ?? 0;
 
     return (
-      <div className="mt-2 overflow-hidden rounded-xl border border-border bg-background/98 shadow-2xl backdrop-blur-xl">
+      <div className="mt-2 overflow-hidden rounded-xl border border-border bg-background/98 shadow-2xl">
         {shortcuts.length > 0 && (
           <div className="border-b border-border/80 px-3 py-2">
             <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -264,7 +264,7 @@ export function GlobalSearchBar() {
           placeholder="Search movies, series, genre, VJ, year…"
           aria-label="Search movies and series by title, genre, VJ, or year"
           className={cn(
-            "h-9 rounded-lg border border-border/80 bg-surface/90 pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-all duration-200 focus:border-primary/70 focus:ring-1 focus:ring-primary/40",
+            "h-9 rounded-lg border border-border/80 bg-surface/90 pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-[width,border-color] duration-200 focus:border-primary/70 focus:ring-1 focus:ring-primary/40",
             open || query ? "w-72 xl:w-80" : "w-52 lg:w-60 xl:w-64",
           )}
         />
@@ -304,7 +304,7 @@ export function GlobalSearchBar() {
 
       {/* Mobile expandable search panel */}
       {mobileOpen && (
-        <div className="fixed inset-x-0 top-16 z-50 border-b border-border bg-background/98 p-3 shadow-2xl backdrop-blur-xl md:hidden">
+        <div className="fixed inset-x-0 top-16 z-50 border-b border-border bg-background/98 p-3 shadow-2xl md:hidden">
           <form onSubmit={submitSearch} className="relative" role="search">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input

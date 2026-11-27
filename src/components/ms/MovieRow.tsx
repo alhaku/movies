@@ -51,8 +51,6 @@ export const MovieRow = memo(function MovieRow({
   const list = Array.isArray(movies) ? movies : [];
   if (!loading && list.length === 0) return null;
 
-  const showSkeletons = loading || !visible;
-
   return (
     <section ref={sectionRef} className={cn("group/row relative", !priority && "cv-row")}>
       <div className="mb-2 flex items-end justify-between gap-3 px-4 sm:mb-3 md:px-8">
@@ -72,17 +70,23 @@ export const MovieRow = memo(function MovieRow({
           ref={scrollerRef}
           className="scrollbar-none flex snap-x gap-2.5 overflow-x-auto px-4 py-2 sm:gap-3 sm:py-3 md:gap-4 md:px-8"
         >
-          {showSkeletons
+          {loading
             ? Array.from({ length: 7 }).map((_, i) => (
                 <div key={i} className="w-[136px] shrink-0 sm:w-44 md:w-48">
                   <MovieCardSkeleton />
                 </div>
               ))
-            : list.map((m, idx) => (
-                <div key={m.id} className="w-[136px] shrink-0 snap-start sm:w-44 md:w-48">
-                  <MovieCard movie={m} priority={priority && idx < 4} />
-                </div>
-              ))}
+            : !visible
+              ? Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="w-[136px] shrink-0 sm:w-44 md:w-48">
+                    <div aria-hidden className="aspect-[2/3] w-full rounded-xl bg-muted/60" />
+                  </div>
+                ))
+              : list.map((m, idx) => (
+                  <div key={m.id} className="w-[136px] shrink-0 snap-start sm:w-44 md:w-48">
+                    <MovieCard movie={m} priority={priority && idx < 4} />
+                  </div>
+                ))}
         </div>
         <button
           type="button"

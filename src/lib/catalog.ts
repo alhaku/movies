@@ -157,6 +157,8 @@ export type HomepageCatalog = {
   recommended: Movie[];
   /** Movies dynamically grouped & sorted by YoCinema API categories/genres (most titles first). */
   categoryRows: GenreRow[];
+  /** Top VJs aggregated directly from cached catalog movies. */
+  topVjs?: Array<{ name: string; totalCount: number }>;
   totalCount: number;
 };
 
@@ -590,11 +592,45 @@ const CATALOG_QUERY_KEYS = [
   ["plans"],
 ] as const;
 
+const PREVIEW_CACHE_MAX = 120;
+const moviePreviewCache = new Map<string, Movie>();
+const seriesPreviewCache = new Map<string, SeriesCardItem>();
+
+/** Stores a slim Movie card in memory so clicking it renders MovieDetails / WatchMovie on frame 1 (0ms). */
+export function rememberMoviePreview(movie: Movie | null | undefined): void {
+  if (!movie?.slug) return;
+  if (moviePreviewCache.size >= PREVIEW_CACHE_MAX && !moviePreviewCache.has(movie.slug)) {
+    const oldest = moviePreviewCache.keys().next().value;
+    if (oldest) moviePreviewCache.delete(oldest);
+  }
+  moviePreviewCache.set(movie.slug, movie);
+}
+
+export function getMoviePreview(slug: string): Movie | undefined {
+  return moviePreviewCache.get(slug);
+}
+
+/** Stores a slim SeriesCardItem in memory so clicking it renders SeriesDetails on frame 1 (0ms). */
+export function rememberSeriesPreview(series: SeriesCardItem | null | undefined): void {
+  if (!series?.slug) return;
+  if (seriesPreviewCache.size >= PREVIEW_CACHE_MAX && !seriesPreviewCache.has(series.slug)) {
+    const oldest = seriesPreviewCache.keys().next().value;
+    if (oldest) seriesPreviewCache.delete(oldest);
+  }
+  seriesPreviewCache.set(series.slug, series);
+}
+
+export function getSeriesPreview(slug: string): SeriesCardItem | undefined {
+  return seriesPreviewCache.get(slug);
+}
+
 /**
  * Invalidates both the server-side catalog SWR cache (and mobile catalog ETag epoch)
  * and all browser TanStack Query catalog entries so admin edits appear immediately.
  */
 export async function invalidateCatalogClientAndServer(qc: QueryClient): Promise<void> {
+  moviePreviewCache.clear();
+  seriesPreviewCache.clear();
   await invalidateCatalogCacheFn().catch(() => {});
   await Promise.all(
     CATALOG_QUERY_KEYS.map((queryKey) => qc.invalidateQueries({ queryKey })),

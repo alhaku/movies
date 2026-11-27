@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Info, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { Movie } from "@/lib/catalog";
+import { rememberMoviePreview, type Movie } from "@/lib/catalog";
 import { buildImageCandidateUrls } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
@@ -32,6 +32,7 @@ export const Hero = memo(function Hero({
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [tabHidden, setTabHidden] = useState(false);
 
   // Keep index valid if the featured list changes length
   const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
@@ -45,14 +46,23 @@ export const Hero = memo(function Hero({
     [slides.length],
   );
 
-  // Automatically switch between featured movies every 10 seconds (pauses on hover/focus)
+  // Pause carousel rotation & image preloading while the browser tab is hidden
   useEffect(() => {
-    if (slides.length <= 1 || paused || autoRotateMs <= 0) return;
+    if (typeof document === "undefined") return;
+    const onVisibility = () => setTabHidden(document.hidden);
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // Automatically switch between featured movies every 10 seconds (pauses on hover/focus/hidden tab)
+  useEffect(() => {
+    if (slides.length <= 1 || paused || tabHidden || autoRotateMs <= 0) return;
     const timer = window.setInterval(() => {
       setActiveIndex((prev) => (prev + 1) % slides.length);
     }, autoRotateMs);
     return () => window.clearInterval(timer);
-  }, [slides.length, paused, autoRotateMs, safeIndex]);
+  }, [slides.length, paused, tabHidden, autoRotateMs]);
 
   const backdropUrl = activeMovie?.backdrop_url;
   const posterUrl = activeMovie?.poster_url;
@@ -68,7 +78,7 @@ export const Hero = memo(function Hero({
 
   // Preload the next featured movie's backdrop so the 10s switch is smooth and instant
   useEffect(() => {
-    if (slides.length <= 1) return;
+    if (slides.length <= 1 || tabHidden) return;
     const nextSlide = slides[(safeIndex + 1) % slides.length];
     if (!nextSlide) return;
     const nextCandidates = buildImageCandidateUrls([nextSlide.backdrop_url, nextSlide.poster_url]);
@@ -77,16 +87,9 @@ export const Hero = memo(function Hero({
     const img = new window.Image();
     img.referrerPolicy = "no-referrer";
     img.src = nextUrl;
-  }, [slides, safeIndex]);
+  }, [slides, safeIndex, tabHidden]);
 
   const src = candidates[srcIdx] ?? "";
-
-  // Warm the active featured movie's CDN redirect so clicking Watch Now starts immediately
-  useEffect(() => {
-    if (!activeMovie?.id) return;
-    const timer = window.setTimeout(() => warmMovieStream(activeMovie.id), 1200);
-    return () => window.clearTimeout(timer);
-  }, [activeMovie?.id]);
 
   if (!activeMovie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
 
@@ -149,15 +152,31 @@ export const Hero = memo(function Hero({
               <Link
                 to="/watch/$slug"
                 params={{ slug: activeMovie.slug }}
-                onPointerEnter={() => warmMovieStream(activeMovie.id)}
-                onFocus={() => warmMovieStream(activeMovie.id)}
-                onTouchStart={() => warmMovieStream(activeMovie.id)}
+                onPointerEnter={() => {
+                  rememberMoviePreview(activeMovie);
+                  warmMovieStream(activeMovie.id);
+                }}
+                onPointerDown={() => rememberMoviePreview(activeMovie)}
+                onFocus={() => {
+                  rememberMoviePreview(activeMovie);
+                  warmMovieStream(activeMovie.id);
+                }}
+                onTouchStart={() => {
+                  rememberMoviePreview(activeMovie);
+                  warmMovieStream(activeMovie.id);
+                }}
               >
                 <Play className="fill-current" /> Watch Now
               </Link>
             </Button>
             <Button asChild variant="glass" size="xl" className="w-full sm:w-auto">
-              <Link to="/movie/$slug" params={{ slug: activeMovie.slug }}>
+              <Link
+                to="/movie/$slug"
+                params={{ slug: activeMovie.slug }}
+                onPointerEnter={() => rememberMoviePreview(activeMovie)}
+                onPointerDown={() => rememberMoviePreview(activeMovie)}
+                onFocus={() => rememberMoviePreview(activeMovie)}
+              >
                 <Info /> More info
               </Link>
             </Button>
@@ -192,7 +211,7 @@ export const Hero = memo(function Hero({
                 type="button"
                 aria-label="Previous featured movie"
                 onClick={() => goTo(safeIndex - 1)}
-                className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background/60 text-foreground backdrop-blur transition-colors hover:border-primary/60 hover:bg-background/90"
+                className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background/80 text-foreground transition-colors hover:border-primary/60 hover:bg-background/95"
               >
                 <ChevronLeft className="size-4" />
               </button>
@@ -200,7 +219,7 @@ export const Hero = memo(function Hero({
                 type="button"
                 aria-label="Next featured movie"
                 onClick={() => goTo(safeIndex + 1)}
-                className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background/60 text-foreground backdrop-blur transition-colors hover:border-primary/60 hover:bg-background/90"
+                className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background/80 text-foreground transition-colors hover:border-primary/60 hover:bg-background/95"
               >
                 <ChevronRight className="size-4" />
               </button>

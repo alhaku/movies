@@ -196,21 +196,35 @@ function parseViewersCount(raw?: string | null): number {
   return Math.round(num);
 }
 
-async function detectMunowatchSchemaSupport(admin: SupabaseClient<Database>): Promise<{
+type MunowatchSchemaSupport = {
   hasColumns: boolean;
   hasLogsTable: boolean;
   hasChannelsTable: boolean;
-}> {
+};
+
+let cachedSchemaSupport: { value: MunowatchSchemaSupport; expiresAt: number } | null = null;
+
+async function detectMunowatchSchemaSupport(
+  admin: SupabaseClient<Database>,
+): Promise<MunowatchSchemaSupport> {
+  const bypassCache = typeof process !== "undefined" && Boolean(process.env["VITEST"]);
+  if (!bypassCache && cachedSchemaSupport && Date.now() < cachedSchemaSupport.expiresAt) {
+    return cachedSchemaSupport.value;
+  }
   const [colRes, logRes, chanRes] = await Promise.all([
     admin.from("movies").select("id, munowatch_id").limit(1),
     admin.from("munowatch_sync_logs").select("id").limit(1),
     admin.from("munowatch_live_channels").select("id").limit(1),
   ]);
-  return {
+  const value: MunowatchSchemaSupport = {
     hasColumns: !colRes.error,
     hasLogsTable: !logRes.error,
     hasChannelsTable: !chanRes.error,
   };
+  if (!bypassCache) {
+    cachedSchemaSupport = { value, expiresAt: Date.now() + 5 * 60_000 };
+  }
+  return value;
 }
 
 async function runPool<T>(
@@ -1595,6 +1609,18 @@ export async function importSingleMunowatchSeries(codeOrSlug: string): Promise<{
 }
 
 export async function getMunowatchAnalytics(): Promise<MunowatchAnalytics> {
+  const bypassCache = typeof process !== "undefined" && Boolean(process.env["VITEST"]);
+  if (bypassCache) {
+    return computeMunowatchAnalytics();
+  }
+  const { catalogCache } = await import("./cache.server");
+  return catalogCache.getOrLoad("munowatch:analytics:v1", () => computeMunowatchAnalytics(), {
+    ttlMs: 60_000,
+    staleTtlMs: 300_000,
+  });
+}
+
+async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const todayDate = new Date().toISOString().slice(0, 10);
   const intervalMinutes = getMunowatchSyncIntervalMinutes();

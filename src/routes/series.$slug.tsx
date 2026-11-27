@@ -2,7 +2,7 @@ import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Globe, Mic, Play, Star } from "lucide-react";
-import { seriesQuery } from "@/lib/catalog";
+import { getSeriesPreview, seriesQuery } from "@/lib/catalog";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
@@ -14,6 +14,13 @@ import { DownloadButton } from "@/components/ms/Premium";
 
 export const Route = createFileRoute("/series/$slug")({
   loader: async ({ context, params }) => {
+    if (typeof window !== "undefined") {
+      const cached =
+        context.queryClient.getQueryData(seriesQuery(params.slug).queryKey) ??
+        getSeriesPreview(params.slug);
+      void context.queryClient.prefetchQuery(seriesQuery(params.slug));
+      return cached ? { title: cached.title, description: cached.description } : null;
+    }
     const s = await context.queryClient.ensureQueryData(seriesQuery(params.slug));
     if (!s) throw notFound();
     return { title: s.title, description: s.description };
@@ -27,7 +34,7 @@ export const Route = createFileRoute("/series/$slug")({
           { property: "og:description", content: loaderData.description.slice(0, 155) },
           { property: "og:type", content: "video.tv_show" },
         ]
-      : [{ title: "Series unavailable — MovieStream" }, { name: "robots", content: "noindex" }],
+      : [{ title: "Series — MovieStream" }],
   }),
   pendingComponent: Spinner,
   component: SeriesDetails,
@@ -36,7 +43,25 @@ export const Route = createFileRoute("/series/$slug")({
 function SeriesDetails() {
   const { slug } = Route.useParams();
   const { user } = useAuth();
-  const { data: s } = useQuery(seriesQuery(slug));
+  const { data: s, isLoading } = useQuery({
+    ...seriesQuery(slug),
+    placeholderData: () => {
+      const preview = getSeriesPreview(slug);
+      if (!preview) return undefined;
+      return {
+        ...preview,
+        episodes: [],
+        cast_details: [],
+        crew: {},
+        imdb_rating_count: 0,
+        munowatch_id: null,
+        munowatch_series_code: null,
+        munowatch_synced_at: null,
+        updated_at: preview.created_at,
+        yocinema_synced_at: null,
+      };
+    },
+  });
   const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
 
   const epIds = useMemo(() => (s?.episodes ?? []).map((e) => e.id), [s]);
@@ -62,7 +87,20 @@ function SeriesDetails() {
     if (primaryEpisode?.id) warmEpisodeStream(primaryEpisode.id);
   }, [primaryEpisode?.id]);
 
-  if (!s) return <Spinner />;
+  if (isLoading && !s) return <Spinner />;
+  if (!s) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 px-4 pt-24 text-center">
+        <h1 className="font-display text-3xl sm:text-4xl">Series unavailable</h1>
+        <p className="max-w-md text-sm text-muted-foreground">
+          This series could not be found or is no longer available.
+        </p>
+        <Button asChild variant="hero">
+          <Link to="/series">Browse Series</Link>
+        </Button>
+      </div>
+    );
+  }
 
   const seasons = [...new Set(s.episodes.map((e) => e.season_number))].sort((a, b) => a - b);
   const activeSeason = selectedSeason && seasons.includes(selectedSeason) ? selectedSeason : seasons[0] ?? 1;

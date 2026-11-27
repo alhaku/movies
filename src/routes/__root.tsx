@@ -4,12 +4,13 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   useMatch,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
@@ -150,7 +151,24 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       ],
     };
   },
+  staleTime: Infinity,
   loader: async () => {
+    // On client navigations/invalidations, read the SSR-embedded runtime config synchronously (0ms, no HTTP round-trip)
+    if (typeof window !== "undefined") {
+      const w = window as unknown as {
+        __MOVIESTREAM_SUPABASE__?: { url?: string | null; publishableKey?: string | null };
+        __MOVIESTREAM_CDN__?: { origin?: string | null };
+      };
+      if (w.__MOVIESTREAM_SUPABASE__ || w.__MOVIESTREAM_CDN__) {
+        return {
+          publicSupabase: {
+            url: w.__MOVIESTREAM_SUPABASE__?.url ?? null,
+            publishableKey: w.__MOVIESTREAM_SUPABASE__?.publishableKey ?? null,
+          },
+          bunnyCdnOrigin: w.__MOVIESTREAM_CDN__?.origin ?? null,
+        };
+      }
+    }
     try {
       const publicConfig = await getPublicSupabaseRuntimeConfig();
       return {
@@ -209,6 +227,28 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+function NavigationProgressBar() {
+  const isLoading = useRouterState({ select: (s) => s.isLoading });
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
+
+  const active = hydrated && isLoading;
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`pointer-events-none fixed inset-x-0 top-0 z-[100] h-0.5 overflow-hidden transition-opacity duration-150 ${
+        active ? "opacity-100" : "opacity-0"
+      }`}
+    >
+      <div className={`h-full w-full origin-left bg-primary ${active ? "animate-nav-bar" : ""}`} />
+    </div>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
@@ -228,6 +268,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
+        <NavigationProgressBar />
         {!bare && <SiteHeader />}
         <main className="min-h-screen w-full overflow-x-clip">
           {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}

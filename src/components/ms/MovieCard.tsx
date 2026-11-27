@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Film, Play, Star } from "lucide-react";
-import type { Movie } from "@/lib/catalog";
+import { rememberMoviePreview, type Movie } from "@/lib/catalog";
 import { buildImageCandidateUrls } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -95,8 +95,11 @@ export const MovieCard = memo(function MovieCard({
     <Link
       to="/movie/$slug"
       params={{ slug: movie.slug }}
+      onPointerEnter={() => rememberMoviePreview(movie)}
+      onPointerDown={() => rememberMoviePreview(movie)}
+      onFocus={() => rememberMoviePreview(movie)}
       className={cn(
-        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card outline-none ring-primary transition-transform duration-300 sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
+        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-md outline-none ring-primary transition-transform duration-200 active:scale-[0.98] sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
         className,
       )}
     >
@@ -139,7 +142,7 @@ export const MovieCard = memo(function MovieCard({
           {movie.release_year}
           {movie.country ? ` · ${movie.country}` : ""}
         </p>
-        <div className="hidden grid-rows-[0fr] transition-all duration-300 group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] sm:grid">
+        <div className="hidden grid-rows-[0fr] transition-[grid-template-rows] duration-300 group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] sm:grid">
           <div className="overflow-hidden">
             <p className="mt-2 line-clamp-2 text-xs text-foreground/80">{movie.description}</p>
             <p className="mt-1 text-[11px] text-muted-foreground">

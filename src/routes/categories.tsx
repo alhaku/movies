@@ -7,6 +7,10 @@ import { PageHeader } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/categories")({
   loader: async ({ context }) => {
+    if (typeof window !== "undefined") {
+      void context.queryClient.prefetchQuery(catalogSummaryQuery());
+      return;
+    }
     await context.queryClient.ensureQueryData(catalogSummaryQuery()).catch(() => null);
   },
   head: () => ({
@@ -42,7 +46,7 @@ function Tile({
     <Link
       to="/search"
       search={search}
-      className="group relative block aspect-video overflow-hidden rounded-xl bg-muted shadow-card"
+      className="group relative block aspect-video overflow-hidden rounded-xl bg-muted shadow-md transition-transform duration-200 active:scale-[0.98]"
     >
       {image && (
         <img
@@ -56,7 +60,7 @@ function Tile({
               e.currentTarget.style.display = "none";
             }
           }}
-          className="size-full object-cover opacity-60 transition-all duration-500 sm:group-hover:scale-110 group-hover:opacity-80"
+          className="size-full object-cover opacity-60 transition-[transform,opacity] duration-300 sm:group-hover:scale-105 group-hover:opacity-80"
         />
       )}
       <div className="absolute inset-0 bg-card-fade" />

@@ -151,6 +151,23 @@ export function VideoPlayer({
   isActuallyPlayingRef.current = actuallyPlaying;
   const isFreePreviewRef = useRef(isFreePreview);
   isFreePreviewRef.current = isFreePreview;
+  const showUiRef = useRef(showUi);
+  showUiRef.current = showUi;
+  const lastUiTimeUpdateRef = useRef(0);
+  const lastBufferedRef = useRef(0);
+
+  // Sync displayed playback clock immediately whenever player controls are revealed
+  useEffect(() => {
+    if (!showUi) return;
+    const v = video.current;
+    if (!v) return;
+    setTime(v.currentTime);
+    if (v.buffered.length) {
+      const end = v.buffered.end(v.buffered.length - 1);
+      lastBufferedRef.current = end;
+      setBuffered(end);
+    }
+  }, [showUi]);
 
   // Lock page scroll while the player is mounted or in fullscreen/pseudo-fullscreen so mobile pages never scroll behind it
   useEffect(() => {
@@ -906,8 +923,19 @@ export function VideoPlayer({
             }
           }
           lastKnownTimeRef.current = v.currentTime;
-          setTime(v.currentTime);
-          if (v.buffered.length) setBuffered(v.buffered.end(v.buffered.length - 1));
+          const now = Date.now();
+          const minIntervalMs = showUiRef.current ? 400 : 1000;
+          if (now - lastUiTimeUpdateRef.current >= minIntervalMs) {
+            lastUiTimeUpdateRef.current = now;
+            setTime(v.currentTime);
+            if (v.buffered.length) {
+              const end = v.buffered.end(v.buffered.length - 1);
+              if (Math.abs(end - lastBufferedRef.current) >= 1) {
+                lastBufferedRef.current = end;
+                setBuffered(end);
+              }
+            }
+          }
           if (next?.episodeId && Number.isFinite(v.duration) && v.duration > 0 && v.duration - v.currentTime <= 90) {
             warmEpisodeStream(next.episodeId);
           }
@@ -970,9 +998,9 @@ export function VideoPlayer({
             aria-live="polite"
             aria-busy="true"
             data-testid="player-buffering-indicator"
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/35 backdrop-blur-[1.5px]"
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/40"
           >
-            <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/75 px-6 py-4 shadow-card backdrop-blur-md">
+            <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/85 px-6 py-4 shadow-lg">
               <div className="relative flex size-11 items-center justify-center">
                 <div className="absolute inset-0 rounded-full border-[3px] border-white/15" />
                 <div className="size-full animate-spin rounded-full border-[3px] border-transparent border-t-primary border-r-primary/60" />
@@ -1061,7 +1089,7 @@ export function VideoPlayer({
       )}
 
       {locked && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/85 p-4 backdrop-blur-md sm:p-6">
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/92 p-4 sm:p-6">
           <SubscriptionRequiredModal
             title={title}
             backTo={backTo}

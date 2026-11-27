@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { Globe, Mic, Play, Star, User } from "lucide-react";
-import { movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
+import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
@@ -18,6 +18,13 @@ import { DownloadButton } from "@/components/ms/Premium";
 
 export const Route = createFileRoute("/movie/$slug")({
   loader: async ({ context, params }) => {
+    if (typeof window !== "undefined") {
+      const cached =
+        context.queryClient.getQueryData(movieQuery(params.slug).queryKey) ??
+        getMoviePreview(params.slug);
+      void context.queryClient.prefetchQuery(movieQuery(params.slug));
+      return cached ? { title: cached.title, description: cached.description } : null;
+    }
     const movie = await context.queryClient.ensureQueryData(movieQuery(params.slug));
     if (!movie) throw notFound();
     return { title: movie.title, description: movie.description };
@@ -31,7 +38,7 @@ export const Route = createFileRoute("/movie/$slug")({
           { property: "og:description", content: loaderData.description.slice(0, 155) },
           { property: "og:type", content: "video.movie" },
         ]
-      : [{ title: "Movie unavailable — MovieStream" }, { name: "robots", content: "noindex" }],
+      : [{ title: "MovieStream — Watch Movies Online" }],
   }),
   pendingComponent: Spinner,
   component: MovieDetails,
@@ -39,7 +46,10 @@ export const Route = createFileRoute("/movie/$slug")({
 
 function MovieDetails() {
   const { slug } = Route.useParams();
-  const { data: movie } = useQuery(movieQuery(slug));
+  const { data: movie, isLoading } = useQuery({
+    ...movieQuery(slug),
+    placeholderData: () => getMoviePreview(slug),
+  });
   const fetchRelated = useServerFn(getYocinemaRelatedTitles);
   const fetchCast = useServerFn(getYocinemaCastProfile);
   const [selectedCast, setSelectedCast] = useState<CastDetail | null>(null);
@@ -73,7 +83,20 @@ function MovieDetails() {
     if (movie?.id) warmMovieStream(movie.id);
   }, [movie?.id]);
 
-  if (!movie) return <Spinner />;
+  if (isLoading && !movie) return <Spinner />;
+  if (!movie) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 px-4 pt-24 text-center">
+        <h1 className="font-display text-3xl sm:text-4xl">Movie unavailable</h1>
+        <p className="max-w-md text-sm text-muted-foreground">
+          This movie could not be found or is no longer available.
+        </p>
+        <Button asChild variant="hero">
+          <Link to="/movies">Browse Movies</Link>
+        </Button>
+      </div>
+    );
+  }
 
   const directors = movie.crew?.directors ?? [];
   const writers = movie.crew?.writers ?? [];

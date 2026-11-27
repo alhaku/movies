@@ -10,6 +10,13 @@ import { PromoRedeemForm } from "@/components/ms/PromoRedeemForm";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/plans")({
+  loader: async ({ context }) => {
+    if (typeof window !== "undefined") {
+      void context.queryClient.prefetchQuery(plansQuery());
+      return;
+    }
+    await context.queryClient.ensureQueryData(plansQuery()).catch(() => null);
+  },
   head: () => ({
     meta: [
       { title: "Subscription Plans in UGX — MovieStream" },

@@ -1,6 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
 import { Mic2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Hero } from "@/components/ms/Hero";
@@ -11,7 +10,6 @@ import {
   MOVIE_CARD_SELECT,
   type HomepageCatalog,
 } from "@/lib/catalog";
-import { getMunowatchPublicShowcase } from "@/lib/munowatch.functions";
 import { useAuth } from "@/hooks/use-auth";
 
 const EMPTY_HOME: HomepageCatalog = {
@@ -32,7 +30,11 @@ const EMPTY_HOME: HomepageCatalog = {
 
 export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
-    // Prefetch SWR-cached slim homepage payload during SSR/navigation for instant first paint
+    if (typeof window !== "undefined") {
+      void context.queryClient.prefetchQuery(homepageCatalogQuery());
+      return;
+    }
+    // Prefetch SWR-cached slim homepage payload during SSR for instant first paint
     await context.queryClient.ensureQueryData(homepageCatalogQuery()).catch(() => null);
   },
   head: () => ({
@@ -81,13 +83,6 @@ function useContinueWatching() {
 
 function Home() {
   const { data, isLoading } = useQuery(homepageCatalogQuery());
-  const fetchShowcase = useServerFn(getMunowatchPublicShowcase);
-  const { data: showcase } = useQuery({
-    queryKey: ["munowatch-public-showcase"],
-    queryFn: () => fetchShowcase(),
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  });
   const rows: HomepageCatalog =
     data && typeof data === "object" && !Array.isArray(data)
       ? { ...EMPTY_HOME, ...data }
@@ -107,7 +102,7 @@ function Home() {
       : [rows.featured, ...rows.trending.slice(0, 5)].filter((m): m is NonNullable<typeof m> =>
           Boolean(m),
         );
-  const topVjs = showcase?.vjs?.slice(0, 14) ?? [];
+  const topVjs = rows.topVjs?.slice(0, 14) ?? [];
 
   return (
     <div>

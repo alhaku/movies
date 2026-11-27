@@ -59,7 +59,10 @@ export function SiteHeader() {
   const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
 
   useEffect(() => {
-    const on = () => setScrolled(window.scrollY > 20);
+    const on = () => {
+      const next = window.scrollY > 20;
+      setScrolled((prev) => (prev === next ? prev : next));
+    };
     on();
     window.addEventListener("scroll", on, { passive: true });
     return () => window.removeEventListener("scroll", on);
@@ -81,9 +84,9 @@ export function SiteHeader() {
   return (
     <header
       className={cn(
-        "fixed inset-x-0 top-0 z-50 transition-all duration-300",
+        "fixed inset-x-0 top-0 z-50 transition-colors duration-200",
         scrolled
-          ? "border-b border-border bg-background/95 backdrop-blur-xl"
+          ? "border-b border-border bg-background/95 md:backdrop-blur-sm"
           : "bg-gradient-to-b from-background/95 to-transparent",
       )}
     >

@@ -181,11 +181,15 @@ class AppViewModel(
                     )
                 }
             }
+            val hasCachedCatalog = cachedCatalog != null
+            var cachedAccountLoaded = false
             if (repository.isLoggedIn()) {
                 val cachedAccount = repository.loadCachedAccount()
                 if (cachedAccount != null) {
+                    cachedAccountLoaded = true
                     _uiState.update {
                         it.copy(
+                            isAuthenticated = true,
                             account = cachedAccount,
                             watchlistIds = cachedAccount.watchlist.map { w -> w.movieId }.toSet()
                         )
@@ -193,35 +197,44 @@ class AppViewModel(
                 }
             }
 
-            // 2. Sync live data from Movie Stream backend
+            // 2. Sync live data from Movie Stream backend without blocking warm startup
             val catalogJob = launch { refreshCatalog() }
-            var loggedIn = false
+            var loggedIn = cachedAccountLoaded
             if (repository.isLoggedIn()) {
-                val accRes = repository.loadAccount()
-                if (accRes.isSuccess) {
-                    val acc = accRes.getOrThrow()
-                    loggedIn = true
-                    _uiState.update {
-                        it.copy(
-                            isAuthenticated = true,
-                            account = acc,
-                            watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
-                        )
-                    }
-                } else {
-                    if (!repository.isLoggedIn()) {
-                        loggedIn = false
+                val syncAccount: suspend () -> Boolean = {
+                    val accRes = repository.loadAccount()
+                    if (accRes.isSuccess) {
+                        val acc = accRes.getOrThrow()
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticated = true,
+                                account = acc,
+                                watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
+                            )
+                        }
+                        true
+                    } else if (!repository.isLoggedIn()) {
+                        _uiState.update { it.copy(isAuthenticated = false) }
+                        false
                     } else if (repository.loadCachedAccount() != null) {
-                        loggedIn = true
+                        true
                     } else {
                         tokenStore.clearSession()
+                        _uiState.update { it.copy(isAuthenticated = false) }
+                        false
                     }
+                }
+                if (cachedAccountLoaded) {
+                    launch { syncAccount() }
+                } else {
+                    loggedIn = syncAccount()
                 }
             }
             refreshDownloads()
             launch { checkForAppUpdate(manual = false) }
-            catalogJob.join()
-            delay(450)
+            if (!hasCachedCatalog) {
+                catalogJob.join()
+            }
             _uiState.update { it.copy(isBooting = false, isAuthenticated = loggedIn) }
             onComplete(loggedIn)
         }

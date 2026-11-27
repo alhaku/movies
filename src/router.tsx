@@ -35,7 +35,10 @@ export const getRouter = () => {
     scrollRestoration: true,
     // Instant route & loader preloading on hover/touch intent
     defaultPreload: "intent",
-    defaultPreloadDelay: 80,
+    defaultPreloadDelay: 25,
+    // Show pending feedback promptly instead of waiting 1000ms
+    defaultPendingMs: 120,
+    defaultPendingMinMs: 180,
     // Lets Query own freshness; set caching defaults on the QueryClient, not the router.
     defaultPreloadStaleTime: 0,
   });

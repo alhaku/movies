@@ -1,10 +1,44 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { MovieBrowser, type BrowseFilters } from "@/components/ms/MovieBrowser";
 import { PageHeader } from "@/components/ms/PageHeader";
+import { fetchCatalogSearch } from "@/lib/catalog.functions";
 import { clean, parseBrowseSearch } from "@/lib/search-params";
 
 export const Route = createFileRoute("/movies")({
   validateSearch: (s: Record<string, unknown>): BrowseFilters => parseBrowseSearch(s),
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) => {
+    if (typeof window === "undefined") return;
+    void context.queryClient.prefetchInfiniteQuery({
+      queryKey: [
+        "catalog-search-infinite",
+        "movie",
+        deps.q ?? "",
+        deps.genre ?? "",
+        deps.category ?? "",
+        deps.year ?? "",
+        deps.vj ?? "",
+        deps.sort ?? "relevance",
+      ],
+      initialPageParam: 1,
+      staleTime: 1000 * 60 * 2,
+      queryFn: ({ pageParam }) =>
+        fetchCatalogSearch({
+          data: {
+            q: deps.q,
+            type: "movie",
+            genre: deps.genre,
+            category: deps.category,
+            year: deps.year,
+            vj: deps.vj,
+            sort: deps.sort,
+            page: pageParam,
+            limit: 24,
+          },
+        }),
+      getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
+    });
+  },
   head: () => ({
     meta: [
       { title: "All Movies — MovieStream" },

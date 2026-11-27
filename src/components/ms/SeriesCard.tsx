@@ -1,7 +1,7 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Film, Play, Star, Tv } from "lucide-react";
-import type { SeriesCardItem } from "@/lib/catalog";
+import { rememberSeriesPreview, type SeriesCardItem } from "@/lib/catalog";
 import { buildImageCandidateUrls } from "@/lib/cdn";
 import { cn } from "@/lib/utils";
 
@@ -21,6 +21,7 @@ export const SeriesCard = memo(function SeriesCard({
     return buildImageCandidateUrls([series.poster_url, coverProxy, series.backdrop_url]);
   }, [series.poster_url, series.yocinema_id, series.backdrop_url]);
 
+  const imgRef = useRef<HTMLImageElement>(null);
   const [idx, setIdx] = useState(0);
   const [imgLoaded, setImgLoaded] = useState(false);
 
@@ -31,18 +32,34 @@ export const SeriesCard = memo(function SeriesCard({
 
   const src = candidates[idx] ?? null;
 
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img || !src) return;
+    if (img.complete) {
+      if (img.naturalWidth > 0) {
+        setImgLoaded(true);
+      } else {
+        setIdx((n) => n + 1);
+      }
+    }
+  }, [src]);
+
   return (
     <Link
       to="/series/$slug"
       params={{ slug: series.slug }}
+      onPointerEnter={() => rememberSeriesPreview(series)}
+      onPointerDown={() => rememberSeriesPreview(series)}
+      onFocus={() => rememberSeriesPreview(series)}
       className={cn(
-        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-card outline-none ring-primary transition-transform duration-300 sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
+        "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-md outline-none ring-primary transition-transform duration-200 active:scale-[0.98] sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
         className,
       )}
     >
       {!imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
       {src ? (
         <img
+          ref={imgRef}
           src={src}
           alt={series.title}
           loading={priority ? "eager" : "lazy"}
@@ -84,7 +101,7 @@ export const SeriesCard = memo(function SeriesCard({
             {series.episode_count > 0 ? ` · ${series.episode_count} eps` : ""}
           </span>
         </p>
-        <div className="hidden grid-rows-[0fr] transition-all duration-300 group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] sm:grid">
+        <div className="hidden grid-rows-[0fr] transition-[grid-template-rows] duration-300 group-hover:grid-rows-[1fr] group-focus-visible:grid-rows-[1fr] sm:grid">
           <div className="overflow-hidden">
             {series.description && (
               <p className="mt-2 line-clamp-2 text-xs text-foreground/80">{series.description}</p>

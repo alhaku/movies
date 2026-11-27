@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { movieQuery } from "@/lib/catalog";
+import { getMoviePreview, movieQuery } from "@/lib/catalog";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
@@ -10,8 +10,8 @@ import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
-  loader: async ({ context, params }) => {
-    await context.queryClient.ensureQueryData(movieQuery(params.slug)).catch(() => null);
+  loader: ({ context, params }) => {
+    void context.queryClient.prefetchQuery(movieQuery(params.slug));
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
   component: WatchMovie,
@@ -22,7 +22,10 @@ function WatchMovie() {
   const { userId } = Route.useRouteContext();
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
-  const { data: movie, isLoading } = useQuery(movieQuery(slug));
+  const { data: movie, isLoading } = useQuery({
+    ...movieQuery(slug),
+    placeholderData: () => getMoviePreview(slug),
+  });
   const stream = useQuery({
     queryKey: ["stream", slug],
     staleTime: 0,

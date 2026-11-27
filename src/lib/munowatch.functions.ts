@@ -68,17 +68,21 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
 
     const [upstream, localMoviesRes, localSeriesRes] = await Promise.all([
       searchMunowatch(data.query, data.type ?? "all"),
-      supabaseAdmin.from("movies").select("id, slug, title, munowatch_id").limit(1000),
-      supabaseAdmin
-        .from("series")
-        .select("id, slug, title, munowatch_id, munowatch_series_code")
-        .limit(1000),
+      supabaseAdmin.from("movies").select("*").limit(1000),
+      supabaseAdmin.from("series").select("*").limit(1000),
     ]);
+
+    const extractMwIdFromSlug = (slug: string | null | undefined): string | null => {
+      if (!slug) return null;
+      const m = slug.match(/-mw-(\d+)$/i);
+      return m?.[1] ?? null;
+    };
 
     const movieSlugByMuno = new Map<string, string>();
     for (const m of localMoviesRes.data ?? []) {
-      const mid = (m as { munowatch_id?: string | null }).munowatch_id;
-      if (mid) movieSlugByMuno.set(String(mid), m.slug);
+      const row = m as { slug: string; munowatch_id?: string | null };
+      const mid = row.munowatch_id ? String(row.munowatch_id) : extractMwIdFromSlug(row.slug);
+      if (mid) movieSlugByMuno.set(mid, row.slug);
     }
 
     const seriesSlugByCode = new Map<string, string>();
@@ -88,9 +92,11 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
         munowatch_id?: string | null;
         munowatch_series_code?: string | null;
       };
-      if (row.munowatch_id) seriesSlugByCode.set(String(row.munowatch_id), row.slug);
-      if (row.munowatch_series_code)
+      const mid = row.munowatch_id ? String(row.munowatch_id) : extractMwIdFromSlug(row.slug);
+      if (mid) seriesSlugByCode.set(mid, row.slug);
+      if (row.munowatch_series_code) {
         seriesSlugByCode.set(String(row.munowatch_series_code), row.slug);
+      }
     }
 
     const movies = [...(upstream.movies ?? []), ...(upstream.items ?? [])].map((m) => ({
@@ -195,12 +201,15 @@ export const getChannelStreamFn = createServerFn({ method: "POST" })
     };
   });
 
-/** Syncs the latest Live TV channels immediately from upstream Munowatch and refreshes the public showcase cache. */
-export const syncLiveChannelsNowFn = createServerFn({ method: "POST" }).handler(async () => {
-  const { getSyncedMunowatchChannels } = await import("./munowatch-sync.server");
-  const channels = await getSyncedMunowatchChannels(undefined, { forceRefresh: true });
-  return { ok: true as const, count: channels.length, channels };
-});
+/** Admin: syncs the latest Live TV channels immediately from upstream Munowatch and refreshes the public showcase cache. */
+export const syncLiveChannelsNowFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await assertAdmin(context);
+    const { getSyncedMunowatchChannels } = await import("./munowatch-sync.server");
+    const channels = await getSyncedMunowatchChannels(undefined, { forceRefresh: true });
+    return { ok: true as const, count: channels.length, channels };
+  });
 
 /** Admin: full Munowatch dashboard analytics, auto-sync status, endpoints diagnostics, and logs. */
 export const getMunowatchAdminDashboard = createServerFn({ method: "POST" })
