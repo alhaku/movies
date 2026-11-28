@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Film, Play, Star, Tv } from "lucide-react";
 import { rememberSeriesPreview, type SeriesCardItem } from "@/lib/catalog";
@@ -49,14 +49,14 @@ export const SeriesCard = memo(function SeriesCard({
   );
   const src = responsiveImg?.src || null;
 
-  const handleImgError = () => {
+  const handleImgError = useCallback(() => {
     if (responsiveImg?.src.startsWith("/cdn-cgi/image/") && !cfBypassed) {
       markCloudflareImageResizingFailed();
       setCfBypassed(true);
       return;
     }
     setIdx((n) => n + 1);
-  };
+  }, [responsiveImg?.src, cfBypassed]);
 
   const { ref: cardRef, isInView } = useViewportPrefetch<HTMLAnchorElement>({
     priority,
@@ -76,7 +76,7 @@ export const SeriesCard = memo(function SeriesCard({
         handleImgError();
       }
     }
-  }, [isInView, src]);
+  }, [isInView, src, handleImgError]);
 
   return (
     <Link

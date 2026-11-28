@@ -327,7 +327,11 @@ function BunnyStreamSection({
     if (config.defaultLibraryId && config.defaultLibraryId !== effectiveLibraryId) return;
     let stop = false;
     let notified = false;
+    let attempts = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
+      if (stop) return;
+      attempts++;
       try {
         const s = await fetchStatus({
           data: { videoId: effectiveVideoId, libraryId: effectiveLibraryId },
@@ -338,8 +342,8 @@ function BunnyStreamSection({
           notified = true;
           onReady?.(s);
         }
-        if (s.status !== "finished" && s.status !== "error") {
-          setTimeout(tick, 5000);
+        if (s.status !== "finished" && s.status !== "error" && attempts < 120) {
+          timerId = setTimeout(tick, 5000);
         }
       } catch {
         // Admin can still use Test availability for external/read-only Bunny libraries
@@ -348,6 +352,7 @@ function BunnyStreamSection({
     void tick();
     return () => {
       stop = true;
+      if (timerId !== null) clearTimeout(timerId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveVideoId, effectiveLibraryId, pct, config?.uploadConfigured]);

@@ -36,6 +36,7 @@ import { PremiumCrown, usePremium } from "./Premium";
 import { supabase } from "@/integrations/supabase/client";
 import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
 import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
+import { withAuthTimeout } from "@/lib/auth-guard";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -71,14 +72,33 @@ export function SiteHeader() {
   async function signOut() {
     try {
       const deviceId = await getOrCreateWebDeviceId();
-      await revokeDeviceFn({ data: { deviceId } }).catch(() => {});
+      await withAuthTimeout(revokeDeviceFn({ data: { deviceId } }).catch(() => null), 2500, null);
     } catch {
       // ignore
     }
-    await qc.cancelQueries();
-    qc.clear();
-    await supabase.auth.signOut();
-    navigate({ to: "/auth", replace: true });
+    const userKeys = new Set([
+      "continue",
+      "profile",
+      "payments",
+      "history",
+      "watchlist",
+      "watchlist-has",
+      "subscription",
+      "promo-status",
+      "viewing-access",
+      "is-admin",
+      "stream",
+      "stream-ep",
+      "series-history",
+      "my-devices",
+      "my-referral-summary",
+    ]);
+    qc.removeQueries({
+      predicate: (q) =>
+        Array.isArray(q.queryKey) && typeof q.queryKey[0] === "string" && userKeys.has(q.queryKey[0]),
+    });
+    await withAuthTimeout(supabase.auth.signOut().catch(() => null), 3000, null);
+    void navigate({ to: "/auth", replace: true });
   }
 
   return (

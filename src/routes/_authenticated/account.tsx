@@ -20,6 +20,17 @@ import { PromoRedeemForm } from "@/components/ms/PromoRedeemForm";
 import { ReferAndEarnPanel } from "@/components/ms/ReferAndEarnPanel";
 import { MyDevicesPanel } from "@/components/ms/MyDevicesPanel";
 import { useSubscription } from "@/hooks/use-auth";
+import { withAuthTimeout } from "@/lib/auth-guard";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -69,6 +80,8 @@ function Account() {
       : 0;
   const cancelled = activePaid && Boolean(paidSub?.cancelledAt ?? sub?.cancelled_at);
   const [showPromoBox, setShowPromoBox] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
   const cancelFn = useServerFn(cancelSubscription);
   const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
   const cancel = useMutation({
@@ -114,6 +127,7 @@ function Account() {
 
   async function changePassword(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (changingPassword) return;
     const formEl = e.currentTarget;
     const f = new FormData(formEl);
     const current = String(f.get("current") ?? "");
@@ -125,31 +139,56 @@ function Account() {
     if (password === current) return fail("New password must be different from your current password");
     if (password !== confirm) return fail("Passwords don't match");
 
-    const userEmail = profile.data?.email || (await supabase.auth.getUser()).data.user?.email;
-    if (!userEmail) return fail("Could not verify your account email.");
+    setChangingPassword(true);
+    try {
+      const userEmail = profile.data?.email || (await supabase.auth.getUser()).data.user?.email;
+      if (!userEmail) return fail("Could not verify your account email.");
 
-    // Verify current password before changing credentials
-    const reauth = await supabase.auth.signInWithPassword({ email: userEmail, password: current });
-    if (reauth.error) return fail("Current password is incorrect");
+      // Verify current password before changing credentials
+      const reauth = await supabase.auth.signInWithPassword({ email: userEmail, password: current });
+      if (reauth.error) return fail("Current password is incorrect");
 
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) return fail(error.message);
-    await supabase.auth.signOut({ scope: "others" }).catch(() => {});
-    toast.success("Password changed. Other active sessions were signed out.");
-    formEl.reset();
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) return fail(error.message);
+      await supabase.auth.signOut({ scope: "others" }).catch(() => {});
+      toast.success("Password changed. Other active sessions were signed out.");
+      formEl.reset();
+    } catch (err) {
+      fail(err instanceof Error ? err.message : "Could not update password. Please try again.");
+    } finally {
+      setChangingPassword(false);
+    }
   }
 
   async function logout() {
     try {
       const deviceId = await getOrCreateWebDeviceId();
-      await revokeDeviceFn({ data: { deviceId } }).catch(() => {});
+      await withAuthTimeout(revokeDeviceFn({ data: { deviceId } }).catch(() => null), 2500, null);
     } catch {
       // ignore
     }
-    await qc.cancelQueries();
-    qc.clear();
-    await supabase.auth.signOut();
-    navigate({ to: "/auth", replace: true });
+    const userKeys = new Set([
+      "continue",
+      "profile",
+      "payments",
+      "history",
+      "watchlist",
+      "watchlist-has",
+      "subscription",
+      "promo-status",
+      "viewing-access",
+      "is-admin",
+      "stream",
+      "stream-ep",
+      "series-history",
+      "my-devices",
+      "my-referral-summary",
+    ]);
+    qc.removeQueries({
+      predicate: (q) => Array.isArray(q.queryKey) && typeof q.queryKey[0] === "string" && userKeys.has(q.queryKey[0]),
+    });
+    await withAuthTimeout(supabase.auth.signOut().catch(() => null), 3000, null);
+    void navigate({ to: "/auth", replace: true });
   }
 
   const continueList = (history.data ?? []).filter((h) => h.duration_seconds === 0 || h.position_seconds < h.duration_seconds - 30);
@@ -325,13 +364,10 @@ function Account() {
             </Button>
             {activePaid && !cancelled && (
               <Button
+                type="button"
                 variant="ghost"
                 disabled={cancel.isPending}
-                onClick={() => {
-                  if (confirm("Cancel your subscription? You keep premium until it expires.")) {
-                    cancel.mutate();
-                  }
-                }}
+                onClick={() => setConfirmCancelOpen(true)}
               >
                 Cancel subscription
               </Button>
@@ -435,12 +471,19 @@ function Account() {
         <TabsContent value="history">
           {(history.data ?? []).length === 0 ? <Empty text="No watch history yet." /> : (
             <ul className="divide-y divide-border rounded-xl border border-border">
-              {history.data!.map((h) => (
-                <li key={h.id} className="flex flex-col gap-1 p-3.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4">
-                  <span className="min-w-0 font-medium">{h.movies ? (h.movies as { title: string }).title : `${h.episodes?.series?.title} — S${h.episodes?.season_number} E${h.episodes?.episode_number} ${h.episodes?.title}`}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{formatDateTime(h.updated_at)}</span>
-                </li>
-              ))}
+              {history.data!.map((h) => {
+                const label = h.movies
+                  ? (h.movies as { title: string }).title
+                  : h.episodes
+                    ? `${h.episodes.series?.title ?? "Series"} — S${h.episodes.season_number} E${h.episodes.episode_number} ${h.episodes.title}`
+                    : "Removed title";
+                return (
+                  <li key={h.id} className="flex flex-col gap-1 p-3.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4">
+                    <span className="min-w-0 font-medium">{label}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{formatDateTime(h.updated_at)}</span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </TabsContent>
@@ -488,11 +531,36 @@ function Account() {
               <div className="space-y-1.5"><Label htmlFor="cur">Current password</Label><PasswordInput id="cur" name="current" required /></div>
               <div className="space-y-1.5"><Label htmlFor="np">New password</Label><PasswordInput id="np" name="password" required minLength={8} /></div>
               <div className="space-y-1.5"><Label htmlFor="cp">Confirm new password</Label><PasswordInput id="cp" name="confirm" required minLength={8} /></div>
-              <Button type="submit" variant="hero" className="w-full sm:w-auto">Update password</Button>
+              <Button type="submit" variant="hero" className="w-full sm:w-auto" disabled={changingPassword}>
+                {changingPassword ? "Updating…" : "Update password"}
+              </Button>
             </form>
           </div>
         </TabsContent>
       </Tabs>
+
+      <AlertDialog open={confirmCancelOpen} onOpenChange={setConfirmCancelOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cancel your subscription?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You will keep full premium access until your current billing period expires.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cancel.isPending}>Keep plan</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={cancel.isPending}
+              onClick={() => {
+                setConfirmCancelOpen(false);
+                cancel.mutate();
+              }}
+            >
+              Cancel subscription
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

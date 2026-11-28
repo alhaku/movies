@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CheckCircle2, Loader2, Smartphone, Ticket, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -39,20 +39,29 @@ function Checkout() {
     queryFn: async () => (await supabase.from("profiles").select("*").eq("id", userId).maybeSingle()).data,
   });
   const [phone, setPhone] = useState("");
+  const prefilledPhoneRef = useRef(false);
+  const submitLockRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
-  useEffect(() => { if (profile?.phone && !phone) setPhone(profile.phone); }, [profile, phone]);
+  useEffect(() => {
+    if (profile?.phone && !prefilledPhoneRef.current) {
+      prefilledPhoneRef.current = true;
+      setPhone((curr) => curr || profile.phone);
+    }
+  }, [profile]);
 
   // Poll the server (which re-verifies with MarzPay) while pending
   useEffect(() => {
     if (phase.kind !== "pending") return;
     let stop = false;
     let tries = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
       if (stop) return;
       tries++;
       try {
         const r = await check({ data: { paymentId: phase.paymentId } });
+        if (stop) return;
         if (r.status === "successful") {
           setPhase({ kind: "success" });
           void qc.invalidateQueries({ queryKey: ["subscription"] });
@@ -62,12 +71,29 @@ function Checkout() {
           void qc.invalidateQueries({ queryKey: ["viewing-access"] });
           return;
         }
-        if (r.status === "failed") { setPhase({ kind: "failed", reason: r.reason }); return; }
-      } catch { /* keep waiting */ }
-      if (tries < 60) setTimeout(tick, 5000);
+        if (r.status === "failed") {
+          setPhase({ kind: "failed", reason: r.reason });
+          return;
+        }
+      } catch {
+        /* keep waiting */
+      }
+      if (stop) return;
+      if (tries < 60) {
+        timerId = setTimeout(tick, 5000);
+      } else {
+        setPhase({
+          kind: "failed",
+          reason:
+            "Payment confirmation timed out. If you approved the prompt on your phone, check My Account → Payments before retrying.",
+        });
+      }
     };
-    const t = setTimeout(tick, 4000);
-    return () => { stop = true; clearTimeout(t); };
+    timerId = setTimeout(tick, 4000);
+    return () => {
+      stop = true;
+      if (timerId !== null) clearTimeout(timerId);
+    };
   }, [phase, check, qc]);
 
   if (isLoading) return <Spinner />;
@@ -80,6 +106,8 @@ function Checkout() {
 
   async function pay(e: FormEvent) {
     e.preventDefault();
+    if (submitLockRef.current || busy) return;
+    submitLockRef.current = true;
     setBusy(true);
     try {
       const r = await start({ data: { planCode: plan!.code, phone } });
@@ -87,6 +115,7 @@ function Checkout() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Payment could not be started");
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   }
@@ -133,6 +162,9 @@ function Checkout() {
             <Loader2 className="mx-auto size-14 animate-spin text-primary" />
             <h2 className="text-3xl">Payment pending</h2>
             <p className="text-sm text-muted-foreground">Check your phone and enter your mobile money PIN to approve {formatUGX(effectiveAmountUgx)}. This page updates automatically.</p>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setPhase({ kind: "form" })}>
+              Use a different number
+            </Button>
           </div>
         )}
         {phase.kind === "success" && (

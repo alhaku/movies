@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -20,8 +20,14 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 function SuggestionThumb({ item }: { item: QuickSearchItem }) {
-  const candidates = buildImageCandidateUrls([item.poster_url, item.backdrop_url]);
+  const candidates = useMemo(
+    () => buildImageCandidateUrls([item.poster_url, item.backdrop_url]),
+    [item.poster_url, item.backdrop_url],
+  );
   const [idx, setIdx] = useState(0);
+  useEffect(() => {
+    setIdx(0);
+  }, [item.id, item.poster_url]);
   const src = candidates[idx] ?? null;
 
   if (!src) {
@@ -96,12 +102,17 @@ export function GlobalSearchBar() {
         !(
           document.activeElement instanceof HTMLInputElement ||
           document.activeElement instanceof HTMLTextAreaElement ||
-          document.activeElement instanceof HTMLSelectElement
+          document.activeElement instanceof HTMLSelectElement ||
+          (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
         )
       ) {
         e.preventDefault();
-        desktopInputRef.current?.focus();
-        setOpen(true);
+        if (window.innerWidth < 768) {
+          setMobileOpen(true);
+        } else {
+          desktopInputRef.current?.focus();
+          setOpen(true);
+        }
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -113,9 +124,9 @@ export function GlobalSearchBar() {
   }, []);
 
   useEffect(() => {
-    if (mobileOpen) {
-      window.setTimeout(() => mobileInputRef.current?.focus(), 40);
-    }
+    if (!mobileOpen) return;
+    const timer = window.setTimeout(() => mobileInputRef.current?.focus(), 40);
+    return () => window.clearTimeout(timer);
   }, [mobileOpen]);
 
   const { data, isFetching } = useQuery(quickSearchQuery(debouncedQuery));

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Link } from "@tanstack/react-router";
-import { useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Check, Crown, Download, Loader2, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -56,7 +56,14 @@ export function DownloadButton(props: DownloadButtonProps) {
   const premium = usePremium();
   const fetchDl = useServerFn(getDownload);
   const [status, setStatus] = useState<"idle" | "preparing" | "started">("idle");
+  const resetTimerRef = useRef<number | null>(null);
   const { compact = false, className } = props;
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   if (!user || !premium) {
     if (compact) {
@@ -126,7 +133,11 @@ export function DownloadButton(props: DownloadButtonProps) {
           : `Download started — ${r.filename}`,
       );
       setStatus("started");
-      window.setTimeout(() => setStatus("idle"), 3000);
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = window.setTimeout(() => {
+        resetTimerRef.current = null;
+        setStatus("idle");
+      }, 3000);
     } catch {
       toast.error("Couldn't start the download. Please try again.");
       setStatus("idle");

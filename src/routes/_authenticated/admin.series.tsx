@@ -19,6 +19,16 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { ArtworkField, VideoFields } from "@/components/ms/admin/UploadField";
 import {
   buildMediaSourcePayload,
@@ -184,6 +194,12 @@ function AdminSeries() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: "series"; id: string; title: string }
+    | { kind: "episode"; id: string; title: string }
+    | null
+  >(null);
+
   const selected = list.find((s) => s.id === sel);
 
   async function editEp(e: NonNullable<typeof episodes.data>[number]) {
@@ -279,7 +295,7 @@ function AdminSeries() {
                     variant="ghost"
                     size="icon"
                     aria-label="Delete series"
-                    onClick={() => confirm(`Delete ${selected.title} and all its episodes?`) && delSeries.mutate(selected.id)}
+                    onClick={() => setPendingDelete({ kind: "series", id: selected.id, title: selected.title })}
                   >
                     <Trash2 className="text-destructive" />
                   </Button>
@@ -317,7 +333,7 @@ function AdminSeries() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          onClick={() => confirm("Delete this episode?") && delEp.mutate(e.id)}
+                          onClick={() => setPendingDelete({ kind: "episode", id: e.id, title: e.title })}
                           aria-label="Delete episode"
                         >
                           <Trash2 className="text-destructive" />
@@ -334,6 +350,37 @@ function AdminSeries() {
           </div>
         </div>
       )}
+
+      <AlertDialog open={!!pendingDelete} onOpenChange={(o) => !o && setPendingDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingDelete?.kind === "series" ? `Delete ${pendingDelete.title}?` : "Delete episode?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete?.kind === "series"
+                ? "This will permanently delete this series and all of its episodes."
+                : `This will permanently delete "${pendingDelete?.title ?? "this episode"}".`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (!pendingDelete) return;
+                if (pendingDelete.kind === "series") {
+                  delSeries.mutate(pendingDelete.id);
+                } else {
+                  delEp.mutate(pendingDelete.id);
+                }
+                setPendingDelete(null);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog open={!!sf} onOpenChange={(o) => !o && setSf(null)}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">

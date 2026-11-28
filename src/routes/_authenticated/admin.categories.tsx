@@ -11,6 +11,16 @@ import {
 } from "@/lib/admin.functions";
 import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -25,6 +35,7 @@ function Manager({ kind }: { kind: "genres" | "categories" }) {
   const c = useQuery(categoriesQuery());
   const data: { id: string; name: string }[] = (kind === "genres" ? g.data : c.data) ?? [];
   const [name, setName] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
   const add = useMutation({
     mutationFn: async () => {
       await saveTaxonomy({ data: { table: kind, name: name.trim(), slug: slugify(name) } });
@@ -55,13 +66,35 @@ function Manager({ kind }: { kind: "genres" | "categories" }) {
         <Button type="submit" variant="hero" className="shrink-0">Add</Button>
       </form>
       <ul className="space-y-2">
-        {data.map((g) => (
-          <li key={g.id} className="flex items-center gap-2">
-            <Input defaultValue={g.name} onBlur={(e) => e.target.value !== g.name && rename(g.id, e.target.value)} className="min-w-0 flex-1 bg-background" />
-            <Button size="icon" variant="ghost" className="shrink-0" onClick={() => confirm(`Delete ${g.name}?`) && del.mutate(g.id)} aria-label="Delete"><Trash2 className="text-destructive" /></Button>
+        {data.map((item) => (
+          <li key={item.id} className="flex items-center gap-2">
+            <Input defaultValue={item.name} onBlur={(e) => e.target.value !== item.name && rename(item.id, e.target.value)} className="min-w-0 flex-1 bg-background" />
+            <Button size="icon" variant="ghost" className="shrink-0" onClick={() => setPendingDelete({ id: item.id, name: item.name })} aria-label="Delete"><Trash2 className="text-destructive" /></Button>
           </li>
         ))}
       </ul>
+      <AlertDialog open={!!pendingDelete} onOpenChange={(o) => !o && setPendingDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {pendingDelete?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This {kind === "genres" ? "genre" : "category"} will be removed from the catalog.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (!pendingDelete) return;
+                del.mutate(pendingDelete.id);
+                setPendingDelete(null);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

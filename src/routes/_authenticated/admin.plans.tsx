@@ -7,6 +7,16 @@ import { Plus, Trash2 } from "lucide-react";
 import { deleteAdminPlanFn, getAdminPlansFn, saveAdminPlanFn } from "@/lib/admin.functions";
 import { invalidateCatalogClientAndServer, plansQuery } from "@/lib/catalog";
 import { daysToDuration, durationToDays, type DurationUnit } from "@/lib/subscription-rules";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,6 +75,7 @@ function AdminPlans() {
   const savePlan = useServerFn(saveAdminPlanFn);
   const deletePlan = useServerFn(deleteAdminPlanFn);
   const [adding, setAdding] = useState(false);
+  const [pendingDeletePlan, setPendingDeletePlan] = useState<Plan | null>(null);
   const { data: plans = [], isLoading } = useQuery({
     queryKey: ["admin-plans"],
     queryFn: () => fetchPlans(),
@@ -115,19 +126,40 @@ function AdminPlans() {
                 toast.error(err instanceof Error ? err.message : "Failed to save plan");
               }
             }}
-            onDelete={async () => {
-              if (!confirm(`Delete the ${p.name} plan?`)) return;
-              try {
-                await deletePlan({ data: { id: p.id } });
-                toast.success("Plan deleted");
-                refresh();
-              } catch {
-                toast.error("This plan has purchases, so it can't be deleted. Turn off “Visible” to hide it instead.");
-              }
-            }}
+            onDelete={() => setPendingDeletePlan(p)}
           />
         ))}
       </div>
+
+      <AlertDialog open={!!pendingDeletePlan} onOpenChange={(o) => !o && setPendingDeletePlan(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete the {pendingDeletePlan?.name} plan?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Plans with existing purchases cannot be deleted — turn off “Visible” to hide them instead.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={async () => {
+                if (!pendingDeletePlan) return;
+                const target = pendingDeletePlan;
+                setPendingDeletePlan(null);
+                try {
+                  await deletePlan({ data: { id: target.id } });
+                  toast.success("Plan deleted");
+                  refresh();
+                } catch {
+                  toast.error("This plan has purchases, so it can't be deleted. Turn off “Visible” to hide it instead.");
+                }
+              }}
+            >
+              Delete plan
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
