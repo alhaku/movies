@@ -301,7 +301,7 @@ export function MovieBrowser({
                       active ? "bg-black/20 text-primary-foreground" : "bg-muted text-muted-foreground"
                     }`}
                   >
-                    {tab.count.toLocaleString()}
+                    {tab.count.toLocaleString("en-US")}
                   </span>
                 )}
               </button>
@@ -579,7 +579,7 @@ export function MovieBrowser({
       ) : (
         <>
           <p className="mb-4 text-sm text-muted-foreground">
-            Showing {items.length.toLocaleString()} of {total.toLocaleString()}{" "}
+            Showing {items.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")}{" "}
             {effectiveType === "series"
               ? total === 1
                 ? "series"
@@ -593,7 +593,7 @@ export function MovieBrowser({
                   : "titles"}
             {showTypeTabs && effectiveType === "all" && (
               <span className="ml-1.5 text-xs text-muted-foreground/80">
-                ({counts.movies.toLocaleString()} movies · {counts.series.toLocaleString()} series)
+                ({counts.movies.toLocaleString("en-US")} movies · {counts.series.toLocaleString("en-US")} series)
               </span>
             )}
           </p>

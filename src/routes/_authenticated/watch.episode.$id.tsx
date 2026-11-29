@@ -186,6 +186,7 @@ function WatchEpisode() {
       key={id}
       src={s.url}
       fallbackUrl={s.fallbackUrl}
+      alternateAudioSources={s.alternateAudioSources}
       title={e.series.title}
       subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
       poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}

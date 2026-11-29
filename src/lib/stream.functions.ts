@@ -3,6 +3,12 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
+export type StreamAudioSource = {
+  id: string;
+  label: string;
+  url: string;
+};
+
 export type StreamResult =
   | {
       ok: true;
@@ -13,6 +19,8 @@ export type StreamResult =
       bunnyVideoId?: string | null;
       /** Signed server-proxy fallback URL (when `url` is a direct HTTPS CDN link) for automatic failover. */
       fallbackUrl?: string | null;
+      /** Alternate server-authorized audio sources (e.g. Original vs Translated) for audio track switching / silent-track recovery. */
+      alternateAudioSources?: StreamAudioSource[];
       subtitleUrl: string | null;
       subtitleLabel: string | null;
       /** null for premium users; seconds of free preview left for everyone else */
@@ -468,6 +476,7 @@ export const getStream = createServerFn({ method: "POST" })
     let bunnyLibraryId: string | null = null;
     let bunnyVideoId: string | null = null;
     let fallbackUrl: string | null = null;
+    let alternateAudioSources: StreamAudioSource[] | undefined;
     let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
 
     if (bunnyRef) {
@@ -584,15 +593,33 @@ export const getStream = createServerFn({ method: "POST" })
           25,
           Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
         );
+        const exp = Math.floor(Date.now() / 1000) + ticketTtl;
         const ticket = signPlaybackTicket({
           yocinemaId: yocinemaMovieId,
           season: yocinemaSeason,
           episode: yocinemaEpisode,
+          audioType: "translated",
           userId: context.userId,
           isFreePreview: true,
-          exp: Math.floor(Date.now() / 1000) + ticketTtl,
+          exp,
+        });
+        const altTicket = signPlaybackTicket({
+          yocinemaId: yocinemaMovieId,
+          season: yocinemaSeason,
+          episode: yocinemaEpisode,
+          audioType: "original",
+          userId: context.userId,
+          isFreePreview: true,
+          exp,
         });
         url = `/api/yocinema/play?ticket=${encodeURIComponent(ticket)}`;
+        alternateAudioSources = [
+          {
+            id: "original",
+            label: "Original Audio",
+            url: `/api/yocinema/play?ticket=${encodeURIComponent(altTicket)}`,
+          },
+        ];
 
         // On Node.js, pre-warm the Hop-1 CDN redirect in the background while the ticket is in flight
         // to the browser so the very first video Range request hits the warm cache immediately.
@@ -624,16 +651,37 @@ export const getStream = createServerFn({ method: "POST" })
             .catch(() => null),
         ]);
 
+        const primaryAudio: "translated" | "original" = resolved?.audioType ?? "translated";
+        const secondaryAudio: "translated" | "original" =
+          primaryAudio === "translated" ? "original" : "translated";
+        const exp = Math.floor(Date.now() / 1000) + PAID_SIGNED_URL_TTL_SECONDS;
+
         const proxyTicket = signPlaybackTicket({
           yocinemaId: yocinemaMovieId,
           season: yocinemaSeason,
           episode: yocinemaEpisode,
-          audioType: resolved?.audioType ?? "translated",
+          audioType: primaryAudio,
           userId: context.userId,
           isFreePreview: false,
-          exp: Math.floor(Date.now() / 1000) + PAID_SIGNED_URL_TTL_SECONDS,
+          exp,
+        });
+        const altTicket = signPlaybackTicket({
+          yocinemaId: yocinemaMovieId,
+          season: yocinemaSeason,
+          episode: yocinemaEpisode,
+          audioType: secondaryAudio,
+          userId: context.userId,
+          isFreePreview: false,
+          exp,
         });
         const proxyUrl = `/api/yocinema/play?ticket=${encodeURIComponent(proxyTicket)}`;
+        alternateAudioSources = [
+          {
+            id: secondaryAudio,
+            label: secondaryAudio === "original" ? "Original Audio" : "Translated Audio",
+            url: `/api/yocinema/play?ticket=${encodeURIComponent(altTicket)}`,
+          },
+        ];
 
         if (resolved?.cdnUrl && resolved.cdnUrl.startsWith("https://")) {
           url = resolved.cdnUrl;
@@ -689,6 +737,7 @@ export const getStream = createServerFn({ method: "POST" })
       bunnyLibraryId,
       bunnyVideoId,
       fallbackUrl,
+      ...(alternateAudioSources?.length ? { alternateAudioSources } : {}),
       subtitleUrl: src?.subtitle_url ?? null,
       subtitleLabel: src?.subtitle_label ?? null,
       previewRemaining,

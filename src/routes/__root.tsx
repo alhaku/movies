@@ -201,7 +201,8 @@ function buildCdnBootstrapScript(cdnOrigin: string | null, cfImageResizing: bool
     return `window.__MOVIESTREAM_CDN__=${safeCdn};`;
   }
   // Automatically falls back to the direct Vercel origin if a Bunny CDN stylesheet or script fails to load
-  return `window.__MOVIESTREAM_CDN__=${safeCdn};(function(){var c=window.__MOVIESTREAM_CDN__&&window.__MOVIESTREAM_CDN__.origin;if(!c)return;var p=c+"/";window.addEventListener("error",function(e){var t=e&&e.target;if(!t||!t.tagName)return;if(t.tagName==="LINK"&&t.rel==="stylesheet"&&typeof t.href==="string"&&t.href.indexOf(p)===0&&!t.dataset.cdnFallback){t.dataset.cdnFallback="1";window.__MOVIESTREAM_CDN__.failed=true;t.removeAttribute("crossorigin");t.href=t.href.slice(c.length);}else if(t.tagName==="SCRIPT"&&typeof t.src==="string"&&t.src.indexOf(p)===0&&!t.dataset.cdnFallback){t.dataset.cdnFallback="1";window.__MOVIESTREAM_CDN__.failed=true;var s=document.createElement("script");if(t.type)s.type=t.type;s.async=true;s.dataset.cdnFallback="1";s.src=t.src.slice(c.length);document.head.appendChild(s);}},true);})();`;
+  // without mutating React-hydrated SSR <link>/<script> attributes in place.
+  return `window.__MOVIESTREAM_CDN__=${safeCdn};(function(){var c=window.__MOVIESTREAM_CDN__&&window.__MOVIESTREAM_CDN__.origin;if(!c)return;var p=c+"/";var done={};window.addEventListener("error",function(e){var t=e&&e.target;if(!t||!t.tagName)return;if(t.tagName==="LINK"&&t.rel==="stylesheet"&&typeof t.href==="string"&&t.href.indexOf(p)===0&&!done[t.href]){done[t.href]=1;window.__MOVIESTREAM_CDN__.failed=true;var l=document.createElement("link");l.rel="stylesheet";l.href=t.href.slice(c.length);document.head.appendChild(l);}else if(t.tagName==="SCRIPT"&&typeof t.src==="string"&&t.src.indexOf(p)===0&&!done[t.src]){done[t.src]=1;window.__MOVIESTREAM_CDN__.failed=true;var s=document.createElement("script");if(t.type)s.type=t.type;s.async=true;s.src=t.src.slice(c.length);document.head.appendChild(s);}},true);})();`;
 }
 
 function RootShell({ children }: { children: ReactNode }) {
@@ -224,7 +225,7 @@ function RootShell({ children }: { children: ReactNode }) {
           }}
         />
       </head>
-      <body>
+      <body suppressHydrationWarning>
         {children}
         <Scripts />
       </body>

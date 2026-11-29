@@ -108,9 +108,7 @@ export function BunnyStreamPlayer({
   const [errorMsg, setErrorMsg] = useState<string | null>(
     validUrl ? null : "Invalid Bunny Stream playback URL.",
   );
-  const [offline, setOffline] = useState(
-    typeof navigator !== "undefined" ? !navigator.onLine : false,
-  );
+  const [offline, setOffline] = useState(false);
   const [showHeader, setShowHeader] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(
@@ -180,8 +178,11 @@ export function BunnyStreamPlayer({
     };
   }, [preview]);
 
-  // Monitor network connectivity
+  // Monitor network connectivity (synced after mount for SSR hydration parity)
   useEffect(() => {
+    if (typeof navigator !== "undefined") {
+      setOffline(!navigator.onLine);
+    }
     const onOffline = () => {
       setOffline(true);
     };

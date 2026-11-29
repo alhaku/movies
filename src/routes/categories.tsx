@@ -67,7 +67,7 @@ function Tile({
       <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4">
         <h3 className="truncate text-2xl leading-tight sm:text-3xl">{title}</h3>
         <p className="text-xs text-muted-foreground">
-          {count.toLocaleString()} title{count === 1 ? "" : "s"}
+          {count.toLocaleString("en-US")} title{count === 1 ? "" : "s"}
         </p>
       </div>
     </Link>
@@ -158,7 +158,7 @@ function CategoriesPage() {
                     VJ {vj.name}
                   </div>
                   <div className="mt-1.5 text-xs text-muted-foreground">
-                    {vj.count.toLocaleString()} title{vj.count === 1 ? "" : "s"}
+                    {vj.count.toLocaleString("en-US")} title{vj.count === 1 ? "" : "s"}
                     {vj.movieCount > 0 && vj.seriesCount > 0
                       ? ` · ${vj.movieCount}m / ${vj.seriesCount}s`
                       : vj.seriesCount > 0
@@ -189,7 +189,7 @@ function CategoriesPage() {
                     {y.year}
                   </div>
                   <div className="mt-0.5 text-[11px] text-muted-foreground">
-                    {y.count.toLocaleString()} title{y.count === 1 ? "" : "s"}
+                    {y.count.toLocaleString("en-US")} title{y.count === 1 ? "" : "s"}
                   </div>
                 </Link>
               ))}

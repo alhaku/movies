@@ -2,21 +2,33 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type Pointer
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
-  ArrowLeft, Captions, Maximize, Minimize, Pause, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw,
+  AlertCircle, ArrowLeft, Captions, Maximize, Minimize, Pause, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import { DownloadButton } from "@/components/ms/Premium";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  captureAudioDecodeSnapshot,
+  ensureNativeAudioTrackEnabled,
+  evaluateAudioHealth,
+  pickBestHlsAudioTrackIndex,
+  selectNativeAudioTrack,
+  type AudioDecodeSnapshot,
+  type AudioLossReason,
+  type AudioMetricsVideoElement,
+} from "@/lib/audio-recovery";
+import type { StreamAudioSource } from "@/lib/stream.functions";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import { preconnectMediaOrigin, preloadHlsLibrary, warmEpisodeStream } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
 type Level = { index: number; height: number };
+type AudioTrackOption = { id: string; label: string };
 
 export type PreviewBeatAction = "start" | "tick" | "pause";
 
@@ -64,7 +76,7 @@ function fmt(t: number) {
 }
 
 export function VideoPlayer({
-  src, fallbackUrl, title, subtitle, poster, startAt = 0, subtitleUrl, subtitleLabel, onProgress, next, preview, backTo = "/", downloadTarget,
+  src, fallbackUrl, alternateAudioSources, title, subtitle, poster, startAt = 0, subtitleUrl, subtitleLabel, onProgress, next, preview, backTo = "/", downloadTarget,
 }: {
   /** Free-preview mode: seconds left, and a server heartbeat that returns the authoritative remaining time. */
   preview?: {
@@ -74,6 +86,8 @@ export function VideoPlayer({
   src: string;
   /** Optional signed proxy fallback URL used automatically if a direct CDN URL stalls or errors. */
   fallbackUrl?: string | null | undefined;
+  /** Optional alternate server-authorized audio sources (e.g. Original vs Translated) for audio switching / recovery. */
+  alternateAudioSources?: StreamAudioSource[] | undefined;
   title: string;
   subtitle?: string | undefined;
   poster?: string | undefined;
@@ -101,6 +115,12 @@ export function VideoPlayer({
   const lastPointerTypeRef = useRef<string>("mouse");
   const menuOpenCountRef = useRef(0);
   const savedScrollYRef = useRef(0);
+  const volumeRef = useRef(1);
+  const mutedRef = useRef(false);
+  const audioRecoveryAttemptsRef = useRef(0);
+  const hlsAudioSwapAttemptedRef = useRef(false);
+  const audioBaselineRef = useRef<AudioDecodeSnapshot | null>(null);
+  const peakAudioBytesRef = useRef(0);
 
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -108,6 +128,12 @@ export function VideoPlayer({
   const [buffered, setBuffered] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState<string>("primary");
+  const [activeAltAudioId, setActiveAltAudioId] = useState<string | null>(null);
+  const [audioLostBanner, setAudioLostBanner] = useState(false);
+  const [audioRecovering, setAudioRecovering] = useState(false);
   const [rate, setRate] = useState("1");
   const [levels, setLevels] = useState<Level[]>([]);
   const [quality, setQuality] = useState("-1");
@@ -127,11 +153,26 @@ export function VideoPlayer({
   const [ended, setEnded] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
 
-  const activeSrc = useFallback && fallbackUrl ? fallbackUrl : src;
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+
+  const selectedAltSource = activeAltAudioId
+    ? alternateAudioSources?.find((a) => a.id === activeAltAudioId) ?? null
+    : null;
+  const activeSrc = selectedAltSource?.url ?? (useFallback && fallbackUrl ? fallbackUrl : src);
 
   useEffect(() => {
     setUseFallback(false);
+    setActiveAltAudioId(null);
+    setSelectedAudioTrack("primary");
+    setAudioTracks([]);
+    setAudioLostBanner(false);
+    setAudioRecovering(false);
+    setAutoplayMuted(false);
     setHasFirstFrame(false);
+    audioRecoveryAttemptsRef.current = 0;
+    audioBaselineRef.current = null;
+    peakAudioBytesRef.current = 0;
   }, [src]);
 
   const full = nativeFull || iosVideoFull || pseudoFull;
@@ -366,7 +407,48 @@ export function VideoPlayer({
     void exitAllFullscreen();
   }, [locked, exitAllFullscreen]);
 
-  // Load source with preloaded hls.js, fast ABR startup, automatic fallbackUrl failover, and recoverable error retry
+  // Sync native HTML5 audioTracks (Safari / WebKit) into state and make sure a track is enabled
+  const syncNativeAudioTracks = useCallback((v: HTMLVideoElement | null) => {
+    if (!v || hlsRef.current) return;
+    const mediaEl = v as AudioMetricsVideoElement;
+    ensureNativeAudioTrackEnabled(mediaEl);
+    const nativeList = mediaEl.audioTracks;
+    if (!nativeList || nativeList.length <= 1) return;
+    const opts: AudioTrackOption[] = [];
+    let activeIdx = 0;
+    for (let i = 0; i < nativeList.length; i++) {
+      const tr = nativeList[i];
+      if (!tr) continue;
+      if (tr.enabled) activeIdx = i;
+      opts.push({
+        id: `native-${i}`,
+        label: tr.label || tr.language || `Audio Track ${i + 1}`,
+      });
+    }
+    setAudioTracks(opts);
+    setSelectedAudioTrack(`native-${activeIdx}`);
+  }, []);
+
+  // Attempt unmuted playback first; if blocked by browser autoplay policy, start muted with a clear unmute button
+  const attemptPlayWithAudio = useCallback((v: HTMLVideoElement) => {
+    const desiredVolume = volumeRef.current > 0 ? volumeRef.current : 1;
+    v.volume = desiredVolume;
+    v.muted = mutedRef.current;
+    const playPromise = v.play();
+    if (!playPromise || typeof playPromise.catch !== "function") return;
+    playPromise.catch((err: unknown) => {
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotAllowedError" && !v.muted) {
+        v.muted = true;
+        mutedRef.current = true;
+        setMuted(true);
+        setAutoplayMuted(true);
+        void v.play().catch(() => {});
+      }
+    });
+  }, []);
+
+  // Load source with preloaded hls.js, fast ABR startup, automatic fallbackUrl failover, and resilient audio recovery
   useEffect(() => {
     if (locked) return;
     const v = video.current;
@@ -378,7 +460,15 @@ export function VideoPlayer({
     setError(null);
     setRetrying(false);
     setLoading(true);
+    setAudioLostBanner(false);
     mp4RetryCountRef.current = 0;
+    hlsAudioSwapAttemptedRef.current = false;
+    audioBaselineRef.current = null;
+    peakAudioBytesRef.current = 0;
+
+    // Ensure audio settings are explicitly applied on every source load/recovery
+    v.volume = volumeRef.current > 0 ? volumeRef.current : 1;
+    v.muted = mutedRef.current;
 
     const isHls = /\.m3u8($|\?)/i.test(activeSrc);
     preconnectMediaOrigin(activeSrc, { cors: isHls });
@@ -390,6 +480,7 @@ export function VideoPlayer({
 
     const seek = () => {
       window.clearTimeout(stallTimer.current);
+      syncNativeAudioTracks(v);
       if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
         try {
           v.currentTime = resumeTarget;
@@ -401,7 +492,7 @@ export function VideoPlayer({
 
     // If a direct CDN URL stalls without even returning metadata for 4.5s, fail over seamlessly
     // to our signed server proxy URL (which automatically refreshes the CDN redirect).
-    if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
+    if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
       stallTimer.current = window.setTimeout(() => {
         if (!cancelled && video.current && video.current.readyState < 1) {
           setRetrying(true);
@@ -414,6 +505,7 @@ export function VideoPlayer({
       let localHls: Hls | null = null;
       let networkRetries = 0;
       let mediaRetries = 0;
+      let nonFatalAudioRecoveries = 0;
 
       void preloadHlsLibrary()
         .then((HlsLib) => {
@@ -421,7 +513,7 @@ export function VideoPlayer({
           if (!HlsLib.isSupported()) {
             v.src = activeSrc;
             v.addEventListener("loadedmetadata", seek, { once: true });
-            v.play().catch(() => {});
+            attemptPlayWithAudio(v);
             return;
           }
 
@@ -442,7 +534,10 @@ export function VideoPlayer({
             backBufferLength: 20,
             manifestLoadingMaxRetry: 3,
             levelLoadingMaxRetry: 4,
+            levelLoadingTimeOut: 15_000,
+            levelLoadingRetryDelay: 800,
             fragLoadingMaxRetry: 4,
+            fragLoadingTimeOut: 20_000,
           });
           localHls = hls;
           hlsRef.current = hls;
@@ -457,8 +552,37 @@ export function VideoPlayer({
               .sort((a, b) => b.height - a.height);
             const seen = new Set<number>();
             setLevels(lv.filter((l) => (seen.has(l.height) ? false : (seen.add(l.height), true))));
+            if (Array.isArray(hls.audioTracks) && hls.audioTracks.length > 0) {
+              const bestIdx = pickBestHlsAudioTrackIndex(hls.audioTracks, hls.audioTrack);
+              if (bestIdx >= 0 && bestIdx !== hls.audioTrack) {
+                hls.audioTrack = bestIdx;
+              }
+            }
             seek();
-            v.play().catch(() => {});
+            attemptPlayWithAudio(v);
+          });
+
+          hls.on(HlsLib.Events.AUDIO_TRACKS_UPDATED, (_e, d) => {
+            if (!Array.isArray(d.audioTracks) || d.audioTracks.length === 0) return;
+            const bestIdx = pickBestHlsAudioTrackIndex(d.audioTracks, hls.audioTrack);
+            if (bestIdx >= 0 && bestIdx !== hls.audioTrack) {
+              hls.audioTrack = bestIdx;
+            }
+            setAudioTracks(
+              d.audioTracks.map((t, i) => ({
+                id: `hls-${i}`,
+                label: t.name || t.lang || `Audio Track ${i + 1}`,
+              })),
+            );
+            setSelectedAudioTrack(`hls-${Math.max(0, bestIdx >= 0 ? bestIdx : hls.audioTrack)}`);
+          });
+
+          hls.on(HlsLib.Events.AUDIO_TRACK_SWITCHED, (_e, d) => {
+            if (typeof d.id === "number" && d.id >= 0) {
+              setSelectedAudioTrack(`hls-${d.id}`);
+              audioBaselineRef.current = null;
+              setAudioLostBanner(false);
+            }
           });
 
           hls.on(HlsLib.Events.SUBTITLE_TRACKS_UPDATED, (_e, d) => {
@@ -469,8 +593,34 @@ export function VideoPlayer({
           });
 
           hls.on(HlsLib.Events.ERROR, (_e, d) => {
-            if (!d.fatal) return;
-            if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
+            // Handle non-fatal audio track load/decode issues before they silently mute playback
+            if (!d.fatal) {
+              const details = String(d.details ?? "");
+              const isAudioLoadError =
+                details === HlsLib.ErrorDetails.AUDIO_TRACK_LOAD_ERROR ||
+                details === HlsLib.ErrorDetails.AUDIO_TRACK_LOAD_TIMEOUT;
+              const isAudioBufferError =
+                (details === HlsLib.ErrorDetails.BUFFER_APPEND_ERROR ||
+                  details === HlsLib.ErrorDetails.FRAG_PARSING_ERROR) &&
+                (d.parent === "audio" || /audio/i.test(String((d as { reason?: string }).reason ?? "")));
+
+              if (isAudioLoadError && nonFatalAudioRecoveries < 2) {
+                nonFatalAudioRecoveries++;
+                if (Array.isArray(hls.audioTracks) && hls.audioTracks.length > 1) {
+                  const nextIdx = (Math.max(0, hls.audioTrack) + 1) % hls.audioTracks.length;
+                  hls.audioTrack = nextIdx;
+                } else {
+                  hls.startLoad();
+                }
+              } else if (isAudioBufferError && !hlsAudioSwapAttemptedRef.current && nonFatalAudioRecoveries < 2) {
+                nonFatalAudioRecoveries++;
+                hlsAudioSwapAttemptedRef.current = true;
+                hls.swapAudioCodec();
+                hls.recoverMediaError();
+              }
+              return;
+            }
+            if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
               setRetrying(true);
               setLoading(true);
               setUseFallback(true);
@@ -489,6 +639,11 @@ export function VideoPlayer({
               mediaRetries++;
               setRetrying(true);
               setLoading(true);
+              // Second media recovery swaps audio codec (official hls.js fix for audio-decode failures)
+              if (mediaRetries === 2 && !hlsAudioSwapAttemptedRef.current) {
+                hlsAudioSwapAttemptedRef.current = true;
+                hls.swapAudioCodec();
+              }
               hls.recoverMediaError();
               return;
             }
@@ -516,7 +671,7 @@ export function VideoPlayer({
     // Native MP4 (HTTP Range streaming) or Safari native HLS — zero hls.js download!
     v.src = activeSrc;
     v.addEventListener("loadedmetadata", seek, { once: true });
-    v.play().catch(() => {});
+    attemptPlayWithAudio(v);
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer.current);
@@ -525,7 +680,7 @@ export function VideoPlayer({
       v.removeAttribute("src");
       v.load();
     };
-  }, [activeSrc, fallbackUrl, useFallback, clampedStartAt, locked, reloadNonce]);
+  }, [activeSrc, activeAltAudioId, fallbackUrl, useFallback, clampedStartAt, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks]);
 
   useEffect(() => {
     if (subtitleUrl) setSubs((prev) => [{ id: "vtt-0", label: subtitleLabel || "Subtitles" }, ...prev.filter((s) => s.id !== "vtt-0")]);
@@ -549,7 +704,228 @@ export function VideoPlayer({
       video.current.playbackRate = isFreePreview ? Math.min(1, Number(rate)) : Number(rate);
     }
   }, [rate, isFreePreview]);
-  useEffect(() => { if (video.current) { video.current.volume = volume; video.current.muted = muted; } }, [volume, muted]);
+  useEffect(() => {
+    if (video.current) {
+      video.current.volume = volume;
+      video.current.muted = muted;
+    }
+  }, [volume, muted]);
+
+  const handleUnmute = useCallback(() => {
+    const v = video.current;
+    const nextVol = volumeRef.current > 0 ? volumeRef.current : 1;
+    setVolume(nextVol);
+    setMuted(false);
+    setAutoplayMuted(false);
+    audioBaselineRef.current = null;
+    if (v) {
+      v.volume = nextVol;
+      v.muted = false;
+      ensureNativeAudioTrackEnabled(v as AudioMetricsVideoElement);
+      if (v.paused && !locked) {
+        void v.play().catch(() => {});
+      }
+    }
+  }, [locked]);
+
+  const handleSelectAudioOption = useCallback(
+    (optionId: string) => {
+      const v = video.current;
+      if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
+        lastKnownTimeRef.current = v.currentTime;
+      }
+      setAudioLostBanner(false);
+      audioBaselineRef.current = null;
+
+      if (optionId.startsWith("hls-") && hlsRef.current) {
+        const idx = Number(optionId.slice(4));
+        if (Number.isFinite(idx) && idx >= 0) {
+          hlsRef.current.audioTrack = idx;
+          setSelectedAudioTrack(optionId);
+        }
+        return;
+      }
+
+      if (optionId.startsWith("native-") && v) {
+        const idx = Number(optionId.slice(7));
+        if (selectNativeAudioTrack(v as AudioMetricsVideoElement, idx)) {
+          setSelectedAudioTrack(optionId);
+        }
+        return;
+      }
+
+      if (optionId === "primary") {
+        setActiveAltAudioId(null);
+        setSelectedAudioTrack("primary");
+        return;
+      }
+
+      if (optionId.startsWith("alt-")) {
+        const altId = optionId.slice(4);
+        if (alternateAudioSources?.some((a) => a.id === altId)) {
+          setActiveAltAudioId(altId);
+          setSelectedAudioTrack(optionId);
+        }
+      }
+    },
+    [alternateAudioSources],
+  );
+
+  // Recovers audio when silent playback or mid-movie audio dropout is detected (or triggered manually)
+  const recoverAudioPipeline = useCallback(
+    (reason: AudioLossReason | "manual", isAutomatic: boolean) => {
+      const v = video.current as AudioMetricsVideoElement | null;
+      if (!v || locked) return;
+
+      const currentPos = Number.isFinite(v.currentTime) ? v.currentTime : lastKnownTimeRef.current;
+      if (currentPos > 0) {
+        lastKnownTimeRef.current = currentPos;
+      }
+      audioBaselineRef.current = null;
+
+      // 1. Ensure native track is enabled (or rotate to another native audio track if available)
+      if (!hlsRef.current) {
+        if (ensureNativeAudioTrackEnabled(v)) {
+          setAudioLostBanner(false);
+          return;
+        }
+        if (v.audioTracks && v.audioTracks.length > 1) {
+          let activeIdx = 0;
+          for (let i = 0; i < v.audioTracks.length; i++) {
+            if (v.audioTracks[i]?.enabled) activeIdx = i;
+          }
+          const nextIdx = (activeIdx + 1) % v.audioTracks.length;
+          if (selectNativeAudioTrack(v, nextIdx)) {
+            setSelectedAudioTrack(`native-${nextIdx}`);
+            setAudioLostBanner(false);
+            return;
+          }
+        }
+      }
+
+      // 2. HLS stream recovery: switch audio track or swap audio codec + recoverMediaError
+      if (hlsRef.current) {
+        const hls = hlsRef.current;
+        if (Array.isArray(hls.audioTracks) && hls.audioTracks.length > 1) {
+          const nextIdx = (Math.max(0, hls.audioTrack) + 1) % hls.audioTracks.length;
+          hls.audioTrack = nextIdx;
+          setSelectedAudioTrack(`hls-${nextIdx}`);
+          setAudioLostBanner(false);
+          return;
+        }
+        if (!hlsAudioSwapAttemptedRef.current || !isAutomatic) {
+          hlsAudioSwapAttemptedRef.current = true;
+          setAudioRecovering(true);
+          hls.swapAudioCodec();
+          hls.recoverMediaError();
+          window.setTimeout(() => setAudioRecovering(false), 1500);
+          return;
+        }
+      }
+
+      // 3. Progressive MP4 mid-playback audio dropout: nudge currentTime to flush browser audio decoder
+      if (reason === "audio-dropout" && isAutomatic && audioRecoveryAttemptsRef.current === 1) {
+        setAudioRecovering(true);
+        try {
+          const desiredVol = volumeRef.current > 0 ? volumeRef.current : 1;
+          v.muted = false;
+          v.volume = desiredVol;
+          if (currentPos > 0.3) {
+            v.currentTime = Math.max(0, currentPos - 0.15);
+          }
+          void v.play().catch(() => {});
+        } catch {
+          // Ignore seek errors and allow fallback reload on next attempt
+        }
+        window.setTimeout(() => setAudioRecovering(false), 1200);
+        return;
+      }
+
+      // 4. Switch to an alternate server audio source (e.g. Original / Translated) if available
+      if (alternateAudioSources && alternateAudioSources.length > 0 && !activeAltAudioId) {
+        const nextAlt = alternateAudioSources[0];
+        if (nextAlt) {
+          setAudioRecovering(true);
+          setAudioLostBanner(false);
+          setActiveAltAudioId(nextAlt.id);
+          setSelectedAudioTrack(`alt-${nextAlt.id}`);
+          toast.info(`Switched to ${nextAlt.label} to restore sound.`);
+          window.setTimeout(() => setAudioRecovering(false), 1500);
+          return;
+        }
+      }
+
+      // 5. Try proxy fallback URL if currently on direct CDN, otherwise perform a clean timestamp-preserving reload
+      setAudioRecovering(true);
+      setAudioLostBanner(false);
+      if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
+        setUseFallback(true);
+      } else {
+        setReloadNonce((n) => n + 1);
+      }
+      if (!isAutomatic) {
+        toast.info("Resetting audio stream…");
+      }
+      window.setTimeout(() => setAudioRecovering(false), 1500);
+    },
+    [activeAltAudioId, activeSrc, alternateAudioSources, fallbackUrl, locked, useFallback],
+  );
+
+  // Runtime audio-loss watchdog: detects video-only playback or mid-movie audio dropout and auto-recovers
+  useEffect(() => {
+    if (!actuallyPlaying || muted || volume <= 0) {
+      audioBaselineRef.current = null;
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const v = video.current as AudioMetricsVideoElement | null;
+      if (!v || v.paused || v.muted || v.volume <= 0 || v.readyState < 2) {
+        audioBaselineRef.current = null;
+        return;
+      }
+
+      const snap = captureAudioDecodeSnapshot(v);
+      if (snap.audioBytes !== null && snap.audioBytes > peakAudioBytesRef.current) {
+        peakAudioBytesRef.current = snap.audioBytes;
+      }
+
+      const baseline = audioBaselineRef.current;
+      if (!baseline || snap.currentTime < baseline.currentTime - 0.5) {
+        audioBaselineRef.current = snap;
+        return;
+      }
+
+      // If audio is actively decoding, advance baseline & clear any stale audio warning
+      if (
+        baseline.audioBytes !== null &&
+        snap.audioBytes !== null &&
+        snap.audioBytes > baseline.audioBytes
+      ) {
+        audioBaselineRef.current = snap;
+        setAudioLostBanner(false);
+        return;
+      }
+
+      const evaluation = evaluateAudioHealth({
+        baseline,
+        current: snap,
+        peakAudioBytes: peakAudioBytesRef.current,
+        isPlayingUnmuted: true,
+      });
+
+      if (evaluation.status === "lost" && evaluation.reason) {
+        if (audioRecoveryAttemptsRef.current < 2) {
+          audioRecoveryAttemptsRef.current += 1;
+          recoverAudioPipeline(evaluation.reason, true);
+        } else {
+          setAudioLostBanner(true);
+        }
+      }
+    }, 1500);
+
+    return () => window.clearInterval(timer);
+  }, [actuallyPlaying, muted, volume, recoverAudioPipeline]);
 
   const save = useCallback((force = false) => {
     const v = video.current;
@@ -856,7 +1232,13 @@ export function VideoPlayer({
         }}
         onPause={() => { setPlaying(false); setShowUi(true); window.clearTimeout(hideTimer.current); save(true); }}
         onWaiting={() => setLoading(true)}
-        onPlaying={() => { window.clearTimeout(stallTimer.current); setHasFirstFrame(true); setLoading(false); setRetrying(false); }}
+        onPlaying={(e) => {
+          window.clearTimeout(stallTimer.current);
+          setHasFirstFrame(true);
+          setLoading(false);
+          setRetrying(false);
+          syncNativeAudioTracks(e.currentTarget);
+        }}
         onCanPlay={() => { window.clearTimeout(stallTimer.current); setLoading(false); setRetrying(false); }}
         onLoadedData={(e) => {
           window.clearTimeout(stallTimer.current);
@@ -875,10 +1257,29 @@ export function VideoPlayer({
         onLoadedMetadata={(e) => {
           window.clearTimeout(stallTimer.current);
           setDuration(e.currentTarget.duration);
+          syncNativeAudioTracks(e.currentTarget);
+        }}
+        onVolumeChange={(e) => {
+          const el = e.currentTarget;
+          setMuted(el.muted);
+          setVolume(el.volume);
+          if (!el.muted && el.volume > 0) {
+            setAutoplayMuted(false);
+            audioBaselineRef.current = null;
+          }
+        }}
+        onSeeked={() => {
+          audioBaselineRef.current = null;
         }}
         onError={() => {
           if (locked || hlsRef.current) return;
           window.clearTimeout(stallTimer.current);
+          if (activeAltAudioId) {
+            setActiveAltAudioId(null);
+            setSelectedAudioTrack("primary");
+            toast.info("Alternate audio track unavailable — returning to default audio.");
+            return;
+          }
           if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
             setRetrying(true);
             setLoading(true);
@@ -1078,6 +1479,75 @@ export function VideoPlayer({
         </div>
       )}
 
+      {autoplayMuted && muted && !error && !locked && (
+        <button
+          type="button"
+          data-testid="tap-to-unmute-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleUnmute();
+            poke();
+          }}
+          style={{ top: "max(4rem, calc(env(safe-area-inset-top) + 3.5rem))", left: "max(0.75rem, env(safe-area-inset-left))" }}
+          className="absolute z-20 inline-flex min-h-[40px] items-center gap-2 rounded-full border border-white/20 bg-black/80 px-3.5 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-sm transition hover:bg-black/95 sm:text-sm"
+        >
+          <VolumeX className="size-4 text-primary" />
+          <span>Tap to unmute</span>
+        </button>
+      )}
+
+      {(audioLostBanner || audioRecovering) && !error && !locked && (
+        <div
+          role="status"
+          data-testid="audio-recovery-banner"
+          style={{ top: "max(4rem, calc(env(safe-area-inset-top) + 3.5rem))" }}
+          className="absolute left-1/2 z-20 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-400/35 bg-black/88 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-md sm:gap-3 sm:px-4 sm:text-sm"
+        >
+          <AlertCircle className="size-4 shrink-0 text-amber-400" />
+          <span className="truncate">
+            {audioRecovering ? "Restoring audio…" : "No sound detected on this stream."}
+          </span>
+          {!audioRecovering && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  recoverAudioPipeline("manual", false);
+                }}
+                className="rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90"
+              >
+                Fix audio
+              </button>
+              {alternateAudioSources && alternateAudioSources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const nextId = activeAltAudioId ? "primary" : `alt-${alternateAudioSources[0]!.id}`;
+                    handleSelectAudioOption(nextId);
+                  }}
+                  className="rounded-md border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/20"
+                >
+                  {activeAltAudioId ? "Default audio" : alternateAudioSources[0]!.label}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss audio warning"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAudioLostBanner(false);
+                }}
+                className="rounded p-1 text-white/70 hover:bg-white/10 hover:text-white"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {previewLeft !== null && !locked && (
         <div
           style={{ top: "max(4rem, calc(env(safe-area-inset-top) + 3.5rem))", right: "max(0.75rem, env(safe-area-inset-right))" }}
@@ -1195,14 +1665,32 @@ export function VideoPlayer({
           <div className="group/vol flex shrink-0 items-center">
             <button
               type="button"
-              onClick={() => { setMuted((m) => !m); poke(); }}
+              onClick={() => {
+                if (muted || volume === 0) {
+                  handleUnmute();
+                } else {
+                  setMuted(true);
+                }
+                poke();
+              }}
               aria-label={muted ? "Unmute" : "Mute"}
               className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 active:bg-white/20 sm:size-9"
             >
               {muted || volume === 0 ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
             </button>
             <div className="hidden overflow-hidden transition-all md:block md:w-24">
-              <Slider value={[muted ? 0 : volume]} max={1} step={0.05} onValueChange={([v = 0]) => { setVolume(v); setMuted(v === 0); }} aria-label="Volume" className="w-20" />
+              <Slider
+                value={[muted ? 0 : volume]}
+                max={1}
+                step={0.05}
+                onValueChange={([v = 0]) => {
+                  setVolume(v);
+                  setMuted(v === 0);
+                  if (v > 0) setAutoplayMuted(false);
+                }}
+                aria-label="Volume"
+                className="w-20"
+              />
             </div>
           </div>
           <span className="ml-1 min-w-0 truncate text-xs tabular-nums text-white/80 md:text-sm">
@@ -1244,7 +1732,7 @@ export function VideoPlayer({
               >
                 <Settings className="size-5" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent container={wrap.current} align="end" className="w-48">
+              <DropdownMenuContent container={wrap.current} align="end" className="w-52">
                 <DropdownMenuLabel>Quality</DropdownMenuLabel>
                 <DropdownMenuRadioGroup value={quality} onValueChange={setQuality}>
                   <DropdownMenuRadioItem value="-1">Auto</DropdownMenuRadioItem>
@@ -1254,6 +1742,30 @@ export function VideoPlayer({
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
+                {(audioTracks.length > 1 || (alternateAudioSources && alternateAudioSources.length > 0)) && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel>Audio</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup value={selectedAudioTrack} onValueChange={handleSelectAudioOption}>
+                      {audioTracks.length > 1 ? (
+                        audioTracks.map((t) => (
+                          <DropdownMenuRadioItem key={t.id} value={t.id}>
+                            {t.label}
+                          </DropdownMenuRadioItem>
+                        ))
+                      ) : (
+                        <>
+                          <DropdownMenuRadioItem value="primary">Default Audio</DropdownMenuRadioItem>
+                          {alternateAudioSources?.map((alt) => (
+                            <DropdownMenuRadioItem key={alt.id} value={`alt-${alt.id}`}>
+                              {alt.label}
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </>
+                      )}
+                    </DropdownMenuRadioGroup>
+                  </>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel>Speed</DropdownMenuLabel>
                 <DropdownMenuRadioGroup value={isFreePreview && Number(rate) > 1 ? "1" : rate} onValueChange={setRate}>
@@ -1261,6 +1773,15 @@ export function VideoPlayer({
                     <DropdownMenuRadioItem key={r} value={r}>{r === "1" ? "Normal" : `${r}×`}</DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    recoverAudioPipeline("manual", false);
+                  }}
+                >
+                  <Volume2 className="mr-2 size-4" />
+                  Fix / Reset audio
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <button

@@ -21,6 +21,7 @@ import {
   sanitizeMovieIntentTitle,
   savePendingAuthIntent,
   withAuthTimeout,
+  type PendingAuthIntent,
 } from "@/lib/auth-guard";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { normalizeReferralCode } from "@/lib/referral-rules";
@@ -80,11 +81,10 @@ function AuthPage() {
   const submitLockRef = useRef(false);
   const redirectedRef = useRef(false);
 
-  // Referral code state
-  const [referralCodeInput, setReferralCodeInput] = useState<string>(
-    () => search.ref || readPendingReferralCode(),
-  );
+  // Referral code state (SSR-safe initial value; sync sessionStorage after mount to avoid hydration mismatches)
+  const [referralCodeInput, setReferralCodeInput] = useState<string>(() => search.ref || "");
   const [referralHint, setReferralHint] = useState<string | null>(null);
+  const [storedIntent, setStoredIntent] = useState<PendingAuthIntent | null>(null);
 
   // 3-Device limit state when a 4th device is blocked on login
   const [deviceBlocked, setDeviceBlocked] = useState<{
@@ -102,7 +102,6 @@ function AuthPage() {
   const markPromoPendingFn = useServerFn(markPromoOnboardingPendingFn);
 
   // Preserve intended movie/destination across URL search params and sessionStorage
-  const storedIntent = typeof window !== "undefined" ? readPendingAuthIntent() : null;
   const dest = sanitizeAuthRedirect(search.redirect) ?? storedIntent?.redirect ?? "/";
   const intentTitle = search.title ?? storedIntent?.title;
   const intentMovieId = search.movie ?? storedIntent?.movieId;
@@ -114,6 +113,8 @@ function AuthPage() {
         movieId: search.movie,
         title: search.title,
       });
+    } else {
+      setStoredIntent(readPendingAuthIntent());
     }
   }, [search.redirect, search.movie, search.title]);
 
@@ -121,6 +122,9 @@ function AuthPage() {
     if (search.ref) {
       setReferralCodeInput(search.ref);
       savePendingReferralCode(search.ref);
+    } else {
+      const pending = readPendingReferralCode();
+      if (pending) setReferralCodeInput((prev) => prev || pending);
     }
   }, [search.ref]);
 

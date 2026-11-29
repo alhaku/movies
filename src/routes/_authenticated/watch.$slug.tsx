@@ -165,6 +165,7 @@ function WatchMovie() {
     <VideoPlayer
       src={s.url}
       fallbackUrl={s.fallbackUrl}
+      alternateAudioSources={s.alternateAudioSources}
       title={movie.title}
       subtitle={`${movie.release_year} · ${movie.age_rating}`}
       poster={toCdnAssetUrl(movie.backdrop_url)}

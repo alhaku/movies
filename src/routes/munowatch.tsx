@@ -241,7 +241,7 @@ function MunowatchLivePage() {
               <h2 className="font-display text-2xl sm:text-3xl">Today&apos;s Data Statistics</h2>
             </div>
             <Badge variant="outline" className="font-mono text-xs">
-              {today?.date ?? new Date().toISOString().slice(0, 10)}
+              {today?.date ?? "Today"}
             </Badge>
           </div>
 

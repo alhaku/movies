@@ -156,4 +156,85 @@ describe("SSR hydration parity", () => {
       spy.mockRestore();
     }
   });
+
+  it("hydrates /auth without mismatch when sessionStorage has pending watch intent and referral code", async () => {
+    const errors: unknown[][] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args) => {
+      errors.push(args);
+    });
+
+    try {
+      // Render on SSR first (no sessionStorage state)
+      window.sessionStorage.clear();
+      const serverQc = new QueryClient({
+        defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+      });
+      const serverRouter = createRouter({
+        routeTree,
+        context: { queryClient: serverQc },
+        history: createMemoryHistory({ initialEntries: ["/auth?mode=register"] }),
+      });
+      await serverRouter.load();
+
+      const ssrHtml = renderToString(
+        <QueryClientProvider client={serverQc}>
+          <RouterProvider router={serverRouter} />
+        </QueryClientProvider>,
+      );
+
+      document.open();
+      document.write(`<!DOCTYPE html>${ssrHtml}`);
+      document.close();
+
+      // Simulate client sessionStorage populated before hydration (e.g., guest pressed Watch Now earlier)
+      window.sessionStorage.setItem(
+        "ms:pending-auth-intent",
+        JSON.stringify({
+          redirect: "/watch/test-movie",
+          movieId: "m-1",
+          title: "Test Movie",
+          savedAt: Date.now(),
+        }),
+      );
+      window.sessionStorage.setItem("ms:pending-referral-code", "UGANDA26");
+
+      const clientQc = new QueryClient({
+        defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+      });
+      const clientRouter = createRouter({
+        routeTree,
+        context: { queryClient: clientQc },
+        history: createMemoryHistory({ initialEntries: ["/auth?mode=register"] }),
+      });
+      await clientRouter.load();
+
+      let root: ReturnType<typeof hydrateRoot> | undefined;
+      await act(async () => {
+        root = hydrateRoot(
+          document,
+          <QueryClientProvider client={clientQc}>
+            <RouterProvider router={clientRouter} />
+          </QueryClientProvider>,
+          {
+            onRecoverableError(err) {
+              errors.push(["onRecoverableError", err instanceof Error ? err.message : String(err)]);
+            },
+          },
+        );
+      });
+      await act(async () => {
+        root?.unmount();
+      });
+
+      const hydrationErrors = errors.filter((e) => {
+        const s = e.map((x) => (x instanceof Error ? x.message : String(x))).join(" ");
+        return /hydrat/i.test(s) && !s.includes('href=""');
+      });
+      expect(hydrationErrors).toEqual([]);
+    } finally {
+      window.sessionStorage.clear();
+      spy.mockRestore();
+    }
+  });
 });
+
