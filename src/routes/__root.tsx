@@ -11,7 +11,6 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
-import { useLocation } from "@tanstack/react-router";
 import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/hooks/use-auth";
@@ -272,8 +271,16 @@ const USER_SCOPED_QUERY_KEYS = new Set([
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
-  const { pathname } = useLocation();
-  const bare = pathname.startsWith("/watch") || pathname.startsWith("/admin");
+  const pathname = useRouterState({
+    select: (s) => (s.resolvedLocation ?? s.location).pathname,
+  });
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
+
+  const bare = hydrated && (pathname.startsWith("/watch") || pathname.startsWith("/admin"));
 
   useEffect(() => {
     void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});

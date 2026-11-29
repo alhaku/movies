@@ -105,11 +105,18 @@ export function MovieBrowser({
   autoFocusQuery?: boolean;
 }) {
   const [queryInput, setQueryInput] = useState(filters.q ?? "");
+  const queryInputRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  useEffect(() => {
+    if (autoFocusQuery) {
+      queryInputRef.current?.focus();
+    }
+  }, [autoFocusQuery]);
 
   const effectiveType: CatalogMediaType = showTypeTabs
     ? (filters.type ?? defaultType)
@@ -365,7 +372,7 @@ export function MovieBrowser({
           <div className="relative col-span-2 sm:col-span-3 lg:col-span-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              autoFocus={autoFocusQuery}
+              ref={queryInputRef}
               placeholder={placeholderText}
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}

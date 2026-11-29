@@ -466,7 +466,7 @@ function AuthPage() {
         )}
 
         <TabsContent value="login">
-          <form onSubmit={onLogin} className="space-y-4">
+          <form onSubmit={onLogin} className="space-y-4" suppressHydrationWarning>
             <div className="space-y-1.5">
               <Label htmlFor="l-email">Email address</Label>
               <Input id="l-email" name="email" type="email" required autoComplete="email" className="h-11 bg-background" />
@@ -486,7 +486,7 @@ function AuthPage() {
           </form>
         </TabsContent>
         <TabsContent value="register">
-          <form onSubmit={onRegister} className="space-y-4">
+          <form onSubmit={onRegister} className="space-y-4" suppressHydrationWarning>
             <div className="space-y-1.5">
               <Label htmlFor="r-name">Full name</Label>
               <Input id="r-name" name="name" required autoComplete="name" className="h-11 bg-background" />

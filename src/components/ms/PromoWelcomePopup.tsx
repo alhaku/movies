@@ -245,7 +245,7 @@ export function PromoWelcomePopup() {
                 Have a promo code? Enter it below to unlock premium access for a limited time.
               </p>
 
-              <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+              <form onSubmit={handleSubmit} className="mt-5 space-y-4" suppressHydrationWarning>
                 <div className="space-y-1.5">
                   <label htmlFor="welcome-promo-code" className="sr-only">
                     Enter promo code

@@ -214,9 +214,22 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
   } else {
     const contentType = headers.get("content-type") ?? "";
     if (contentType.includes("text/html")) {
-      // Public catalog SSR HTML: revalidate immediately in browser, allow brief edge SWR cache
-      headers.set("Cache-Control", "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
-      headers.set("CDN-Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+      const viteMode =
+        typeof import.meta !== "undefined"
+          ? (import.meta as { env?: { MODE?: string } }).env?.MODE
+          : undefined;
+      const isDevServer =
+        viteMode === "development" ||
+        url.hostname === "127.0.0.1" ||
+        url.hostname === "localhost";
+      if (isDevServer) {
+        headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+        headers.set("CDN-Cache-Control", "no-store");
+      } else {
+        // Public catalog SSR HTML: revalidate immediately in browser, allow brief edge SWR cache
+        headers.set("Cache-Control", "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
+        headers.set("CDN-Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+      }
     }
   }
 

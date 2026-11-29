@@ -65,7 +65,7 @@ function Reset() {
   }
   return (
     <AuthShell>
-      <form onSubmit={submit} className="space-y-4">
+      <form onSubmit={submit} className="space-y-4" suppressHydrationWarning>
         <h1 className="text-center text-4xl">New password</h1>
         {!ready && <p className="text-center text-sm text-muted-foreground">Open this page from the link in your reset email.</p>}
         <div className="space-y-1.5"><Label htmlFor="p">New password</Label><PasswordInput id="p" name="password" required minLength={8} /></div>

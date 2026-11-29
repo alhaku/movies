@@ -22,8 +22,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Logo, LogoMark } from "@/components/ms/Logo";
-import { SiteFooter } from "@/components/ms/SiteFooter";
-import { SiteHeader } from "@/components/ms/SiteHeader";
 import { getPublicAndroidAppRelease } from "@/lib/android-app.functions";
 import {
   ANDROID_APP_PACKAGE_NAME,
@@ -123,9 +121,7 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
 
   return (
     <div className="min-h-[100dvh] bg-background text-foreground">
-      <SiteHeader />
-
-      <main className="mx-auto max-w-[1200px] px-4 pb-16 pt-24 sm:px-6 md:pt-30">
+      <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-24 sm:px-6 md:pt-30">
         {/* Hero Card */}
         <section className="relative overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-card via-card to-primary/10 p-6 shadow-2xl sm:p-10">
           <div className="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-primary/15 blur-3xl" />
@@ -389,9 +385,7 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
             ))}
           </Accordion>
         </section>
-      </main>
-
-      <SiteFooter />
+      </div>
     </div>
   );
 }

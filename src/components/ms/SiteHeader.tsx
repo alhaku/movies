@@ -117,7 +117,7 @@ export function SiteHeader() {
             <Link
               key={n.to}
               to={n.to}
-              activeOptions={{ exact: n.to === "/" }}
+              activeOptions={{ exact: n.to === "/", includeSearch: false }}
               className="rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
               activeProps={{ className: "text-foreground font-semibold" }}
             >
@@ -172,7 +172,9 @@ export function SiteHeader() {
             </DropdownMenu>
           ) : (
             <Button asChild variant="hero" size="sm" className="hidden sm:inline-flex">
-              <Link to="/auth">Login</Link>
+              <Link to="/auth" activeOptions={{ includeSearch: false }} activeProps={{ className: "" }}>
+                Login
+              </Link>
             </Button>
           )}
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
@@ -206,7 +208,7 @@ export function SiteHeader() {
                     onClick={close}
                     key={n.to}
                     to={n.to}
-                    activeOptions={{ exact: n.to === "/" }}
+                    activeOptions={{ exact: n.to === "/", includeSearch: false }}
                     className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     activeProps={{ className: "bg-accent text-foreground font-semibold" }}
                   >

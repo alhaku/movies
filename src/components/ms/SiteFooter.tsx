@@ -23,7 +23,13 @@ export function SiteFooter() {
         </div>
         <nav className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3 sm:gap-3" aria-label="Footer navigation">
           {LINKS.map((l) => (
-            <Link key={l.to} to={l.to} className="inline-flex min-h-[36px] items-center text-sm text-muted-foreground transition-colors hover:text-foreground">
+            <Link
+              key={l.to}
+              to={l.to}
+              activeOptions={{ exact: true, includeSearch: false }}
+              activeProps={{ className: "" }}
+              className="inline-flex min-h-[36px] items-center text-sm text-muted-foreground transition-colors hover:text-foreground"
+            >
               {l.label}
             </Link>
           ))}

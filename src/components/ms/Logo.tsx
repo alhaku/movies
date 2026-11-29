@@ -25,6 +25,8 @@ export function Logo({ className }: { className?: string }) {
   return (
     <Link
       to="/"
+      activeOptions={{ exact: true, includeSearch: false }}
+      activeProps={{ className: "" }}
       className={cn("flex items-center gap-2.5", className)}
       aria-label="MovieStream home"
     >

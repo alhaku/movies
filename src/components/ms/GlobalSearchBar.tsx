@@ -261,6 +261,8 @@ export function GlobalSearchBar() {
         className="relative hidden md:block"
         role="search"
         aria-label="Search movies and series"
+        data-form-type="other"
+        suppressHydrationWarning
       >
         <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <input
@@ -274,6 +276,12 @@ export function GlobalSearchBar() {
           }}
           placeholder="Search movies, series, genre, VJ, year…"
           aria-label="Search movies and series by title, genre, VJ, or year"
+          autoComplete="off"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+          suppressHydrationWarning
           className={cn(
             "h-9 rounded-lg border border-border/80 bg-surface/90 pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-[width,border-color] duration-200 focus:border-primary/70 focus:ring-1 focus:ring-primary/40",
             open || query ? "w-72 xl:w-80" : "w-52 lg:w-60 xl:w-64",
@@ -316,7 +324,13 @@ export function GlobalSearchBar() {
       {/* Mobile expandable search panel */}
       {mobileOpen && (
         <div className="fixed inset-x-0 top-16 z-50 border-b border-border bg-background/98 p-3 shadow-2xl md:hidden">
-          <form onSubmit={submitSearch} className="relative" role="search">
+          <form
+            onSubmit={submitSearch}
+            className="relative"
+            role="search"
+            data-form-type="other"
+            suppressHydrationWarning
+          >
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
               ref={mobileInputRef}
@@ -325,6 +339,12 @@ export function GlobalSearchBar() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search movies, series, genre, VJ, year…"
               aria-label="Search movies and series"
+              autoComplete="off"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+              suppressHydrationWarning
               className="h-11 w-full rounded-lg border border-border bg-surface pl-9 pr-9 text-base text-foreground placeholder:text-muted-foreground outline-none focus:border-primary"
             />
             {query && (

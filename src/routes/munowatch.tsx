@@ -416,7 +416,7 @@ function MunowatchLivePage() {
           </div>
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex flex-col gap-3 sm:flex-row">
+        <form onSubmit={handleSearchSubmit} className="flex flex-col gap-3 sm:flex-row" suppressHydrationWarning>
           <Input
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
@@ -428,6 +428,7 @@ function MunowatchLivePage() {
               value={searchType}
               onChange={(e) => setSearchType(e.target.value as "all" | "movie" | "series")}
               aria-label="Filter type"
+              suppressHydrationWarning
               className="rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
             >
               <option value="all">All</option>

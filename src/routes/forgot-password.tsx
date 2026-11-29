@@ -50,7 +50,7 @@ function Forgot() {
           <Link to="/auth" className="text-sm text-primary hover:underline">Back to login</Link>
         </div>
       ) : (
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} className="space-y-4" suppressHydrationWarning>
           <h1 className="text-center text-4xl">Forgot password</h1>
           <p className="text-center text-sm text-muted-foreground">Enter your email and we'll send you a reset link.</p>
           <div className="space-y-1.5"><Label htmlFor="email">Email address</Label><Input id="email" name="email" type="email" required className="h-11 bg-background" /></div>
