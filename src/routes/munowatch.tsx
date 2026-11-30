@@ -490,6 +490,7 @@ function MunowatchLivePage() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-semibold text-foreground">{s.title}</p>
                         <p className="text-xs text-muted-foreground">
+                          {s.releaseYear ? `${s.releaseYear} · ` : ""}
                           {s.seasonCount} seasons · {s.episodeCount} episodes
                           {s.vjName ? ` · VJ ${s.vjName}` : ""}
                         </p>
@@ -552,6 +553,7 @@ function MunowatchLivePage() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-semibold text-foreground">{m.title}</p>
                         <p className="text-xs text-muted-foreground">
+                          {m.releaseYear ? `${m.releaseYear} · ` : ""}
                           {m.quality}
                           {m.durationMinutes ? ` · ${m.durationMinutes}m` : ""}
                           {m.vjName ? ` · VJ ${m.vjName}` : ""}

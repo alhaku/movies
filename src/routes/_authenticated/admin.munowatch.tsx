@@ -5,6 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import {
   Activity,
+  Calendar,
   CheckCircle2,
   Clock,
   Database,
@@ -20,7 +21,11 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { getMunowatchAdminDashboard, triggerMunowatchSyncFn } from "@/lib/munowatch.functions";
+import {
+  getMunowatchAdminDashboard,
+  repairMunowatchYearsFn,
+  triggerMunowatchSyncFn,
+} from "@/lib/munowatch.functions";
 import { formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -47,6 +52,7 @@ function AdminMunowatch() {
   const qc = useQueryClient();
   const fetchDash = useServerFn(getMunowatchAdminDashboard);
   const runSync = useServerFn(triggerMunowatchSyncFn);
+  const runRepairYears = useServerFn(repairMunowatchYearsFn);
 
   const [customQuery, setCustomQuery] = useState("");
   const [seriesCodeInput, setSeriesCodeInput] = useState("");
@@ -80,6 +86,23 @@ function AdminMunowatch() {
           );
         }
       }
+      qc.invalidateQueries({ queryKey: ["admin-munowatch"] });
+      qc.invalidateQueries({ queryKey: ["munowatch-public-showcase"] });
+      qc.invalidateQueries({ queryKey: ["movies"] });
+      qc.invalidateQueries({ queryKey: ["series"] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const repairYearsMut = useMutation({
+    mutationFn: (opts?: { limit?: number; forceRecheck?: boolean }) =>
+      runRepairYears({ data: opts }),
+    onSuccess: (res) => {
+      const remainingNote =
+        res.remainingCandidates > 0 ? ` (${res.remainingCandidates} remaining)` : "";
+      toast.success(
+        `Updated release years for ${res.moviesUpdated} movies, ${res.seriesUpdated} series, and ${res.seasonsUpdated} seasons${remainingNote}.`,
+      );
       qc.invalidateQueries({ queryKey: ["admin-munowatch"] });
       qc.invalidateQueries({ queryKey: ["munowatch-public-showcase"] });
       qc.invalidateQueries({ queryKey: ["movies"] });
@@ -130,6 +153,14 @@ function AdminMunowatch() {
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" disabled={isFetching} onClick={() => refetch()}>
             <RefreshCw className={isFetching ? "animate-spin" : ""} /> Check Status
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={repairYearsMut.isPending || syncMut.isPending}
+            onClick={() => repairYearsMut.mutate({ limit: 350 })}
+          >
+            <Calendar className={repairYearsMut.isPending ? "animate-pulse" : ""} />
+            {repairYearsMut.isPending ? "Syncing Years…" : "Sync Release Years"}
           </Button>
           <Button
             variant="secondary"

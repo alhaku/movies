@@ -4,8 +4,12 @@ import {
   buildMunowatchVideoRef,
   clearMunowatchRecentErrors,
   clearMunowatchUnavailableCache,
+  clearReleaseYearLookupCache,
   extractDirectMunowatchPlayUrl,
+  extractMunowatchExplicitReleaseYear,
   extractMunowatchIdFromPlaceholder,
+  extractReleaseYearFromPlayUrl,
+  extractReleaseYearFromTitle,
   fetchMunowatchMovie,
   getMunowatchRecentErrors,
   isMunowatchDeadItemResponse,
@@ -14,12 +18,16 @@ import {
   isMunowatchPlaceholderTitle,
   isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
+  lookupReleaseYearByTitle,
+  normalizeTitleForYearMatch,
   normalizeVjName,
   parseMunowatchDurationMinutes,
   parseMunowatchQualities,
   parseMunowatchRefFromVideoUrl,
   parseMunowatchSizeBytes,
+  parseMunowatchYearValue,
   resolveMunowatchPlayUrl,
+  resolveMunowatchReleaseYear,
   signMunowatchTicket,
   verifyMunowatchTicket,
 } from "./munowatch.server";
@@ -28,6 +36,7 @@ describe("munowatch parsers & validators", () => {
   afterEach(() => {
     clearMunowatchUnavailableCache();
     clearMunowatchRecentErrors();
+    clearReleaseYearLookupCache();
     vi.restoreAllMocks();
   });
 
@@ -217,5 +226,200 @@ describe("munowatch parsers & validators", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(isMunowatchMovieUnavailable("4604")).toBe(true);
     expect(getMunowatchRecentErrors()).toHaveLength(0);
+  });
+
+  it("parses explicit release years from numbers and dates while ignoring upstream response timestamps", () => {
+    expect(parseMunowatchYearValue(2022, 2027)).toBe(2022);
+    expect(parseMunowatchYearValue("2019", 2027)).toBe(2019);
+    expect(parseMunowatchYearValue("2016-08-12", 2027)).toBe(2016);
+    expect(parseMunowatchYearValue("Aug 12, 2004", 2027)).toBe(2004);
+    expect(parseMunowatchYearValue(1080, 2027)).toBeNull();
+    expect(parseMunowatchYearValue(0, 2027)).toBeNull();
+    expect(parseMunowatchYearValue("2099", 2027)).toBeNull();
+
+    // Never uses `timestamp` (current server clock)
+    expect(
+      extractMunowatchExplicitReleaseYear({
+        release_year: null,
+        year: null,
+        release_date: null,
+      }),
+    ).toBeNull();
+    expect(
+      extractMunowatchExplicitReleaseYear(
+        { release_year: null },
+        { release_date: "2023-09-29" },
+      ),
+    ).toBe(2023);
+  });
+
+  it("extracts bracketed release years from titles without misreading numeric titles", () => {
+    expect(extractReleaseYearFromTitle("Boonie Bears: Back to Earth (2022)", 2027)).toBe(2022);
+    expect(extractReleaseYearFromTitle("Avatar [2009]", 2027)).toBe(2009);
+    expect(extractReleaseYearFromTitle("2012", 2027)).toBeNull();
+    expect(extractReleaseYearFromTitle("1917", 2027)).toBeNull();
+    expect(extractReleaseYearFromTitle("Blade Runner 2049", 2027)).toBeNull();
+  });
+
+  it("extracts release years from Munowatch playingurl filenames while ignoring folders, resolutions, and hashes", () => {
+    expect(
+      extractReleaseYearFromPlayUrl(
+        "https://munotek-vault.b-cdn.net/2026/movies/Avatar.The.Way.of.Water.2022.Part%20-1%201080p.WEBRip.x264-RARBG.mp4",
+        2027,
+      ),
+    ).toBe(2022);
+    expect(
+      extractReleaseYearFromPlayUrl(
+        "https://cdn.example.com/uploads/Boonie%20Bears%20Back%20To%20Earth%20(2022)%20Kevo.mp4",
+        2027,
+      ),
+    ).toBe(2022);
+    expect(
+      extractReleaseYearFromPlayUrl(
+        "https://cdn.example.com/2026/6ac6e/e2a/movie_2160p_1080p_x264.mp4",
+        2027,
+      ),
+    ).toBeNull();
+  });
+
+  it("resolves authoritative release years via lookup without sequel confusion", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("the%20platform%202")) {
+        return new Response(
+          JSON.stringify({
+            d: [
+              { id: "tt8228288", l: "The Platform", qid: "movie", y: 2019 },
+              { id: "tt27729779", l: "The Platform 2", qid: "movie", y: 2024 },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wicker%20parker")) {
+        return new Response(
+          JSON.stringify({
+            d: [{ id: "tt0324554", l: "Wicker Park", qid: "movie", y: 2004 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("timecop")) {
+        return new Response(
+          JSON.stringify({
+            d: [{ id: "tt0111438", l: "Timecop", qid: "movie", y: 1994 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ d: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    expect(await lookupReleaseYearByTitle("The Platform 2", "movie", { maxYear: 2027 })).toBe(2024);
+    expect(await lookupReleaseYearByTitle("Wicker Parker", "movie", { maxYear: 2027 })).toBe(2004);
+    expect(
+      await lookupReleaseYearByTitle("Timecop", "movie", { hintedYear: 2026, maxYear: 2027 }),
+    ).toBe(1994);
+    expect(
+      await lookupReleaseYearByTitle("Just Say It Merry Hearts Tumbeetu", "movie", {
+        maxYear: 2027,
+      }),
+    ).toBeNull();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("follows the release-year resolution priority order cleanly", async () => {
+    const knownCatalogYearByTitle = new Map<string, number>([
+      [normalizeTitleForYearMatch("The Creator"), 2023],
+    ]);
+
+    // 1. Explicit upstream API year wins over everything else
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "The Creator (2020)",
+        kind: "movie",
+        explicitSources: [{ release_year: 2023 }],
+        existingReleaseYear: 2019,
+        knownCatalogYearByTitle,
+        currentYear: 2026,
+      }),
+    ).toBe(2023);
+
+    // 2. Preserves an existing curated non-default DB year (< currentYear)
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "The Creator",
+        kind: "movie",
+        existingReleaseYear: 2021,
+        knownCatalogYearByTitle,
+        currentYear: 2026,
+      }),
+    ).toBe(2021);
+
+    // 3. Uses already-imported catalog year when existing DB year is defaulted (2026)
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "The Creator",
+        kind: "movie",
+        existingReleaseYear: 2026,
+        knownCatalogYearByTitle,
+        currentYear: 2026,
+      }),
+    ).toBe(2023);
+
+    // 4. Uses bracketed year in title when not in catalog map
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "Boonie Bears: Back to Earth (2022)",
+        kind: "movie",
+        existingReleaseYear: 2026,
+        currentYear: 2026,
+      }),
+    ).toBe(2022);
+
+    // 5. Authoritative lookup beats VJ upload year in filename (e.g. Timecop 2026 filename -> 1994)
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          d: [{ id: "tt0111438", l: "Timecop", qid: "movie", y: 1994 }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "Timecop",
+        kind: "movie",
+        playingUrl: "https://cdn.example.com/Time.Cop.2026.VJ.Emmy.1080p.mp4",
+        existingReleaseYear: 2026,
+        allowExternalLookup: true,
+        currentYear: 2026,
+      }),
+    ).toBe(1994);
+
+    // 6. Falls back to video filename year when lookup is unavailable/empty
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "Avatar The Way of Water",
+        kind: "movie",
+        playingUrl:
+          "https://cdn.example.com/Avatar.The.Way.of.Water.2022.1080p.WEBRip.x264.mp4",
+        allowExternalLookup: false,
+        currentYear: 2026,
+      }),
+    ).toBe(2022);
+
+    // 7. Falls back to currentYear when nothing matches
+    expect(
+      await resolveMunowatchReleaseYear({
+        title: "Unknown Local Ugandan Comedy Special",
+        kind: "movie",
+        allowExternalLookup: false,
+        currentYear: 2026,
+      }),
+    ).toBe(2026);
   });
 });

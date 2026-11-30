@@ -4,7 +4,10 @@ import type { Database } from "@/integrations/supabase/types";
 import {
   buildMunowatchVideoRef,
   extractDirectMunowatchPlayUrl,
+  extractMunowatchExplicitReleaseYear,
   extractMunowatchIdFromPlaceholder,
+  extractReleaseYearFromPlayUrl,
+  extractReleaseYearFromTitle,
   fetchMunowatchChannels,
   fetchMunowatchDashboard,
   fetchMunowatchMovie,
@@ -15,13 +18,16 @@ import {
   isMunowatchPlaceholderTitle,
   isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
+  isValidMunowatchReleaseYear,
   MunowatchApiError,
   munowatchBaseUrl,
+  normalizeTitleForYearMatch,
   normalizeVjName,
   parseMunowatchDurationMinutes,
   parseMunowatchQualities,
   parseMunowatchSizeBytes,
   resolveMunowatchPlayUrl,
+  resolveMunowatchReleaseYear,
   sanitizeMunowatchImageUrl,
   searchMunowatch,
   seedMunowatchChannelPlayUrlCache,
@@ -377,6 +383,7 @@ type CollectedItem = {
   size: string;
   timestamp: string | null;
   playingUrl: string;
+  releaseYear: number | null;
 };
 
 function mergeDashboardItem(
@@ -400,6 +407,8 @@ function mergeDashboardItem(
     : (raw.description?.trim() ?? "");
   const cleanPlayUrl =
     raw.playingurl && isSafeMunowatchMediaUrl(raw.playingurl) ? raw.playingurl.trim() : "";
+  const explicitYear =
+    extractMunowatchExplicitReleaseYear(raw) ?? extractReleaseYearFromTitle(cleanTitle);
 
   if (existing) {
     if (isMunowatchPlaceholderTitle(existing.title) && !isMunowatchPlaceholderTitle(cleanTitle)) {
@@ -416,6 +425,7 @@ function mergeDashboardItem(
     if (!existing.size && raw.size) existing.size = raw.size.trim();
     if (!existing.timestamp && raw.timestamp) existing.timestamp = raw.timestamp.trim();
     if (!existing.playingUrl && cleanPlayUrl) existing.playingUrl = cleanPlayUrl;
+    if (existing.releaseYear === null && explicitYear !== null) existing.releaseYear = explicitYear;
     return;
   }
 
@@ -436,6 +446,7 @@ function mergeDashboardItem(
     size: raw.size?.trim() ?? "",
     timestamp: raw.timestamp?.trim() ?? null,
     playingUrl: cleanPlayUrl,
+    releaseYear: explicitYear,
   });
 }
 
@@ -444,8 +455,12 @@ async function upsertSeriesFromDetail(params: {
   hasMunowatchCols: boolean;
   detail: MunowatchSeriesDetail;
   fallbackItem?: CollectedItem;
-  existingSeriesByMunoId: Map<string, { id: string; slug: string; munowatch_id?: string | null }>;
-  existingSeriesBySlug: Map<string, { id: string; slug: string }>;
+  existingSeriesByMunoId: Map<
+    string,
+    { id: string; slug: string; munowatch_id?: string | null; release_year?: number | null }
+  >;
+  existingSeriesBySlug: Map<string, { id: string; slug: string; release_year?: number | null }>;
+  knownCatalogYearByTitle?: ReadonlyMap<string, number>;
 }): Promise<{
   seriesId: string;
   newlyAdded: boolean;
@@ -459,6 +474,7 @@ async function upsertSeriesFromDetail(params: {
     fallbackItem,
     existingSeriesByMunoId,
     existingSeriesBySlug,
+    knownCatalogYearByTitle,
   } = params;
   const nowIso = new Date().toISOString();
 
@@ -522,13 +538,27 @@ async function upsertSeriesFromDetail(params: {
       .map((s) => inferGenreFromSection(s))
       .find((g): g is string => Boolean(g)) ?? "Drama";
 
+  const firstEpisodeWithUrl = rawEpisodes.find((ep) => Boolean(ep.playingurl?.trim()));
+  const resolvedSeriesYear = await resolveMunowatchReleaseYear({
+    title,
+    kind: "series",
+    explicitSources: [
+      detail,
+      fallbackItem?.releaseYear ? { release_year: fallbackItem.releaseYear } : null,
+      rawEpisodes[0] ?? null,
+    ],
+    playingUrl: firstEpisodeWithUrl?.playingurl ?? fallbackItem?.playingUrl ?? null,
+    existingReleaseYear: existing?.release_year ?? null,
+    knownCatalogYearByTitle,
+  });
+
   const baseFields = {
     title,
     description:
       cleanDetailDesc ||
       fallbackItem?.description ||
       `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`,
-    release_year: new Date().getUTCFullYear(),
+    release_year: resolvedSeriesYear,
     rating: 7.5,
     genre: inferredGenre,
     country: "",
@@ -597,6 +627,12 @@ async function upsertSeriesFromDetail(params: {
     const matchingSeason = (detail.seasons ?? []).find(
       (s) => (Number(s.season ?? s.season_number ?? 1) || 1) === sn,
     );
+    const seasonEp = rawEpisodes.find((ep) => ep.parsedSeason === sn);
+    const seasonYear =
+      extractMunowatchExplicitReleaseYear(seasonEp) ??
+      extractReleaseYearFromTitle(matchingSeason?.title) ??
+      extractReleaseYearFromPlayUrl(seasonEp?.playingurl) ??
+      resolvedSeriesYear;
     const { data: sRow } = await admin
       .from("seasons")
       .upsert(
@@ -605,7 +641,7 @@ async function upsertSeriesFromDetail(params: {
           season_number: sn,
           title: matchingSeason?.title?.trim() || `Season ${sn}`,
           poster_url: sanitizeMunowatchImageUrl(matchingSeason?.image) || posterUrl,
-          release_year: new Date().getUTCFullYear(),
+          release_year: seasonYear,
           updated_at: nowIso,
         },
         { onConflict: "series_id,season_number" },
@@ -757,8 +793,8 @@ export async function syncMunowatchCatalog(
     try {
       // 1. Fetch /dashboard, /api/channels, and existing DB rows in parallel
       const movieSelectCols = schemaSupport.hasColumns
-        ? "id, slug, title, description, vj_name, published, munowatch_id, munowatch_section, munowatch_synced_at, created_at"
-        : "id, slug, title, description, vj_name, published, created_at";
+        ? "id, slug, title, description, release_year, vj_name, published, munowatch_id, munowatch_section, munowatch_synced_at, created_at"
+        : "id, slug, title, description, release_year, vj_name, published, created_at";
 
       const [
         dashboardRes,
@@ -808,8 +844,8 @@ export async function syncMunowatchCatalog(
           .from("series")
           .select(
             schemaSupport.hasColumns
-              ? "id, slug, title, munowatch_id, munowatch_series_code, munowatch_synced_at"
-              : "id, slug, title",
+              ? "id, slug, title, release_year, munowatch_id, munowatch_series_code, munowatch_synced_at"
+              : "id, slug, title, release_year",
           )
           .limit(1000),
       ]);
@@ -928,6 +964,7 @@ export async function syncMunowatchCatalog(
         slug: string;
         title: string;
         description?: string | null;
+        release_year?: number | null;
         vj_name?: string | null;
         published?: boolean | null;
         munowatch_id?: string | null;
@@ -941,6 +978,8 @@ export async function syncMunowatchCatalog(
       };
       const existingMoviesByMunoId = new Map<string, ExistingMovieRow>();
       const existingMoviesBySlug = new Map<string, ExistingMovieRow>();
+      const knownCatalogYearByTitle = new Map<string, number>();
+      const currentYear = new Date().getUTCFullYear();
       const placeholderDbIdsToRepair = new Set<string>();
       const duplicateStubMovieIdsToDelete: string[] = [];
       const combinedExistingMovies = new Map<string, ExistingMovieRow>();
@@ -956,6 +995,17 @@ export async function syncMunowatchCatalog(
       for (const row of combinedExistingMovies.values()) {
         const inferredMunoId = extractMunowatchIdFromPlaceholder(row);
         const rowIsStub = isDbRowStub(row);
+        if (
+          typeof row.release_year === "number" &&
+          isValidMunowatchReleaseYear(row.release_year, currentYear + 1) &&
+          row.release_year < currentYear &&
+          !rowIsStub
+        ) {
+          const normKey = normalizeTitleForYearMatch(row.title);
+          if (normKey && (!knownCatalogYearByTitle.has(normKey) || !inferredMunoId)) {
+            knownCatalogYearByTitle.set(normKey, row.release_year);
+          }
+        }
         if (inferredMunoId) {
           const prev = existingMoviesByMunoId.get(inferredMunoId);
           if (!prev) {
@@ -1000,6 +1050,10 @@ export async function syncMunowatchCatalog(
               size: "",
               timestamp: null,
               playingUrl: "",
+              releaseYear:
+                typeof row.release_year === "number" && row.release_year < currentYear
+                  ? row.release_year
+                  : null,
             });
           }
         }
@@ -1009,6 +1063,7 @@ export async function syncMunowatchCatalog(
         id: string;
         slug: string;
         title: string;
+        release_year?: number | null;
         munowatch_id?: string | null;
         munowatch_series_code?: string | null;
       };
@@ -1019,6 +1074,16 @@ export async function syncMunowatchCatalog(
         if (row.munowatch_series_code)
           existingSeriesByMunoId.set(String(row.munowatch_series_code), row);
         existingSeriesBySlug.set(row.slug, row);
+        if (
+          typeof row.release_year === "number" &&
+          isValidMunowatchReleaseYear(row.release_year, currentYear + 1) &&
+          row.release_year < currentYear
+        ) {
+          const normKey = normalizeTitleForYearMatch(row.title);
+          if (normKey && (!knownCatalogYearByTitle.has(normKey) || !row.munowatch_id)) {
+            knownCatalogYearByTitle.set(normKey, row.release_year);
+          }
+        }
       }
 
       const allItems = Array.from(collected.values());
@@ -1206,6 +1271,19 @@ export async function syncMunowatchCatalog(
             desiredSlug !== existing!.slug &&
             !existingMoviesBySlug.has(desiredSlug);
 
+          const resolvedReleaseYear = await resolveMunowatchReleaseYear({
+            title,
+            kind: "movie",
+            explicitSources: [
+              detail,
+              it.releaseYear ? { release_year: it.releaseYear } : null,
+            ],
+            playingUrl: detail?.playingurl || it.playingUrl || verifiedPlayUrl,
+            existingReleaseYear: existing?.release_year ?? null,
+            knownCatalogYearByTitle,
+            currentYear,
+          });
+
           const moviePayload = {
             title,
             ...(shouldRepairSlug ? { slug: desiredSlug } : {}),
@@ -1213,7 +1291,7 @@ export async function syncMunowatchCatalog(
               cleanDetailDesc ||
               cleanItemDesc ||
               `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`,
-            release_year: new Date().getUTCFullYear(),
+            release_year: resolvedReleaseYear,
             duration_minutes: durationMinutes,
             rating: sectionList.some((s) => /most liked|favourites/i.test(s)) ? 8.2 : 7.4,
             vj_name: vjName,
@@ -1378,6 +1456,7 @@ export async function syncMunowatchCatalog(
             detail: sr,
             existingSeriesByMunoId,
             existingSeriesBySlug,
+            knownCatalogYearByTitle,
           });
           if (!res.seriesId) continue;
           seriesSynced++;
@@ -1431,6 +1510,7 @@ export async function syncMunowatchCatalog(
                 fallbackItem: seed,
                 existingSeriesByMunoId,
                 existingSeriesBySlug,
+                knownCatalogYearByTitle,
               });
               if (!res.seriesId) return;
               seriesSynced++;
@@ -1571,23 +1651,43 @@ export async function importSingleMunowatchSeries(codeOrSlug: string): Promise<{
     const existingSeriesRes = await supabaseAdmin
       .from("series")
       .select(
-        schemaSupport.hasColumns ? "id, slug, munowatch_id, munowatch_series_code" : "id, slug",
+        schemaSupport.hasColumns
+          ? "id, slug, title, release_year, munowatch_id, munowatch_series_code"
+          : "id, slug, title, release_year",
       );
 
     const existingByMuno = new Map<
       string,
-      { id: string; slug: string; munowatch_id?: string | null }
+      { id: string; slug: string; munowatch_id?: string | null; release_year?: number | null }
     >();
-    const existingBySlug = new Map<string, { id: string; slug: string }>();
+    const existingBySlug = new Map<
+      string,
+      { id: string; slug: string; release_year?: number | null }
+    >();
+    const knownCatalogYearByTitle = new Map<string, number>();
+    const currentYear = new Date().getUTCFullYear();
     for (const row of (existingSeriesRes.data ?? []) as unknown as Array<{
       id: string;
       slug: string;
+      title?: string | null;
+      release_year?: number | null;
       munowatch_id?: string | null;
       munowatch_series_code?: string | null;
     }>) {
       if (row.munowatch_id) existingByMuno.set(row.munowatch_id, row);
       if (row.munowatch_series_code) existingByMuno.set(row.munowatch_series_code, row);
       existingBySlug.set(row.slug, row);
+      if (
+        row.title &&
+        typeof row.release_year === "number" &&
+        isValidMunowatchReleaseYear(row.release_year, currentYear + 1) &&
+        row.release_year < currentYear
+      ) {
+        const normKey = normalizeTitleForYearMatch(row.title);
+        if (normKey && (!knownCatalogYearByTitle.has(normKey) || !row.munowatch_id)) {
+          knownCatalogYearByTitle.set(normKey, row.release_year);
+        }
+      }
     }
 
     const res = await upsertSeriesFromDetail({
@@ -1596,6 +1696,7 @@ export async function importSingleMunowatchSeries(codeOrSlug: string): Promise<{
       detail,
       existingSeriesByMunoId: existingByMuno,
       existingSeriesBySlug: existingBySlug,
+      knownCatalogYearByTitle,
     });
     invalidateCatalogCache();
     return { ok: true, seriesId: res.seriesId, episodesSynced: res.episodesSynced };
@@ -1606,6 +1707,222 @@ export async function importSingleMunowatchSeries(codeOrSlug: string): Promise<{
       error: err instanceof Error ? err.message : "Failed importing series",
     };
   }
+}
+
+export type MunowatchYearBackfillResult = {
+  moviesChecked: number;
+  moviesUpdated: number;
+  seriesChecked: number;
+  seriesUpdated: number;
+  seasonsUpdated: number;
+  remainingCandidates: number;
+};
+
+const YEAR_REPAIR_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const checkedYearRepairMovieIds = new Map<string, number>();
+const checkedYearRepairSeriesIds = new Map<string, number>();
+let activeYearBackfill: Promise<MunowatchYearBackfillResult> | null = null;
+
+async function fetchAllRowsPaginated<T>(
+  admin: SupabaseClient<Database>,
+  table: "movies" | "series",
+  selectCols: string,
+): Promise<T[]> {
+  const out: T[] = [];
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    const { data, error } = await admin
+      .from(table)
+      .select(selectCols)
+      .order("id", { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error || !data || data.length === 0) break;
+    out.push(...(data as unknown as T[]));
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+  return out;
+}
+
+/**
+ * Repairs Munowatch movies and series whose `release_year` was previously defaulted to the
+ * current year (`2026`), matching them against already-imported catalog rows (e.g. YoCinema),
+ * title/filename year hints, and authoritative title metadata.
+ */
+export async function backfillMunowatchReleaseYears(
+  opts: {
+    limit?: number;
+    onlyDefaultYear?: boolean;
+    forceRecheck?: boolean;
+    admin?: SupabaseClient<Database>;
+  } = {},
+): Promise<MunowatchYearBackfillResult> {
+  if (activeYearBackfill && !opts.admin) return activeYearBackfill;
+
+  const task = (async (): Promise<MunowatchYearBackfillResult> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { invalidateCatalogCache } = await import("./cache.server");
+    const db = opts.admin ?? supabaseAdmin;
+    const schemaSupport = await detectMunowatchSchemaSupport(db);
+    const currentYear = new Date().getUTCFullYear();
+    const limit = Math.max(1, Math.min(opts.limit ?? 300, 5000));
+    const onlyDefaultYear = opts.onlyDefaultYear ?? true;
+    const forceRecheck = opts.forceRecheck ?? false;
+    const now = Date.now();
+
+    type MovieRow = {
+      id: string;
+      slug: string;
+      title: string;
+      release_year: number | null;
+      published?: boolean | null;
+      munowatch_id?: string | null;
+    };
+    type SeriesRow = {
+      id: string;
+      slug: string;
+      title: string;
+      release_year: number | null;
+      published?: boolean | null;
+      munowatch_id?: string | null;
+    };
+
+    const [allMovies, allSeries] = await Promise.all([
+      fetchAllRowsPaginated<MovieRow>(
+        db,
+        "movies",
+        schemaSupport.hasColumns
+          ? "id, slug, title, release_year, published, munowatch_id"
+          : "id, slug, title, release_year, published",
+      ),
+      fetchAllRowsPaginated<SeriesRow>(
+        db,
+        "series",
+        schemaSupport.hasColumns
+          ? "id, slug, title, release_year, published, munowatch_id"
+          : "id, slug, title, release_year, published",
+      ),
+    ]);
+
+    const isMunowatchRow = (row: { slug: string; munowatch_id?: string | null }) =>
+      Boolean(row.munowatch_id) || /-mw-/i.test(row.slug);
+
+    // Build cross-reference map from non-Munowatch (e.g. YoCinema / manual) and curated titles
+    const knownCatalogYearByTitle = new Map<string, number>();
+    for (const row of [...allMovies, ...allSeries]) {
+      if (
+        typeof row.release_year === "number" &&
+        isValidMunowatchReleaseYear(row.release_year, currentYear + 1) &&
+        row.release_year < currentYear &&
+        !isMunowatchPlaceholderTitle(row.title)
+      ) {
+        const key = normalizeTitleForYearMatch(row.title);
+        if (key && (!knownCatalogYearByTitle.has(key) || !isMunowatchRow(row))) {
+          knownCatalogYearByTitle.set(key, row.release_year);
+        }
+      }
+    }
+
+    const needsRepair = (
+      row: { id: string; slug: string; title: string; release_year: number | null; published?: boolean | null; munowatch_id?: string | null },
+      checkedMap: Map<string, number>,
+    ): boolean => {
+      if (row.published === false) return false;
+      if (!isMunowatchRow(row)) return false;
+      if (isMunowatchPlaceholderTitle(row.title)) return false;
+      if (onlyDefaultYear) {
+        const y = row.release_year;
+        const isDefaultOrInvalid =
+          typeof y !== "number" || !isValidMunowatchReleaseYear(y, currentYear + 1) || y >= currentYear;
+        if (!isDefaultOrInvalid) return false;
+      }
+      if (!forceRecheck) {
+        const checkedAt = checkedMap.get(row.id);
+        if (checkedAt && now - checkedAt < YEAR_REPAIR_CACHE_TTL_MS) return false;
+      }
+      return true;
+    };
+
+    const movieCandidates = allMovies.filter((m) => needsRepair(m, checkedYearRepairMovieIds));
+    const seriesCandidates = allSeries.filter((s) => needsRepair(s, checkedYearRepairSeriesIds));
+
+    const moviesBatch = movieCandidates.slice(0, limit);
+    const remainingBudget = Math.max(0, limit - moviesBatch.length);
+    const seriesBatch = seriesCandidates.slice(0, remainingBudget);
+
+    let moviesUpdated = 0;
+    let seriesUpdated = 0;
+    let seasonsUpdated = 0;
+    const nowIso = new Date().toISOString();
+
+    await runPool(moviesBatch, 10, async (row) => {
+      const resolved = await resolveMunowatchReleaseYear({
+        title: row.title,
+        kind: "movie",
+        existingReleaseYear: onlyDefaultYear ? null : row.release_year,
+        knownCatalogYearByTitle,
+        currentYear,
+      });
+      checkedYearRepairMovieIds.set(row.id, Date.now());
+      if (resolved !== row.release_year && isValidMunowatchReleaseYear(resolved, currentYear + 1)) {
+        const { error } = await db
+          .from("movies")
+          .update({ release_year: resolved, updated_at: nowIso })
+          .eq("id", row.id);
+        if (!error) moviesUpdated++;
+      }
+    });
+
+    await runPool(seriesBatch, 8, async (row) => {
+      const resolved = await resolveMunowatchReleaseYear({
+        title: row.title,
+        kind: "series",
+        existingReleaseYear: onlyDefaultYear ? null : row.release_year,
+        knownCatalogYearByTitle,
+        currentYear,
+      });
+      checkedYearRepairSeriesIds.set(row.id, Date.now());
+      if (resolved !== row.release_year && isValidMunowatchReleaseYear(resolved, currentYear + 1)) {
+        const { error } = await db
+          .from("series")
+          .update({ release_year: resolved, updated_at: nowIso })
+          .eq("id", row.id);
+        if (!error) {
+          seriesUpdated++;
+          const { data: updatedSeasons } = await db
+            .from("seasons")
+            .update({ release_year: resolved, updated_at: nowIso })
+            .eq("series_id", row.id)
+            .gte("release_year", currentYear)
+            .select("id");
+          seasonsUpdated += updatedSeasons?.length ?? 0;
+        }
+      }
+    });
+
+    if (moviesUpdated + seriesUpdated > 0) {
+      invalidateCatalogCache();
+    }
+
+    const remainingCandidates =
+      Math.max(0, movieCandidates.length - moviesBatch.length) +
+      Math.max(0, seriesCandidates.length - seriesBatch.length);
+
+    return {
+      moviesChecked: moviesBatch.length,
+      moviesUpdated,
+      seriesChecked: seriesBatch.length,
+      seriesUpdated,
+      seasonsUpdated,
+      remainingCandidates,
+    };
+  })().finally(() => {
+    if (!opts.admin) activeYearBackfill = null;
+  });
+
+  if (!opts.admin) activeYearBackfill = task;
+  return task;
 }
 
 export async function getMunowatchAnalytics(): Promise<MunowatchAnalytics> {
@@ -1942,6 +2259,15 @@ export function ensureMunowatchScheduler() {
           includeSeriesDetails: true,
         });
       }
+
+      // Automatically backfill legacy Munowatch movies/series stuck on the default current year
+      for (let pass = 0; pass < 20; pass++) {
+        const repaired = await backfillMunowatchReleaseYears({ limit: 250 });
+        if (repaired.remainingCandidates <= 0 || (repaired.moviesChecked === 0 && repaired.seriesChecked === 0)) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
     } catch (err) {
       console.error(
         "[Munowatch Boot Sync] warning:",
@@ -1955,9 +2281,11 @@ export function ensureMunowatchScheduler() {
       triggerType: "scheduled",
       discoverViaSearch: true,
       includeSeriesDetails: true,
-    }).catch((err) => {
-      console.error("[Munowatch Scheduled Sync] failed:", err);
-    });
+    })
+      .then(() => backfillMunowatchReleaseYears({ limit: 250 }))
+      .catch((err) => {
+        console.error("[Munowatch Scheduled Sync] failed:", err);
+      });
   }, intervalMs);
 
   if (typeof timer === "object" && "unref" in timer) {

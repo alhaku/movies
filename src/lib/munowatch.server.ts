@@ -25,7 +25,12 @@ export type MunowatchDashboardItem = {
   timestamp?: string;
   playingurl?: string | null;
   streamurl?: string | null;
-  release_year?: number;
+  release_year?: number | string | null;
+  year?: number | string | null;
+  release_date?: string | null;
+  releaseDate?: string | null;
+  released?: string | null;
+  aired?: string | null;
   rating?: number;
 };
 
@@ -75,6 +80,12 @@ export type MunowatchMovieDetail = {
   episode?: number | string;
   quality?: string | null;
   section?: string | null;
+  release_year?: number | string | null;
+  year?: number | string | null;
+  release_date?: string | null;
+  releaseDate?: string | null;
+  released?: string | null;
+  aired?: string | null;
 };
 
 export type MunowatchSeriesEpisode = {
@@ -93,6 +104,11 @@ export type MunowatchSeriesEpisode = {
   streamurl?: string | null;
   description?: string | null;
   timestamp?: string | null;
+  release_year?: number | string | null;
+  year?: number | string | null;
+  release_date?: string | null;
+  releaseDate?: string | null;
+  aired?: string | null;
 };
 
 export type MunowatchSeriesSeason = {
@@ -121,6 +137,11 @@ export type MunowatchSeriesDetail = {
   episodes?: MunowatchSeriesEpisode[];
   seed_id?: string | number | null;
   base_name?: string | null;
+  release_year?: number | string | null;
+  year?: number | string | null;
+  release_date?: string | null;
+  releaseDate?: string | null;
+  first_air_date?: string | null;
 };
 
 export type MunowatchSearchResponse = {
@@ -484,6 +505,467 @@ export function parseMunowatchQualities(raw?: string | null): string[] {
   if (upper.includes("1080") || upper.includes("FHD")) return ["720p", "1080p"];
   if (upper.includes("480") || upper.includes("SD")) return ["480p", "720p"];
   return ["720p", "1080p"];
+}
+
+export type MunowatchYearFields = {
+  release_year?: number | string | null;
+  year?: number | string | null;
+  release_date?: string | null;
+  releaseDate?: string | null;
+  released?: string | null;
+  aired?: string | null;
+  first_air_date?: string | null;
+};
+
+export function isValidMunowatchReleaseYear(
+  year: number,
+  maxYear = new Date().getUTCFullYear() + 1,
+): boolean {
+  return Number.isInteger(year) && year >= 1900 && year <= maxYear;
+}
+
+/**
+ * Parses an explicit year or date field (e.g. `2022`, `"2022"`, `"2022-11-18"`, `"May 16, 2024"`)
+ * into a validated 4-digit release year, rejecting invalid or non-year values like `1080` or `0`.
+ */
+export function parseMunowatchYearValue(
+  raw: unknown,
+  maxYear = new Date().getUTCFullYear() + 1,
+): number | null {
+  if (typeof raw === "number") {
+    return isValidMunowatchReleaseYear(raw, maxYear) ? raw : null;
+  }
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const exact = /^(19\d{2}|20\d{2})$/.exec(trimmed);
+  if (exact?.[1]) {
+    const y = Number(exact[1]);
+    return isValidMunowatchReleaseYear(y, maxYear) ? y : null;
+  }
+
+  const isoPrefix = /^(19\d{2}|20\d{2})[-/.]\d{1,2}(?:[-/.]\d{1,2})?/.exec(trimmed);
+  if (isoPrefix?.[1]) {
+    const y = Number(isoPrefix[1]);
+    return isValidMunowatchReleaseYear(y, maxYear) ? y : null;
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedMs)) {
+    const y = new Date(parsedMs).getUTCFullYear();
+    if (isValidMunowatchReleaseYear(y, maxYear)) return y;
+  }
+
+  return null;
+}
+
+/**
+ * Extracts an explicit upstream release year from Munowatch payload year/date fields.
+ * Never uses `timestamp`, which upstream sets to the current server response time.
+ */
+export function extractMunowatchExplicitReleaseYear(
+  ...sources: Array<MunowatchYearFields | null | undefined>
+): number | null {
+  for (const src of sources) {
+    if (!src) continue;
+    const candidates = [
+      src.release_year,
+      src.year,
+      src.release_date,
+      src.releaseDate,
+      src.released,
+      src.aired,
+      src.first_air_date,
+    ];
+    for (const candidate of candidates) {
+      const parsed = parseMunowatchYearValue(candidate);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a release year tag explicitly attached to a title (e.g. `"Boonie Bears (2022)"`,
+ * `"Avatar [2009]"`), without misreading titles that contain years as part of their name
+ * (like `"2012"`, `"1917"`, or `"Blade Runner 2049"`).
+ */
+export function extractReleaseYearFromTitle(
+  title?: string | null,
+  maxYear = new Date().getUTCFullYear() + 1,
+): number | null {
+  if (!title) return null;
+  const trimmed = title.trim();
+  if (!trimmed) return null;
+
+  const bracketed = /[([](19\d{2}|20\d{2})[)\]]/g;
+  let lastValid: number | null = null;
+  for (const match of trimmed.matchAll(bracketed)) {
+    const y = Number(match[1]);
+    if (isValidMunowatchReleaseYear(y, maxYear)) {
+      lastValid = y;
+    }
+  }
+  return lastValid;
+}
+
+/**
+ * Extracts a release year embedded in the decoded filename (basename) of a Munowatch
+ * video `playingurl` (e.g. `Avatar.The.Way.of.Water.2022.1080p.mp4` -> `2022`,
+ * `Boonie Bears Back To Earth (2022) Kevo.mp4` -> `2022`).
+ * Ignores URL folder paths, resolutions (`1080p`, `2160p`), and codecs (`x264`).
+ */
+export function extractReleaseYearFromPlayUrl(
+  playingUrl?: string | null,
+  maxYear = new Date().getUTCFullYear() + 1,
+): number | null {
+  if (!playingUrl) return null;
+  const trimmed = playingUrl.trim();
+  if (!trimmed) return null;
+
+  let pathname = trimmed;
+  try {
+    pathname = new URL(trimmed).pathname;
+  } catch {
+    pathname = trimmed.split(/[?#]/)[0] ?? trimmed;
+  }
+  const rawBase = pathname.split("/").filter(Boolean).pop() ?? "";
+  if (!rawBase) return null;
+
+  let filename = rawBase;
+  try {
+    filename = decodeURIComponent(rawBase);
+  } catch {
+    filename = rawBase;
+  }
+  // Strip video file extension
+  filename = filename.replace(/\.(?:mp4|mkv|webm|m3u8|mov|avi|ts)$/i, "").trim();
+  if (!filename) return null;
+
+  // 1. Prefer explicitly bracketed years in filename: "(2022)" or "[2023]"
+  const bracketed = extractReleaseYearFromTitle(filename, maxYear);
+  if (bracketed !== null) return bracketed;
+
+  // 2. Match delimited 4-digit years (e.g. ".2022.", " 2025 ", "_2024_", "-2021")
+  //    excluding resolutions like "1080p" / "2160p" and hex/ID tokens.
+  const delimited = /(?:^|[\s._(-])(19\d{2}|20\d{2})(?=$|[\s._)\]-])/g;
+  const matches: number[] = [];
+  for (const m of filename.matchAll(delimited)) {
+    const idx = m.index ?? 0;
+    const afterIdx = idx + m[0].length;
+    const nextChar = filename[afterIdx] ?? "";
+    if (nextChar.toLowerCase() === "p" || nextChar.toLowerCase() === "i") continue;
+    const y = Number(m[1]);
+    if (isValidMunowatchReleaseYear(y, maxYear)) {
+      matches.push(y);
+    }
+  }
+  // If multiple years appear (e.g. "2012.2009.1080p"), the release year tag comes last
+  return matches.length > 0 ? matches[matches.length - 1]! : null;
+}
+
+/**
+ * Normalizes a movie or series title for reliable cross-matching against catalog rows
+ * and external metadata lookups.
+ */
+export function normalizeTitleForYearMatch(raw?: string | null): string {
+  if (!raw) return "";
+  return raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[([](?:19\d{2}|20\d{2})[)\]]/g, " ")
+    .replace(/\b(?:v\.?\s*j\.?\s+[a-z0-9]+|1080p|720p|480p|4k|uhd|hdrip|webrip|bluray|x264|x265)\b/gi, " ")
+    .replace(/\b(?:season|s)\s*0*\d+\b/gi, " ")
+    .replace(/\b(?:episode|ep)\s*0*\d+\b/gi, " ")
+    .replace(/&/g, " and ")
+    .replace(/['’`]/g, "")
+    .replace(/[^a-z0-9]+/gi, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function diceSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const bigrams = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) ?? 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const count = bigrams.get(bg) ?? 0;
+    if (count > 0) {
+      bigrams.set(bg, count - 1);
+      overlap++;
+    }
+  }
+  return (2 * overlap) / (a.length - 1 + (b.length - 1));
+}
+
+function extractTrailingNumberToken(norm: string): string | null {
+  const m = /(?:^|\s)(\d+)$/.exec(norm);
+  return m?.[1] ?? null;
+}
+
+const RELEASE_YEAR_LOOKUP_CACHE_MAX = 6_000;
+const releaseYearLookupCache = new Map<string, number | null>();
+
+export function clearReleaseYearLookupCache(): void {
+  releaseYearLookupCache.clear();
+}
+
+type ImdbSuggestionEntry = {
+  id?: string;
+  l?: string;
+  q?: string;
+  qid?: string;
+  y?: number;
+  rank?: number;
+};
+
+async function fetchImdbSuggestions(query: string): Promise<ImdbSuggestionEntry[]> {
+  const clean = query.trim().toLowerCase();
+  if (!clean) return [];
+  const firstChar = clean.replace(/[^a-z0-9]/g, "")[0] || "x";
+  const url = `https://v3.sg.media-imdb.com/suggestion/${encodeURIComponent(firstChar)}/${encodeURIComponent(clean)}.json`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "Mozilla/5.0 (compatible; MovieStream/1.0)",
+    },
+    signal: AbortSignal.timeout(4_500),
+  });
+  if (!res.ok) return [];
+  const json = (await res.json()) as { d?: ImdbSuggestionEntry[] };
+  return Array.isArray(json.d) ? json.d : [];
+}
+
+/**
+ * Resolves a movie or series's authoritative release year by title using IMDb's public
+ * suggestion index, with strict title-similarity scoring (preventing sequel mismatches
+ * like matching `"The Platform 2"` to `"The Platform"`). Results are cached in memory.
+ */
+export async function lookupReleaseYearByTitle(
+  title: string,
+  kind: "movie" | "series",
+  opts: { hintedYear?: number | null; maxYear?: number } = {},
+): Promise<number | null> {
+  const maxYear = opts.maxYear ?? new Date().getUTCFullYear() + 1;
+  const normalizedTarget = normalizeTitleForYearMatch(title);
+  if (!normalizedTarget || normalizedTarget.length < 2) return null;
+
+  const hintedYear =
+    typeof opts.hintedYear === "number" && isValidMunowatchReleaseYear(opts.hintedYear, maxYear)
+      ? opts.hintedYear
+      : null;
+  const cacheKey = `${kind}:${normalizedTarget}:${hintedYear ?? ""}`;
+  if (releaseYearLookupCache.has(cacheKey)) {
+    return releaseYearLookupCache.get(cacheKey) ?? null;
+  }
+
+  const writeCache = (val: number | null): number | null => {
+    if (releaseYearLookupCache.size >= RELEASE_YEAR_LOOKUP_CACHE_MAX) {
+      const oldest = releaseYearLookupCache.keys().next().value;
+      if (oldest) releaseYearLookupCache.delete(oldest);
+    }
+    releaseYearLookupCache.set(cacheKey, val);
+    return val;
+  };
+
+  try {
+    const cleanQuery = title
+      .replace(/[([](?:19\d{2}|20\d{2})[)\]]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const suggestions = await fetchImdbSuggestions(cleanQuery);
+
+    // If title ends in " 1" or " Part 1" (common on Munowatch for multi-part uploads / Episode 1)
+    // and primary query had no exact hit, also query without the trailing "1" / "Part 1".
+    const strippedPartOne = normalizedTarget.replace(/\s+(?:part\s+)?1$/i, "").trim();
+    if (
+      strippedPartOne &&
+      strippedPartOne !== normalizedTarget &&
+      !suggestions.some(
+        (s) =>
+          typeof s.y === "number" &&
+          normalizeTitleForYearMatch(s.l) === normalizedTarget,
+      )
+    ) {
+      const fallbackSuggestions = await fetchImdbSuggestions(strippedPartOne);
+      if (fallbackSuggestions.length > 0) {
+        const seenIds = new Set(suggestions.map((s) => s.id ?? `${s.l}:${s.y}`));
+        for (const entry of fallbackSuggestions) {
+          const key = entry.id ?? `${entry.l}:${entry.y}`;
+          if (!seenIds.has(key)) {
+            seenIds.add(key);
+            suggestions.push(entry);
+          }
+        }
+      }
+    }
+
+    const movieQids = new Set(["movie", "tvMovie", "video", "short"]);
+    const seriesQids = new Set(["tvSeries", "tvMiniSeries"]);
+    const targetSeqNum = extractTrailingNumberToken(normalizedTarget);
+
+    type ScoredCandidate = {
+      year: number;
+      score: number;
+      index: number;
+    };
+    const scored: ScoredCandidate[] = [];
+
+    for (let idx = 0; idx < suggestions.length; idx++) {
+      const entry = suggestions[idx];
+      if (!entry?.l || typeof entry.y !== "number") continue;
+      if (!isValidMunowatchReleaseYear(entry.y, maxYear)) continue;
+
+      const qid = (entry.qid ?? "").trim();
+      const isMovieType = movieQids.has(qid);
+      const isSeriesType = seriesQids.has(qid);
+      if (!isMovieType && !isSeriesType) continue;
+
+      const normCand = normalizeTitleForYearMatch(entry.l);
+      if (!normCand) continue;
+
+      const candSeqNum = extractTrailingNumberToken(normCand);
+      // Prevent sequel confusion: "The Platform 2" must NOT match "The Platform" (and vice versa),
+      // except when target ends with "1" / "Part 1" matching the base title.
+      if (targetSeqNum && targetSeqNum !== "1" && candSeqNum !== targetSeqNum) {
+        continue;
+      }
+      if (!targetSeqNum && candSeqNum && candSeqNum !== "1") {
+        continue;
+      }
+
+      let titleScore = 0;
+      if (normCand === normalizedTarget) {
+        titleScore = 100;
+      } else if (strippedPartOne && strippedPartOne !== normalizedTarget && normCand === strippedPartOne) {
+        titleScore = 92;
+      } else {
+        const sim = diceSimilarity(normalizedTarget, normCand);
+        if (sim < 0.82) continue;
+        // Require matching first word for fuzzy hits so unrelated short titles don't collide
+        const targetFirst = normalizedTarget.split(" ")[0];
+        const candFirst = normCand.split(" ")[0];
+        if (targetFirst && candFirst && targetFirst !== candFirst && sim < 0.9) continue;
+        titleScore = Math.round(sim * 90);
+      }
+
+      const kindMatches = kind === "series" ? isSeriesType : isMovieType;
+      // Only accept cross-type matches (e.g. series imported as a single movie row) when title is an exact match
+      if (!kindMatches && titleScore < 92) continue;
+
+      let totalScore = titleScore + (kindMatches ? 12 : 0);
+      // Boost if hintedYear (from filename) matches this exact candidate (within ±1 year)
+      if (hintedYear !== null && Math.abs(entry.y - hintedYear) <= 1) {
+        totalScore += 8;
+      }
+      // Small popularity tie-breaker favoring higher-ranked IMDb suggestions
+      totalScore += Math.max(0, 4 - idx * 0.5);
+
+      scored.push({ year: entry.y, score: totalScore, index: idx });
+    }
+
+    if (scored.length === 0) return writeCache(null);
+    scored.sort((a, b) => b.score - a.score || a.index - b.index);
+    return writeCache(scored[0]!.year);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the best verified release year for a Munowatch movie or series:
+ * 1. Explicit upstream API year/date fields (`release_year`, `year`, `release_date`, ...)
+ * 2. Existing curated DB `release_year` (preserved if already non-default and not forced)
+ * 3. Matching title year already imported in MovieStream (e.g. YoCinema / manual entries)
+ * 4. Explicit bracketed release year in title (`"Title (2022)"`)
+ * 5. Authoritative title metadata lookup (with filename year used as disambiguation hint)
+ * 6. Video filename (`playingurl`) release year fallback (e.g. `Movie.2022.1080p.mp4`)
+ * 7. Fallback to existing year or current year.
+ */
+export async function resolveMunowatchReleaseYear(params: {
+  title: string;
+  kind: "movie" | "series";
+  explicitSources?: Array<MunowatchYearFields | null | undefined> | undefined;
+  playingUrl?: string | null | undefined;
+  existingReleaseYear?: number | null | undefined;
+  knownCatalogYearByTitle?: ReadonlyMap<string, number> | undefined;
+  allowExternalLookup?: boolean | undefined;
+  currentYear?: number | undefined;
+}): Promise<number> {
+  const currentYear = params.currentYear ?? new Date().getUTCFullYear();
+  const maxYear = currentYear + 1;
+
+  // 1. Explicit upstream API year/date field
+  const explicitYear = extractMunowatchExplicitReleaseYear(...(params.explicitSources ?? []));
+  if (explicitYear !== null && isValidMunowatchReleaseYear(explicitYear, maxYear)) {
+    return explicitYear;
+  }
+
+  // 2. Preserve an already-curated non-default DB release year so re-syncs never overwrite it
+  if (
+    typeof params.existingReleaseYear === "number" &&
+    isValidMunowatchReleaseYear(params.existingReleaseYear, maxYear) &&
+    params.existingReleaseYear < currentYear
+  ) {
+    return params.existingReleaseYear;
+  }
+
+  // 3. Cross-match against already-imported catalog titles (e.g. YoCinema / manual entries)
+  const normTitle = normalizeTitleForYearMatch(params.title);
+  if (normTitle && params.knownCatalogYearByTitle) {
+    const matched = params.knownCatalogYearByTitle.get(normTitle);
+    if (typeof matched === "number" && isValidMunowatchReleaseYear(matched, maxYear)) {
+      return matched;
+    }
+  }
+
+  // 4. Explicit bracketed release year in title ("Title (2022)")
+  const titleYear = extractReleaseYearFromTitle(params.title, maxYear);
+  if (titleYear !== null) {
+    return titleYear;
+  }
+
+  // Extract optional year hint from video filename (playingurl)
+  const fileYear = extractReleaseYearFromPlayUrl(params.playingUrl, maxYear);
+
+  // 5. Authoritative title lookup (resolves real movie year even when VJ stamped upload year
+  //    like `Time.Cop.2026.VJ.Emmy.mp4` -> 1994, while using `fileYear` to disambiguate remakes)
+  const allowLookup =
+    params.allowExternalLookup ??
+    !(typeof process !== "undefined" && Boolean(process.env["VITEST"]));
+  if (allowLookup && params.title.trim()) {
+    const lookedUp = await lookupReleaseYearByTitle(params.title, params.kind, {
+      hintedYear: fileYear && fileYear < currentYear ? fileYear : null,
+      maxYear,
+    });
+    if (lookedUp !== null) {
+      return lookedUp;
+    }
+  }
+
+  // 6. Fallback to video filename year if present
+  if (fileYear !== null) {
+    return fileYear;
+  }
+
+  // 7. Preserve existing valid year or default to current year
+  if (
+    typeof params.existingReleaseYear === "number" &&
+    isValidMunowatchReleaseYear(params.existingReleaseYear, maxYear)
+  ) {
+    return params.existingReleaseYear;
+  }
+  return currentYear;
 }
 
 export function parseMunowatchRefFromVideoUrl(url?: string | null): MunowatchPlayRef | null {

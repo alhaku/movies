@@ -59,6 +59,10 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const {
+      extractMunowatchExplicitReleaseYear,
+      extractReleaseYearFromPlayUrl,
+      extractReleaseYearFromTitle,
+      isValidMunowatchReleaseYear,
       normalizeVjName,
       parseMunowatchDurationMinutes,
       sanitizeMunowatchImageUrl,
@@ -66,11 +70,21 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
     } = await import("./munowatch.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const [upstream, localMoviesRes, localSeriesRes] = await Promise.all([
-      searchMunowatch(data.query, data.type ?? "all"),
-      supabaseAdmin.from("movies").select("*").limit(1000),
-      supabaseAdmin.from("series").select("*").limit(1000),
-    ]);
+    const upstream = await searchMunowatch(data.query, data.type ?? "all");
+    const rawMovies = [...(upstream.movies ?? []), ...(upstream.items ?? [])];
+    const rawSeries = upstream.series ?? [];
+
+    const upstreamMovieIds = [...new Set(rawMovies.map((m) => String(m.id)).filter(Boolean))];
+    const upstreamSeriesIds = [
+      ...new Set(
+        rawSeries
+          .flatMap((s) => [
+            s.seed_id ? String(s.seed_id) : "",
+            s.series_code ? String(s.series_code) : "",
+          ])
+          .filter(Boolean),
+      ),
+    ];
 
     const extractMwIdFromSlug = (slug: string | null | undefined): string | null => {
       if (!slug) return null;
@@ -78,59 +92,127 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
       return m?.[1] ?? null;
     };
 
-    const movieSlugByMuno = new Map<string, string>();
-    for (const m of localMoviesRes.data ?? []) {
-      const row = m as { slug: string; munowatch_id?: string | null };
+    type LocalRow = {
+      slug: string;
+      release_year?: number | null;
+      munowatch_id?: string | null;
+      munowatch_series_code?: string | null;
+    };
+
+    const loadLocalMovies = async (): Promise<LocalRow[]> => {
+      if (upstreamMovieIds.length === 0) return [];
+      const byId = await supabaseAdmin
+        .from("movies")
+        .select("slug, release_year, munowatch_id")
+        .in("munowatch_id", upstreamMovieIds.slice(0, 200));
+      if (!byId.error && byId.data) return byId.data as LocalRow[];
+      // Fallback for schemas without munowatch_id column
+      const fallback = await supabaseAdmin
+        .from("movies")
+        .select("slug, release_year")
+        .ilike("title", `%${data.query.replace(/[%_]/g, "")}%`)
+        .limit(200);
+      return (fallback.data ?? []) as LocalRow[];
+    };
+
+    const loadLocalSeries = async (): Promise<LocalRow[]> => {
+      if (upstreamSeriesIds.length === 0) return [];
+      const [byId, byCode] = await Promise.all([
+        supabaseAdmin
+          .from("series")
+          .select("slug, release_year, munowatch_id, munowatch_series_code")
+          .in("munowatch_id", upstreamSeriesIds.slice(0, 200)),
+        supabaseAdmin
+          .from("series")
+          .select("slug, release_year, munowatch_id, munowatch_series_code")
+          .in("munowatch_series_code", upstreamSeriesIds.slice(0, 200)),
+      ]);
+      if (!byId.error || !byCode.error) {
+        return [...((byId.data ?? []) as LocalRow[]), ...((byCode.data ?? []) as LocalRow[])];
+      }
+      const fallback = await supabaseAdmin
+        .from("series")
+        .select("slug, release_year")
+        .ilike("title", `%${data.query.replace(/[%_]/g, "")}%`)
+        .limit(200);
+      return (fallback.data ?? []) as LocalRow[];
+    };
+
+    const [localMovies, localSeries] = await Promise.all([loadLocalMovies(), loadLocalSeries()]);
+
+    const movieLocalByMuno = new Map<string, { slug: string; releaseYear: number | null }>();
+    for (const row of localMovies) {
       const mid = row.munowatch_id ? String(row.munowatch_id) : extractMwIdFromSlug(row.slug);
-      if (mid) movieSlugByMuno.set(mid, row.slug);
+      const validYear =
+        typeof row.release_year === "number" && isValidMunowatchReleaseYear(row.release_year)
+          ? row.release_year
+          : null;
+      if (mid) movieLocalByMuno.set(mid, { slug: row.slug, releaseYear: validYear });
     }
 
-    const seriesSlugByCode = new Map<string, string>();
-    for (const s of localSeriesRes.data ?? []) {
-      const row = s as {
-        slug: string;
-        munowatch_id?: string | null;
-        munowatch_series_code?: string | null;
-      };
+    const seriesLocalByCode = new Map<string, { slug: string; releaseYear: number | null }>();
+    for (const row of localSeries) {
       const mid = row.munowatch_id ? String(row.munowatch_id) : extractMwIdFromSlug(row.slug);
-      if (mid) seriesSlugByCode.set(mid, row.slug);
+      const validYear =
+        typeof row.release_year === "number" && isValidMunowatchReleaseYear(row.release_year)
+          ? row.release_year
+          : null;
+      const entry = { slug: row.slug, releaseYear: validYear };
+      if (mid) seriesLocalByCode.set(mid, entry);
       if (row.munowatch_series_code) {
-        seriesSlugByCode.set(String(row.munowatch_series_code), row.slug);
+        seriesLocalByCode.set(String(row.munowatch_series_code), entry);
       }
     }
 
-    const movies = [...(upstream.movies ?? []), ...(upstream.items ?? [])].map((m) => ({
-      id: String(m.id),
-      title: m.title,
-      vjName: normalizeVjName(m.vj),
-      image: sanitizeMunowatchImageUrl(m.image),
-      quality: m.quality ?? "HD",
-      durationMinutes: parseMunowatchDurationMinutes(m.duration),
-      isSeries: Boolean(
-        m.is_series || String(m.media_type ?? m.type ?? "").toUpperCase() === "SERIES",
-      ),
-      seriesCode: m.series_code ? String(m.series_code) : null,
-      localSlug: movieSlugByMuno.get(String(m.id)) ?? null,
-    }));
+    const movies = rawMovies.map((m) => {
+      const local = movieLocalByMuno.get(String(m.id));
+      const releaseYear =
+        local?.releaseYear ??
+        extractMunowatchExplicitReleaseYear(m) ??
+        extractReleaseYearFromTitle(m.title) ??
+        extractReleaseYearFromPlayUrl(m.playingurl) ??
+        null;
+      return {
+        id: String(m.id),
+        title: m.title,
+        vjName: normalizeVjName(m.vj),
+        image: sanitizeMunowatchImageUrl(m.image),
+        quality: m.quality ?? "HD",
+        durationMinutes: parseMunowatchDurationMinutes(m.duration),
+        releaseYear,
+        isSeries: Boolean(
+          m.is_series || String(m.media_type ?? m.type ?? "").toUpperCase() === "SERIES",
+        ),
+        seriesCode: m.series_code ? String(m.series_code) : null,
+        localSlug: local?.slug ?? null,
+      };
+    });
 
-    const series = (upstream.series ?? []).map((s) => {
+    const series = rawSeries.map((s) => {
       const code = s.series_code
         ? String(s.series_code)
         : s.seed_id
           ? String(s.seed_id)
           : (s.slug ?? "");
+      const local =
+        seriesLocalByCode.get(code) ??
+        (s.seed_id ? seriesLocalByCode.get(String(s.seed_id)) : undefined);
+      const title = s.base_name || s.title;
+      const releaseYear =
+        local?.releaseYear ??
+        extractMunowatchExplicitReleaseYear(s) ??
+        extractReleaseYearFromTitle(title) ??
+        null;
       return {
-        title: s.base_name || s.title,
+        title,
         slug: s.slug ?? "",
         seriesCode: code,
         seasonCount: s.season_count ?? (s.seasons ?? []).length,
         episodeCount: s.episode_count ?? s.count ?? 0,
         vjName: normalizeVjName(s.vj),
         image: sanitizeMunowatchImageUrl(s.image),
-        localSlug:
-          seriesSlugByCode.get(code) ??
-          (s.seed_id ? seriesSlugByCode.get(String(s.seed_id)) : undefined) ??
-          null,
+        releaseYear,
+        localSlug: local?.slug ?? null,
       };
     });
 
@@ -257,5 +339,26 @@ export const triggerMunowatchSyncFn = createServerFn({ method: "POST" })
       discoverViaSearch: data?.discoverViaSearch ?? true,
       includeSeriesDetails: data?.includeSeriesDetails ?? true,
       ...(data?.searchQuery ? { searchQueries: [data.searchQuery] } : {}),
+    });
+  });
+
+/** Admin: repair/backfill release years for Munowatch movies, series, and seasons to match actual release years. */
+export const repairMunowatchYearsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        limit: z.number().int().min(1).max(2000).optional(),
+        forceRecheck: z.boolean().optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { backfillMunowatchReleaseYears } = await import("./munowatch-sync.server");
+    return backfillMunowatchReleaseYears({
+      limit: data?.limit ?? 300,
+      forceRecheck: data?.forceRecheck ?? false,
     });
   });
