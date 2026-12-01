@@ -13,7 +13,7 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
-import { AuthProvider } from "@/hooks/use-auth";
+import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { PromoWelcomePopup } from "@/components/ms/PromoWelcomePopup";
@@ -206,6 +206,8 @@ function buildCdnBootstrapScript(cdnOrigin: string | null, cfImageResizing: bool
 
 function RootShell({ children }: { children: ReactNode }) {
   const rootMatch = useMatch({ from: "__root__", shouldThrow: false });
+  const maintenanceMatch = useMatch({ from: "/maintenance", shouldThrow: false });
+  const isMaintenanceRoute = Boolean(maintenanceMatch);
   const publicSupabase = rootMatch?.loaderData?.publicSupabase;
   const bunnyCdnOrigin = rootMatch?.loaderData?.bunnyCdnOrigin ?? null;
   const cfImageResizing = Boolean(rootMatch?.loaderData?.cfImageResizing);
@@ -213,6 +215,9 @@ function RootShell({ children }: { children: ReactNode }) {
     ? JSON.stringify(publicSupabase).replace(/</g, "\\u003c")
     : null;
   const cdnBootstrap = buildCdnBootstrapScript(bunnyCdnOrigin, cfImageResizing);
+  const maintenancePathSync = isMaintenanceRoute
+    ? 'if(typeof location!=="undefined"&&location.pathname!=="/maintenance"){try{window.history.replaceState(null,"","/maintenance");}catch(e){}}'
+    : "";
 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
@@ -220,7 +225,7 @@ function RootShell({ children }: { children: ReactNode }) {
         <HeadContent />
         <script
           dangerouslySetInnerHTML={{
-            __html: `${serializedConfig ? `window.__MOVIESTREAM_SUPABASE__=${serializedConfig};` : ""}${cdnBootstrap}`,
+            __html: `${serializedConfig ? `window.__MOVIESTREAM_SUPABASE__=${serializedConfig};` : ""}${cdnBootstrap}${maintenancePathSync}`,
           }}
         />
       </head>
@@ -268,6 +273,88 @@ const USER_SCOPED_QUERY_KEYS = new Set([
   "admin-web-vitals",
 ]);
 
+function isClientMaintenanceExemptPath(pathname: string): boolean {
+  return (
+    pathname === "/maintenance" ||
+    pathname.startsWith("/maintenance/") ||
+    pathname === "/auth" ||
+    pathname.startsWith("/auth/") ||
+    pathname === "/forgot-password" ||
+    pathname === "/reset-password" ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/")
+  );
+}
+
+function MaintenanceWatcher({ pathname }: { pathname: string }) {
+  const router = useRouter();
+  const { loading, isAdmin, isAdminLoading } = useAuth();
+  const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (typeof process !== "undefined" && process.env["VITEST"]) return;
+    let active = true;
+
+    const pollStatus = async () => {
+      try {
+        const res = await fetch("/api/maintenance/status", {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok || !active) return;
+        const json = (await res.json()) as { maintenance_enabled?: boolean };
+        if (active && typeof json.maintenance_enabled === "boolean") {
+          setMaintenanceEnabled(json.maintenance_enabled);
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    void pollStatus();
+    const interval = window.setInterval(() => {
+      void pollStatus();
+    }, 15_000);
+    const onFocus = () => {
+      void pollStatus();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!maintenanceEnabled) return;
+    if (loading || isAdminLoading || isAdmin) return;
+    if (isClientMaintenanceExemptPath(pathname)) return;
+    void router.navigate({ to: "/maintenance", replace: true });
+  }, [maintenanceEnabled, loading, isAdminLoading, isAdmin, pathname, router]);
+
+  if (
+    !maintenanceEnabled ||
+    !isAdmin ||
+    pathname.startsWith("/admin") ||
+    pathname === "/maintenance" ||
+    pathname.startsWith("/maintenance/")
+  ) {
+    return null;
+  }
+
+  return (
+    <div className="sticky top-0 z-50 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-destructive/95 px-4 py-1.5 text-center text-xs font-medium text-destructive-foreground backdrop-blur">
+      <span>Maintenance Mode is ACTIVE for regular users.</span>
+      <Link to="/admin/maintenance" className="underline underline-offset-2 hover:opacity-90">
+        Manage Maintenance Mode
+      </Link>
+    </div>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
@@ -280,7 +367,11 @@ function RootComponent() {
     setHydrated(true);
   }, []);
 
-  const bare = hydrated && (pathname.startsWith("/watch") || pathname.startsWith("/admin"));
+  const isMaintenanceRoute =
+    pathname === "/maintenance" || pathname.startsWith("/maintenance/");
+  const bare =
+    isMaintenanceRoute ||
+    (hydrated && (pathname.startsWith("/watch") || pathname.startsWith("/admin")));
 
   useEffect(() => {
     void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
@@ -324,14 +415,15 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <NavigationProgressBar />
+        <MaintenanceWatcher pathname={pathname} />
         {!bare && <SiteHeader />}
         <main className="min-h-screen w-full overflow-x-clip">
           {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
           <Outlet />
         </main>
         {!bare && <SiteFooter />}
-        <WhatsAppCommunityPopup />
-        <PromoWelcomePopup />
+        {!isMaintenanceRoute && <WhatsAppCommunityPopup />}
+        {!isMaintenanceRoute && <PromoWelcomePopup />}
         <Toaster richColors position="top-center" />
       </AuthProvider>
     </QueryClientProvider>

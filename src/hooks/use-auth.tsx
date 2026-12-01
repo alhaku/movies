@@ -35,6 +35,7 @@ type AuthCtx = {
   status: AuthStatus;
   error: string | null;
   isAdmin: boolean;
+  isAdminLoading: boolean;
   refreshAuth: () => Promise<boolean>;
 };
 
@@ -45,6 +46,7 @@ const Ctx = createContext<AuthCtx>({
   status: "loading",
   error: null,
   isAdmin: false,
+  isAdminLoading: false,
   refreshAuth: async () => false,
 });
 
@@ -189,7 +191,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [userId, verifyDeviceFn, claimRefFn]);
 
-  const { data: isAdmin = false } = useQuery({
+  const {
+    data: isAdmin = false,
+    isPending: isAdminPending,
+    isFetched: isAdminFetched,
+  } = useQuery({
     queryKey: ["is-admin", userId],
     enabled: !!userId,
     staleTime: 1000 * 60 * 5,
@@ -199,6 +205,137 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return !!data;
     },
   });
+
+  const isAdminLoading = Boolean(userId) && (isAdminPending || !isAdminFetched);
+  const syncedAdminTokenRef = useRef<string | null>(null);
+  const maintenanceKickLockRef = useRef<string | null>(null);
+  const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
+
+  // Sync the server-verified HttpOnly ms_admin_bypass cookie so full-page SSR navigations
+  // recognize verified administrators during Maintenance Mode and clear it on sign-out.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (typeof process !== "undefined" && process.env["VITEST"]) return;
+
+    const accessToken = usableSession?.access_token ?? null;
+    if (userId && isAdmin && accessToken) {
+      if (syncedAdminTokenRef.current === `${userId}:${accessToken}`) return;
+      syncedAdminTokenRef.current = `${userId}:${accessToken}`;
+      void fetch("/api/maintenance/admin-session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({}),
+      }).catch(() => {
+        syncedAdminTokenRef.current = null;
+      });
+      return;
+    }
+
+    if (!loading && (!userId || (!isAdminLoading && !isAdmin))) {
+      if (syncedAdminTokenRef.current !== null) {
+        syncedAdminTokenRef.current = null;
+        void fetch("/api/maintenance/admin-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clear: true }),
+        }).catch(() => {});
+      }
+    }
+  }, [userId, isAdmin, isAdminLoading, loading, usableSession?.access_token]);
+
+  // Monitor live Maintenance Mode status (on mount, window focus, and every 15s)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (typeof process !== "undefined" && process.env["VITEST"]) return;
+    let active = true;
+
+    const checkMaintenance = async () => {
+      try {
+        const res = await fetch("/api/maintenance/status", {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { maintenance_enabled?: boolean };
+        if (active && typeof data.maintenance_enabled === "boolean") {
+          setMaintenanceEnabled(data.maintenance_enabled);
+        }
+      } catch {
+        // Ignore transient network glitches
+      }
+    };
+
+    void checkMaintenance();
+    const interval = window.setInterval(() => {
+      void checkMaintenance();
+    }, 15_000);
+    const onFocus = () => {
+      void checkMaintenance();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  // Immediately sign out every logged-in non-admin user while Maintenance Mode is active
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (typeof process !== "undefined" && process.env["VITEST"]) return;
+    if (!maintenanceEnabled) {
+      maintenanceKickLockRef.current = null;
+      return;
+    }
+    if (loading || !userId || isAdminLoading || isAdmin) return;
+    if (maintenanceKickLockRef.current === userId) return;
+
+    const accessToken = usableSession?.access_token ?? null;
+    maintenanceKickLockRef.current = userId;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        // Double-verify admin status with the backend before forcing sign-out
+        if (accessToken) {
+          const verifyRes = await fetch("/api/maintenance/admin-session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({}),
+          }).catch(() => null);
+          if (verifyRes?.ok) {
+            const verifyJson = (await verifyRes.json().catch(() => null)) as {
+              isAdmin?: boolean;
+            } | null;
+            if (verifyJson?.isAdmin === true) {
+              return;
+            }
+          }
+        }
+        if (cancelled) return;
+        await supabase.auth
+          .signOut({ scope: "global" })
+          .catch(() => supabase.auth.signOut({ scope: "local" }).catch(() => {}));
+        if (cancelled) return;
+        setSession(null);
+        toast.info("You have been signed out because Movie Stream is currently undergoing maintenance.");
+      } catch {
+        maintenanceKickLockRef.current = null;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [maintenanceEnabled, loading, userId, isAdminLoading, isAdmin, usableSession?.access_token]);
 
   const status: AuthStatus = loading
     ? "loading"
@@ -214,9 +351,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       error,
       isAdmin: !!user && isAdmin,
+      isAdminLoading,
       refreshAuth,
     }),
-    [usableSession, user, loading, status, error, isAdmin, refreshAuth],
+    [usableSession, user, loading, status, error, isAdmin, isAdminLoading, refreshAuth],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

@@ -19,6 +19,8 @@ export const DEFAULT_MAINTENANCE_MESSAGE =
 export const DEFAULT_MAINTENANCE_STATUS_LABEL = "SYSTEM UNDER MAINTENANCE";
 export const DEFAULT_MAINTENANCE_FRIENDLY_NOTE =
   "Thank you for your patience. Your entertainment experience is worth the wait.";
+export const MAINTENANCE_LOGIN_BLOCKED_MESSAGE =
+  "Movie Stream is currently undergoing scheduled maintenance. Regular user sign-in is temporarily disabled until maintenance is complete.";
 
 export const ADMIN_BYPASS_COOKIE_NAME = "ms_admin_bypass";
 const ADMIN_BYPASS_TTL_SECONDS = 12 * 60 * 60; // 12 hours
@@ -451,7 +453,58 @@ export async function updateMaintenanceSettings(
   } catch {
     // ignore
   }
+  if (saved.maintenance_enabled) {
+    await revokeAllNonAdminSessionsForMaintenance().catch(() => {});
+  }
   return saved;
+}
+
+/**
+ * Revokes all active non-admin sessions on the backend when Maintenance Mode is active,
+ * preserving active administrator sessions.
+ */
+export async function revokeAllNonAdminSessionsForMaintenance(): Promise<{
+  revokedCount: number;
+  method: "local_store" | "postgres_sessions" | "cache_only";
+}> {
+  adminRoleCache.clear();
+  try {
+    const { clearAllAuthCaches } = await import("@/integrations/supabase/auth-middleware");
+    clearAllAuthCaches();
+  } catch {
+    // ignore
+  }
+  try {
+    const { clearAllMobileAuthCaches } = await import("./mobile-auth.server");
+    clearAllMobileAuthCaches();
+  } catch {
+    // ignore
+  }
+
+  const cfg = resolveServerSupabaseConfig();
+  if (!cfg.url || !cfg.publishableKey) {
+    const { revokeNonAdminLocalSessions } = await import(
+      "@/integrations/supabase/local-store.server"
+    );
+    const revokedCount = revokeNonAdminLocalSessions();
+    return { revokedCount, method: "local_store" };
+  }
+
+  if (getResolvedDatabaseUrl()) {
+    try {
+      await executeDatabaseSql(`
+        DELETE FROM auth.sessions
+        WHERE user_id NOT IN (
+          SELECT user_id FROM public.user_roles WHERE role = 'admin'
+        );
+      `);
+      return { revokedCount: -1, method: "postgres_sessions" };
+    } catch {
+      // Fall through to cache-only revocation; middleware and AuthProvider still enforce immediate sign-out
+    }
+  }
+
+  return { revokedCount: 0, method: "cache_only" };
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +589,7 @@ export function verifyAdminBypassCookie(request: Request, nowMs = Date.now()): s
   }
 }
 
-async function verifyUserHasAdminRole(userId: string): Promise<boolean> {
+export async function verifyUserHasAdminRole(userId: string): Promise<boolean> {
   const now = Date.now();
   const bypassCache = typeof process !== "undefined" && Boolean(process.env["VITEST"]);
   if (!bypassCache) {
@@ -547,6 +600,15 @@ async function verifyUserHasAdminRole(userId: string): Promise<boolean> {
   }
 
   try {
+    const cfg = resolveServerSupabaseConfig();
+    if (!cfg.url || !cfg.serviceRoleKey) {
+      const { executeLocalRpc } = await import("@/integrations/supabase/local-store.server");
+      const localRes = executeLocalRpc("has_role", { _user_id: userId, _role: "admin" });
+      const isAdmin = !localRes.error && localRes.data === true;
+      adminRoleCache.set(userId, { isAdmin, expiresAtMs: now + ADMIN_ROLE_CACHE_TTL_MS });
+      return isAdmin;
+    }
+
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data, error } = await supabaseAdmin.rpc("has_role", {
       _user_id: userId,
@@ -689,6 +751,36 @@ export function buildMaintenanceApi503Response(
       "CDN-Cache-Control": "no-store",
       Pragma: "no-cache",
       ...buildStrictCorsHeaders(request),
+    },
+  });
+}
+
+export function buildMaintenanceAuthBlockedResponse(
+  status: PublicMaintenanceStatus,
+  request: Request,
+  extraHeaders?: Record<string, string>,
+): Response {
+  const retryAfter = String(computeRetryAfterSeconds(status.maintenance_end_time));
+  const payload = {
+    ok: false,
+    code: "MAINTENANCE_MODE",
+    maintenance: true,
+    error: MAINTENANCE_LOGIN_BLOCKED_MESSAGE,
+    maintenance_status: toPublicMaintenanceStatus(status),
+  };
+
+  return new Response(JSON.stringify(payload), {
+    status: 503,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Retry-After": retryAfter,
+      "X-Maintenance-Mode": "active",
+      "Cache-Control": "private, no-store, no-cache, must-revalidate",
+      "CDN-Cache-Control": "no-store",
+      Pragma: "no-cache",
+      "Set-Cookie": clearAdminBypassCookieHeader(request),
+      ...buildStrictCorsHeaders(request, ["POST", "OPTIONS"]),
+      ...(extraHeaders ?? {}),
     },
   });
 }

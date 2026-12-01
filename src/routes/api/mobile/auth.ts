@@ -23,6 +23,11 @@ import {
 } from "@/lib/auth-security.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { logSecurityEvent } from "@/lib/security-log.server";
+import {
+  buildMaintenanceAuthBlockedResponse,
+  getMaintenanceSettings,
+  verifyUserHasAdminRole,
+} from "@/lib/maintenance.server";
 import { MobileAuthBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 const GENERIC_LOGIN_ERROR = "Invalid email, phone number, or password.";
@@ -214,6 +219,19 @@ export const Route = createFileRoute("/api/mobile/auth")({
               session?: { access_token: string; refresh_token: string; expires_in?: number };
               user?: { id: string; email?: string; user_metadata?: Record<string, unknown> };
             };
+            const maintenanceSettings = await getMaintenanceSettings();
+            const isLocalAdmin =
+              loginUserMeta.isAdmin ||
+              (data.user?.id ? await verifyUserHasAdminRole(data.user.id) : false);
+            if (maintenanceSettings.maintenance_enabled && !isLocalAdmin) {
+              if (data.user?.id) {
+                const { revokeLocalUserSessions } = await import(
+                  "@/integrations/supabase/local-store.server"
+                );
+                revokeLocalUserSessions(data.user.id);
+              }
+              return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+            }
             await resetAccountLockout({
               email: loginTrackingKey,
               userId: data.user?.id ?? null,
@@ -261,6 +279,10 @@ export const Route = createFileRoute("/api/mobile/auth")({
           }
 
           if (action === "signup") {
+            const maintenanceSettings = await getMaintenanceSettings();
+            if (maintenanceSettings.maintenance_enabled) {
+              return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+            }
             const email = normalizeEmailForSecurity(body.email);
             if (!email || !body.password || body.password.length < 8) {
               return mobileJson(
@@ -463,6 +485,17 @@ export const Route = createFileRoute("/api/mobile/auth")({
             return recordFailedLoginAndRespond("invalid_credentials");
           }
 
+          const maintenanceSettings = await getMaintenanceSettings();
+          const isMobileAdmin =
+            loginUserMeta.isAdmin || (await verifyUserHasAdminRole(data.user.id));
+          if (maintenanceSettings.maintenance_enabled && !isMobileAdmin) {
+            const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+            await supabaseAdmin.auth.admin.signOut(data.session.access_token, "global").catch(() => {});
+            invalidateMobileAuthCacheForUser(data.user.id);
+            invalidateAuthCacheForUser(data.user.id);
+            return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+          }
+
           await resetAccountLockout({
             email: loginTrackingKey || email,
             userId: data.user.id,
@@ -518,6 +551,10 @@ export const Route = createFileRoute("/api/mobile/auth")({
         }
 
         if (action === "signup") {
+          const maintenanceSettings = await getMaintenanceSettings();
+          if (maintenanceSettings.maintenance_enabled) {
+            return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+          }
           const email = normalizeEmailForSecurity(body.email);
           const fullName = (body.fullName ?? "").trim();
           const rawPhone = (body.phone ?? "").trim();
@@ -646,6 +683,19 @@ export const Route = createFileRoute("/api/mobile/auth")({
           if (error || !data.session || !data.user) {
             return mobileJson({ error: "Session expired" }, 401, request);
           }
+          const maintenanceSettings = await getMaintenanceSettings();
+          if (maintenanceSettings.maintenance_enabled) {
+            const isRefreshAdmin = await verifyUserHasAdminRole(data.user.id);
+            if (!isRefreshAdmin) {
+              const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+              await supabaseAdmin.auth.admin
+                .signOut(data.session.access_token, "global")
+                .catch(() => {});
+              invalidateMobileAuthCacheForUser(data.user.id);
+              invalidateAuthCacheForUser(data.user.id);
+              return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+            }
+          }
           const devMeta = resolveRequestDeviceMeta(request, body);
           if (devMeta.deviceId) {
             const { verifyActiveDeviceSessionServer } = await import("@/lib/devices.server");
@@ -745,6 +795,24 @@ export const Route = createFileRoute("/api/mobile/auth")({
               401,
               request,
             );
+          }
+
+          const maintenanceSettings = await getMaintenanceSettings();
+          if (maintenanceSettings.maintenance_enabled) {
+            const isOtpAdmin = data.user?.id ? await verifyUserHasAdminRole(data.user.id) : false;
+            if (!isOtpAdmin) {
+              if (data.session?.access_token) {
+                const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+                await supabaseAdmin.auth.admin
+                  .signOut(data.session.access_token, "global")
+                  .catch(() => {});
+              }
+              if (data.user?.id) {
+                invalidateMobileAuthCacheForUser(data.user.id);
+                invalidateAuthCacheForUser(data.user.id);
+              }
+              return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+            }
           }
 
           await resetAccountLockout({ email, userId: data.user?.id ?? null });

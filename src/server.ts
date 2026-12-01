@@ -253,9 +253,28 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
   });
 }
 
-function withMaintenance503Headers(
+function isDevOrPreviewServerRequest(request: Request, url: URL): boolean {
+  if (typeof process !== "undefined" && process.env["VITEST"]) {
+    return false;
+  }
+  const viteMode =
+    typeof import.meta !== "undefined"
+      ? (import.meta as { env?: { MODE?: string } }).env?.MODE
+      : undefined;
+  if (viteMode === "development") return true;
+  const host =
+    (request.headers.get("x-forwarded-host") || request.headers.get("host") || url.hostname)
+      .split(",")[0]
+      ?.split(":")[0]
+      ?.trim()
+      .toLowerCase() ?? "";
+  return host === "127.0.0.1" || host === "localhost" || host.endsWith(".run.app");
+}
+
+function withMaintenanceHtmlHeaders(
   response: Response,
   endTimeIso: string | null,
+  statusCode: 200 | 503,
 ): Response {
   const headers = new Headers(response.headers);
   headers.set("Retry-After", String(computeRetryAfterSeconds(endTimeIso)));
@@ -264,8 +283,8 @@ function withMaintenance503Headers(
   headers.set("CDN-Cache-Control", "no-store");
   headers.set("Pragma", "no-cache");
   return new Response(response.body, {
-    status: 503,
-    statusText: "Service Unavailable",
+    status: statusCode,
+    statusText: statusCode === 503 ? "Service Unavailable" : "OK",
     headers,
   });
 }
@@ -274,7 +293,8 @@ function withMaintenance503Headers(
  * Server-side Maintenance Mode enforcement gate.
  * - Returns `null` if maintenance is disabled, the path is exempt, or the request belongs to a verified admin.
  * - Returns HTTP 503 JSON for blocked `/api/*` requests.
- * - Renders `/maintenance` internally with HTTP 503 + `Retry-After` + `no-store` for blocked HTML routes
+ * - Renders `/maintenance` internally with `Retry-After` + `no-store` for blocked HTML routes
+ *   (HTTP 503 in production, HTTP 200 in dev/preview & HEAD health probes so readiness checks stay healthy)
  *   so protected route loaders never execute and there are zero redirect loops.
  */
 export async function enforceServerMaintenanceMiddleware(
@@ -290,17 +310,37 @@ export async function enforceServerMaintenanceMiddleware(
   if (!settings.maintenance_enabled) return null;
 
   const publicStatus = toPublicMaintenanceStatus(settings);
+  const htmlStatus: 200 | 503 = isDevOrPreviewServerRequest(request, url) ? 200 : 503;
 
-  // Explicit `/maintenance` visit: serve the Maintenance page with HTTP 503 for regular users
-  // (or HTTP 200 when an authenticated admin previews `/maintenance?preview=1`).
+  // Keep HEAD readiness probes on / and /maintenance healthy so reverse proxies never
+  // mistake active Maintenance Mode for a dead or unstarted server.
+  if (request.method === "HEAD" && (pathname === "/" || pathname === "/maintenance")) {
+    return new Response(null, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Retry-After": String(computeRetryAfterSeconds(publicStatus.maintenance_end_time)),
+        "X-Maintenance-Mode": "active",
+        "Cache-Control": "private, no-store, no-cache, must-revalidate",
+        "CDN-Cache-Control": "no-store",
+        Pragma: "no-cache",
+      },
+    });
+  }
+
+  // Explicit `/maintenance` visit: serve the Maintenance page with HTTP 503 in production
+  // (HTTP 200 in dev/preview or when an authenticated admin previews `/maintenance?preview=1`).
   if (pathname === "/maintenance") {
     const isAdmin = await isRequestFromVerifiedAdmin(request);
     if (isAdmin) return null;
     try {
       const rendered = await renderMaintenancePage(request);
-      return withMaintenance503Headers(rendered, publicStatus.maintenance_end_time);
+      return withMaintenanceHtmlHeaders(rendered, publicStatus.maintenance_end_time, htmlStatus);
     } catch {
-      return buildMaintenanceFallbackHtmlResponse(publicStatus, request);
+      const fallback = buildMaintenanceFallbackHtmlResponse(publicStatus, request);
+      return htmlStatus === 503
+        ? fallback
+        : withMaintenanceHtmlHeaders(fallback, publicStatus.maintenance_end_time, 200);
     }
   }
 
@@ -319,7 +359,7 @@ export async function enforceServerMaintenanceMiddleware(
   }
 
   // Block all normal application HTML routes (/, /movies, /series, /watch/*, /account, etc.)
-  // by rendering /maintenance directly with HTTP 503 (zero protected data leaked, zero redirect loops).
+  // by rendering /maintenance directly (zero protected data leaked, zero redirect loops).
   try {
     const forwardHeaders = new Headers();
     const accept = request.headers.get("accept");
@@ -335,9 +375,12 @@ export async function enforceServerMaintenanceMiddleware(
       headers: forwardHeaders,
     });
     const rendered = await renderMaintenancePage(maintenanceReq);
-    return withMaintenance503Headers(rendered, publicStatus.maintenance_end_time);
+    return withMaintenanceHtmlHeaders(rendered, publicStatus.maintenance_end_time, htmlStatus);
   } catch {
-    return buildMaintenanceFallbackHtmlResponse(publicStatus, request);
+    const fallback = buildMaintenanceFallbackHtmlResponse(publicStatus, request);
+    return htmlStatus === 503
+      ? fallback
+      : withMaintenanceHtmlHeaders(fallback, publicStatus.maintenance_end_time, 200);
   }
 }
 

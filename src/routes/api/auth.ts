@@ -27,8 +27,11 @@ import {
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { logSecurityEvent } from "@/lib/security-log.server";
 import {
+  buildMaintenanceAuthBlockedResponse,
   clearAdminBypassCookieHeader,
   createAdminBypassCookieHeader,
+  getMaintenanceSettings,
+  verifyUserHasAdminRole,
 } from "@/lib/maintenance.server";
 import { WebAuthBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
@@ -109,6 +112,35 @@ function authJson(
       ...(extraHeaders ?? {}),
     },
   });
+}
+
+async function revokeTransientNonAdminSession(
+  userId: string | null | undefined,
+  accessToken: string | null | undefined,
+  scope: "local" | "global" = "local",
+): Promise<void> {
+  if (userId) {
+    invalidateMobileAuthCacheForUser(userId);
+    invalidateAuthCacheForUser(userId);
+  }
+  try {
+    const sb = await createServerAuthClient();
+    if (!sb) {
+      if (userId) {
+        const { revokeLocalUserSessions } = await import(
+          "@/integrations/supabase/local-store.server"
+        );
+        revokeLocalUserSessions(userId);
+      }
+      return;
+    }
+    if (accessToken) {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await supabaseAdmin.auth.admin.signOut(accessToken, scope).catch(() => {});
+    }
+  } catch {
+    // Best-effort revocation; caller never receives tokens
+  }
 }
 
 async function resolveNormalizedEmailFromIdentifier(identifier: string): Promise<string> {
@@ -294,6 +326,27 @@ export async function handleWebAuthRequest(
       return authJson({ ok: false, error: GENERIC_LOGIN_FAILURE_MESSAGE }, 401, request);
     }
 
+    // Enforce Maintenance Mode: only verified administrators may sign in while active
+    const maintenanceSettings = await getMaintenanceSettings();
+    const isVerifiedAdmin = deps?.resolveUserSecurityMeta
+      ? userMeta.isAdmin
+      : userMeta.isAdmin || (await verifyUserHasAdminRole(authResult.user.id));
+
+    if (maintenanceSettings.maintenance_enabled && !isVerifiedAdmin) {
+      await revokeTransientNonAdminSession(authResult.user.id, authResult.session.access_token, "global");
+      logSecurityEvent({
+        event: "auth.login_failed",
+        severity: "info",
+        request,
+        ipOverride: rl.clientIp,
+        userId: authResult.user.id,
+        identifier: normalizedEmail,
+        statusCode: 503,
+        reason: "maintenance_mode_non_admin_blocked",
+      });
+      return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+    }
+
     // Successful authentication: reset failed-attempt counter & lockout progression
     await resetAccountLockout({
       email: normalizedEmail,
@@ -308,7 +361,7 @@ export async function handleWebAuthRequest(
       userId: authResult.user.id,
       identifier: normalizedEmail,
       statusCode: 200,
-      details: { isAdmin: userMeta.isAdmin },
+      details: { isAdmin: isVerifiedAdmin },
     });
 
     return authJson(
@@ -323,7 +376,7 @@ export async function handleWebAuthRequest(
       200,
       request,
       {
-        "Set-Cookie": userMeta.isAdmin
+        "Set-Cookie": isVerifiedAdmin
           ? createAdminBypassCookieHeader(authResult.user.id, request)
           : clearAdminBypassCookieHeader(request),
       },
@@ -341,6 +394,11 @@ export async function handleWebAuthRequest(
       nowMs,
     });
     if (!rl.allowed) return rl.response;
+
+    const maintenanceSettings = await getMaintenanceSettings();
+    if (maintenanceSettings.maintenance_enabled) {
+      return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+    }
 
     const fullName = (body.fullName ?? "").trim();
     const rawPhone = (body.phone ?? "").trim();
@@ -667,6 +725,20 @@ export async function handleWebAuthRequest(
       );
     }
 
+    const maintenanceSettings = await getMaintenanceSettings();
+    if (maintenanceSettings.maintenance_enabled) {
+      const otpUserId = otpResult.user?.id ?? null;
+      const isOtpAdmin = otpUserId ? await verifyUserHasAdminRole(otpUserId) : false;
+      if (!isOtpAdmin) {
+        await revokeTransientNonAdminSession(
+          otpUserId,
+          otpResult.session?.access_token ?? null,
+          "global",
+        );
+        return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+      }
+    }
+
     await resetAccountLockout({ email, userId: otpResult.user?.id ?? null });
     return authJson(
       { ok: true, session: otpResult.session, user: otpResult.user },
@@ -728,6 +800,14 @@ export async function handleWebAuthRequest(
     if (error || !data.session || !data.user) {
       return authJson({ ok: false, error: "Session expired. Please sign in again." }, 401, request);
     }
+
+    const maintenanceSettings = await getMaintenanceSettings();
+    const isRefreshAdmin = await verifyUserHasAdminRole(data.user.id);
+    if (maintenanceSettings.maintenance_enabled && !isRefreshAdmin) {
+      await revokeTransientNonAdminSession(data.user.id, data.session.access_token, "global");
+      return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
+    }
+
     return authJson(
       {
         ok: true,
@@ -741,6 +821,11 @@ export async function handleWebAuthRequest(
       },
       200,
       request,
+      {
+        "Set-Cookie": isRefreshAdmin
+          ? createAdminBypassCookieHeader(data.user.id, request)
+          : clearAdminBypassCookieHeader(request),
+      },
     );
   }
 

@@ -2,7 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { CheckCircle2, Clock, Film, Gift, ShieldAlert } from "lucide-react";
+import { CheckCircle2, Clock, Film, Gift, ShieldAlert, Wrench } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AuthShell } from "@/components/ms/AuthShell";
 import { DeviceLimitBlockedCard } from "@/components/ms/MyDevicesPanel";
@@ -70,7 +70,7 @@ export const Route = createFileRoute("/auth")({
 function AuthPage() {
   const search = Route.useSearch();
   const router = useRouter();
-  const { session, user, loading } = useAuth();
+  const { session, user, loading, isAdmin, isAdminLoading } = useAuth();
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -78,6 +78,35 @@ function AuthPage() {
   const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
+  const [maintenanceActive, setMaintenanceActive] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let active = true;
+    const loadStatus = async () => {
+      try {
+        const res = await fetch("/api/maintenance/status", {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok || !active) return;
+        const json = (await res.json()) as { maintenance_enabled?: boolean };
+        if (active && typeof json.maintenance_enabled === "boolean") {
+          setMaintenanceActive(json.maintenance_enabled);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+    void loadStatus();
+    const onFocus = () => void loadStatus();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
 
   // Live 1-second countdown whenever an account lockout or rate-limit cooldown is active
   useEffect(() => {
@@ -190,7 +219,58 @@ function AuthPage() {
       if (redirectedRef.current) return;
       redirectedRef.current = true;
       clearPendingAuthIntent();
-      const safeTarget = sanitizeAuthRedirect(targetHref) ?? "/";
+      let safeTarget = sanitizeAuthRedirect(targetHref) ?? "/";
+
+      try {
+        const statusRes = await fetch("/api/maintenance/status", {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        }).catch(() => null);
+        const statusJson = statusRes?.ok
+          ? ((await statusRes.json().catch(() => null)) as { maintenance_enabled?: boolean } | null)
+          : null;
+
+        if (statusJson?.maintenance_enabled) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const activeSession = sessionData.session;
+          const uid = activeSession?.user?.id ?? null;
+          let verifiedAdmin = false;
+          if (uid) {
+            const { data: adminFlag } = await supabase.rpc("has_role", {
+              _user_id: uid,
+              _role: "admin",
+            });
+            verifiedAdmin = adminFlag === true;
+          }
+
+          if (!verifiedAdmin) {
+            await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+            toast.info(
+              "Movie Stream is currently undergoing maintenance. Regular user sign-in is disabled until maintenance is complete.",
+            );
+            await router.navigate({ to: "/maintenance", replace: true });
+            return;
+          }
+
+          if (activeSession?.access_token) {
+            await fetch("/api/maintenance/admin-session", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${activeSession.access_token}`,
+              },
+              body: JSON.stringify({}),
+            }).catch(() => {});
+          }
+          if (safeTarget === "/") {
+            safeTarget = "/admin";
+          }
+        }
+      } catch {
+        // Proceed with standard navigation if status check fails transiently
+      }
+
       try {
         await router.navigate({ href: safeTarget, replace: true });
       } catch {
@@ -205,8 +285,10 @@ function AuthPage() {
   useEffect(() => {
     if (
       !loading &&
+      !isAdminLoading &&
       user &&
       isSessionUsable(session) &&
+      (!maintenanceActive || isAdmin) &&
       !deviceBlocked &&
       !checkingDeviceGate &&
       !busy &&
@@ -214,7 +296,19 @@ function AuthPage() {
     ) {
       void navigateToDestination(dest);
     }
-  }, [user, session, loading, dest, navigateToDestination, deviceBlocked, checkingDeviceGate, busy]);
+  }, [
+    user,
+    session,
+    loading,
+    isAdminLoading,
+    isAdmin,
+    maintenanceActive,
+    dest,
+    navigateToDestination,
+    deviceBlocked,
+    checkingDeviceGate,
+    busy,
+  ]);
 
   async function enforceWebDeviceRegistration(): Promise<boolean> {
     setCheckingDeviceGate(true);
@@ -518,6 +612,22 @@ function AuthPage() {
 
   return (
     <AuthShell>
+      {maintenanceActive && (
+        <div
+          role="status"
+          className="mb-4 flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-3 text-xs text-foreground sm:text-sm"
+        >
+          <Wrench className="mt-0.5 size-4 shrink-0 text-warning" />
+          <div className="space-y-0.5">
+            <p className="font-semibold text-warning">Scheduled Maintenance Active</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Regular user login and new registrations are paused until maintenance is complete.
+              Administrators may continue signing in below.
+            </p>
+          </div>
+        </div>
+      )}
+
       {(intentTitle || (dest.startsWith("/watch/") && intentMovieId)) && (
         <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-xs text-foreground sm:text-sm">
           <Film className="size-4 shrink-0 text-primary" />
@@ -643,8 +753,18 @@ function AuthPage() {
               <Label htmlFor="r-confirm">Confirm password</Label>
               <PasswordInput id="r-confirm" name="confirm" required minLength={8} autoComplete="new-password" />
             </div>
-            <Button type="submit" variant="hero" size="xl" className="w-full" disabled={busy}>
-              {busy ? "Creating account…" : "Create account"}
+            <Button
+              type="submit"
+              variant="hero"
+              size="xl"
+              className="w-full"
+              disabled={busy || maintenanceActive}
+            >
+              {maintenanceActive
+                ? "Registration Paused During Maintenance"
+                : busy
+                  ? "Creating account…"
+                  : "Create account"}
             </Button>
           </form>
         </TabsContent>

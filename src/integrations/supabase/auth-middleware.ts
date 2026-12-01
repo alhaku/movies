@@ -74,6 +74,10 @@ export function invalidateAuthCacheForToken(url: string, token: string): void {
   verifiedTokenCache.delete(hashTokenKey(url, token));
 }
 
+export function clearAllAuthCaches(): void {
+  verifiedTokenCache.clear();
+}
+
 function getCachedVerification(cacheKey: string): CachedAuthVerification | null {
   const entry = verifiedTokenCache.get(cacheKey);
   if (!entry) return null;

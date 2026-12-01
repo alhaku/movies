@@ -245,6 +245,42 @@ export function consumeLocalPasswordResetToken(
   return { ok: true, userId: user.id };
 }
 
+/** Revokes all active sessions for a single local user by rotating their tokenVersion. */
+export function revokeLocalUserSessions(userId: string): boolean {
+  if (!userId) return false;
+  const state = loadState();
+  const user = state.users.find((u) => u.id === userId);
+  if (!user) return false;
+  user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+  saveState(state);
+  return true;
+}
+
+/**
+ * Revokes all active sessions for every non-admin user in the local store while
+ * preserving active administrator sessions (used when Maintenance Mode is enabled).
+ */
+export function revokeNonAdminLocalSessions(): number {
+  const state = loadState();
+  const adminIds = new Set<string>();
+  for (const r of state.user_roles) {
+    if (r["role"] === "admin" && typeof r["user_id"] === "string") {
+      adminIds.add(r["user_id"]);
+    }
+  }
+  let revoked = 0;
+  for (const user of state.users) {
+    if (!adminIds.has(user.id)) {
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      revoked += 1;
+    }
+  }
+  if (revoked > 0) {
+    saveState(state);
+  }
+  return revoked;
+}
+
 function createInitialState(): LocalDbState {
   const genres: Row[] = [
     { id: uuid(), name: "Action", slug: "action" },

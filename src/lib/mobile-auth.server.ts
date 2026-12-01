@@ -216,6 +216,10 @@ export async function invalidateMobileAuthCacheForToken(token: string): Promise<
   mobileAuthCache.delete(key);
 }
 
+export function clearAllMobileAuthCaches(): void {
+  mobileAuthCache.clear();
+}
+
 export async function resolveMobileBearerUser(request: Request): Promise<MobileAuthUser | null> {
   const authHeader = request.headers.get("authorization");
   const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
