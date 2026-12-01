@@ -72,6 +72,30 @@ export function AdminMfaGate({
     setBusy(true);
     setError(null);
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (accessToken) {
+        const guardRes = await fetch("/api/auth", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ action: "mfa-verify-check" }),
+        });
+        if (guardRes.status === 429) {
+          const guardJson = (await guardRes.json().catch(() => ({}))) as {
+            error?: string;
+            retryAfterSeconds?: number;
+          };
+          const mins = guardJson.retryAfterSeconds ? Math.ceil(guardJson.retryAfterSeconds / 60) : null;
+          throw new Error(
+            (guardJson.error || "Too many verification attempts. Please try again later.") +
+              (mins ? ` Try again in ${mins} minute${mins === 1 ? "" : "s"}.` : ""),
+          );
+        }
+      }
+
       const challengeRes = await supabase.auth.mfa.challenge({ factorId });
       if (challengeRes.error || !challengeRes.data) {
         throw new Error(challengeRes.error?.message ?? "Could not start verification challenge.");
@@ -82,6 +106,16 @@ export function AdminMfaGate({
         code: cleanCode,
       });
       if (verifyRes.error) {
+        if (accessToken) {
+          void fetch("/api/auth", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({ action: "mfa-verify-check", failed: true }),
+          }).catch(() => {});
+        }
         throw new Error(verifyRes.error.message || "Invalid verification code.");
       }
       // Refresh session so the newly elevated AAL2 JWT is sent on subsequent server function calls

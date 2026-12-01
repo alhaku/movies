@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Clapperboard, DollarSign, Radio, RefreshCw, Shield, UserCheck, UserX, Users } from "lucide-react";
+import { Clapperboard, DollarSign, Radio, RefreshCw, Shield, ShieldAlert, UserCheck, UserX, Users } from "lucide-react";
 import { getAdminOverviewFn } from "@/lib/admin.functions";
 import { getMunowatchAdminDashboard } from "@/lib/munowatch.functions";
 import { getYocinemaDashboard } from "@/lib/yocinema.functions";
@@ -69,6 +69,11 @@ function Overview() {
       <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <h1 className="text-3xl sm:text-5xl">Overview</h1>
         <div className="flex flex-wrap items-center gap-2.5">
+          <Button asChild size="sm" variant="secondary" className="shrink-0">
+            <Link to="/admin/security">
+              <ShieldAlert className="size-3.5 text-primary" /> Security Events
+            </Link>
+          </Button>
           {munoAnalytics && (
             <div className="flex w-full flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs sm:w-auto sm:gap-3 sm:px-4 sm:text-sm">
               <span

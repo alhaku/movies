@@ -2,7 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { CheckCircle2, Film, Gift } from "lucide-react";
+import { CheckCircle2, Clock, Film, Gift, ShieldAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AuthShell } from "@/components/ms/AuthShell";
 import { DeviceLimitBlockedCard } from "@/components/ms/MyDevicesPanel";
@@ -74,8 +74,36 @@ function AuthPage() {
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [lockoutEndsAtMs, setLockoutEndsAtMs] = useState<number | null>(null);
+  const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
+
+  // Live 1-second countdown whenever an account lockout or rate-limit cooldown is active
+  useEffect(() => {
+    if (!lockoutEndsAtMs) {
+      setLockoutRemainingSec(0);
+      return;
+    }
+    const update = () => {
+      const rem = Math.max(0, Math.ceil((lockoutEndsAtMs - Date.now()) / 1000));
+      setLockoutRemainingSec(rem);
+      if (rem <= 0) {
+        setLockoutEndsAtMs(null);
+      }
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockoutEndsAtMs]);
+
+  const formatCountdown = (seconds: number): string => {
+    const s = Math.max(1, Math.ceil(seconds));
+    if (s < 60) return `${s} ${s === 1 ? "second" : "seconds"}`;
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return rem === 0 ? `${mins} ${mins === 1 ? "minute" : "minutes"}` : `${mins}m ${rem}s`;
+  };
 
   // Synchronous submission & redirect guards prevent duplicate login requests or redirect loops
   const submitLockRef = useRef(false);
@@ -258,17 +286,27 @@ function AuthPage() {
     if (resending) return;
     setResending(true);
     try {
-      const { error } = await supabase.auth.resend({
-        type: "signup",
-        email,
-        options: { emailRedirectTo: window.location.origin + dest },
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resend-verification", email }),
       });
-      if (error) {
-        toast.error(error.message);
-        setFormError(error.message);
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        retryAfterSeconds?: number;
+      };
+      if (!res.ok) {
+        const msg = json.error || "Could not resend confirmation email. Please try again.";
+        if (res.status === 429 && json.retryAfterSeconds) {
+          setLockoutEndsAtMs(Date.now() + json.retryAfterSeconds * 1000);
+        }
+        toast.error(msg);
+        setFormError(msg);
         return;
       }
-      toast.success(`Confirmation link resent to ${email}`);
+      toast.success(json.message || `Confirmation link resent to ${email}`);
       setSentTo(email);
     } catch {
       toast.error("Could not resend confirmation email. Please try again.");
@@ -282,6 +320,7 @@ function AuthPage() {
     if (submitLockRef.current || busy) return;
     submitLockRef.current = true;
     setFormError(null);
+    setLockoutEndsAtMs(null);
     setUnconfirmedEmail(null);
     const f = new FormData(e.currentTarget);
     const email = String(f.get("email")).trim();
@@ -289,14 +328,54 @@ function AuthPage() {
     setBusy(true);
     setCheckingDeviceGate(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        // Uniform message prevents attackers from enumerating valid emails or confirmation status
-        const msg = "Invalid email or password. Check your credentials or create a new account.";
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "login", email, password }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        code?: string;
+        retryAfterSeconds?: number;
+        remainingSeconds?: number;
+        lockedUntil?: string;
+        session?: { access_token: string; refresh_token: string };
+      };
+
+      if (!res.ok || !json.session) {
+        if (res.status === 429) {
+          const retrySec = Number(json.remainingSeconds ?? json.retryAfterSeconds ?? 0);
+          if (json.lockedUntil) {
+            const parsedMs = Date.parse(json.lockedUntil);
+            if (Number.isFinite(parsedMs) && parsedMs > Date.now()) {
+              setLockoutEndsAtMs(parsedMs);
+            } else if (retrySec > 0) {
+              setLockoutEndsAtMs(Date.now() + retrySec * 1000);
+            }
+          } else if (retrySec > 0) {
+            setLockoutEndsAtMs(Date.now() + retrySec * 1000);
+          }
+        }
+        const msg =
+          json.error ||
+          "Invalid email or password. Please check your credentials and try again.";
         setFormError(msg);
         toast.error(msg);
         return;
       }
+
+      const { error: sessionErr } = await supabase.auth.setSession({
+        access_token: json.session.access_token,
+        refresh_token: json.session.refresh_token,
+      });
+      if (sessionErr) {
+        const msg = "Could not establish your session. Please try signing in again.";
+        setFormError(msg);
+        toast.error(msg);
+        return;
+      }
+
       const allowed = await enforceWebDeviceRegistration();
       if (allowed) {
         toast.success("Welcome back!");
@@ -317,6 +396,7 @@ function AuthPage() {
     e.preventDefault();
     if (submitLockRef.current || busy) return;
     setFormError(null);
+    setLockoutEndsAtMs(null);
     setUnconfirmedEmail(null);
     const f = new FormData(e.currentTarget);
     const full_name = String(f.get("name")).trim();
@@ -338,29 +418,44 @@ function AuthPage() {
     setCheckingDeviceGate(true);
     try {
       if (cleanRef) savePendingReferralCode(cleanRef);
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: window.location.origin + dest,
-          data: {
-            full_name,
-            phone,
-            whatsapp_invite_status: "pending",
-            ...(cleanRef ? { referral_code: cleanRef } : {}),
-          },
-        },
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "signup",
+          email,
+          password,
+          fullName: full_name,
+          phone,
+          ...(cleanRef ? { referralCode: cleanRef } : {}),
+        }),
       });
-      if (error) {
-        if (/already registered|already exists/i.test(error.message)) {
-          // Anti-enumeration: show generic email confirmation screen instead of revealing existing accounts
-          setSentTo(email);
-          return;
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        retryAfterSeconds?: number;
+        needsEmailConfirmation?: boolean;
+        session?: { access_token: string; refresh_token: string } | null;
+        user?: { id: string; email: string } | null;
+      };
+
+      if (!res.ok) {
+        if (res.status === 429 && json.retryAfterSeconds) {
+          setLockoutEndsAtMs(Date.now() + json.retryAfterSeconds * 1000);
         }
-        fail("Unable to create account. Please verify your details and try again.");
+        fail(json.error || "Unable to create account. Please verify your details and try again.");
         return;
       }
-      if (data.session) {
+
+      if (json.session) {
+        const { error: sessionErr } = await supabase.auth.setSession({
+          access_token: json.session.access_token,
+          refresh_token: json.session.refresh_token,
+        });
+        if (sessionErr) {
+          fail("Account created, but we could not start your session. Please sign in.");
+          return;
+        }
         if (cleanRef) {
           await claimRefFn({ data: { referralCode: cleanRef, phone } }).catch(() => {});
           savePendingReferralCode(null);
@@ -370,7 +465,7 @@ function AuthPage() {
         const allowed = await enforceWebDeviceRegistration();
         if (allowed) {
           // Trigger the post-signup WhatsApp Community invitation immediately after account creation
-          queueWhatsAppInviteAfterSignup(data.user?.id ?? data.session.user?.id);
+          queueWhatsAppInviteAfterSignup(json.user?.id);
           toast.success("Account created! Welcome to MovieStream.");
           await navigateToDestination(dest);
         }
@@ -437,6 +532,7 @@ function AuthPage() {
         defaultValue={search.mode === "register" ? "register" : "login"}
         onValueChange={() => {
           setFormError(null);
+          setLockoutEndsAtMs(null);
           setUnconfirmedEmail(null);
         }}
       >
@@ -448,9 +544,22 @@ function AuthPage() {
         {formError && (
           <div
             role="alert"
-            className="mb-4 space-y-2 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+            className="mb-4 space-y-2 rounded-xl border border-destructive/40 bg-destructive/10 p-3.5 text-sm text-destructive"
           >
-            <p>{formError}</p>
+            <div className="flex items-start gap-2.5">
+              {lockoutRemainingSec > 0 && (
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+              )}
+              <div className="space-y-1.5">
+                <p>{formError}</p>
+                {lockoutRemainingSec > 0 && (
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-destructive/90">
+                    <Clock className="size-3.5 shrink-0" />
+                    <span>Try again in {formatCountdown(lockoutRemainingSec)}.</span>
+                  </p>
+                )}
+              </div>
+            </div>
             {unconfirmedEmail && (
               <Button
                 type="button"

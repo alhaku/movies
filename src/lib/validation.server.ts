@@ -154,6 +154,21 @@ const DeviceMetaFields = {
     .optional(),
 };
 
+export const StrictOtpTokenSchema = z
+  .string()
+  .trim()
+  .min(6, "Enter the 6-digit verification code")
+  .max(12, "Verification code is too long")
+  .regex(/^[a-zA-Z0-9-]+$/, "Verification code contains invalid characters");
+
+export const StrictOtpTypeSchema = z.enum([
+  "email",
+  "signup",
+  "recovery",
+  "magiclink",
+  "email_change",
+]);
+
 export const MobileAuthBodySchema = z.discriminatedUnion("action", [
   z
     .object({
@@ -191,6 +206,21 @@ export const MobileAuthBodySchema = z.discriminatedUnion("action", [
     .strict(),
   z
     .object({
+      action: z.literal("resend-verification"),
+      email: StrictEmailSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("verify-otp"),
+      email: StrictEmailSchema,
+      token: StrictOtpTokenSchema,
+      type: StrictOtpTypeSchema.default("email"),
+      ...DeviceMetaFields,
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal("change-password"),
       currentPassword: StrictLoginPasswordSchema,
       newPassword: StrictNewPasswordSchema,
@@ -200,6 +230,67 @@ export const MobileAuthBodySchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("logout"),
       ...DeviceMetaFields,
+    })
+    .strict(),
+]);
+
+export const WebAuthBodySchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("login"),
+      identifier: StrictIdentifierSchema.optional(),
+      email: StrictIdentifierSchema.optional(),
+      password: StrictLoginPasswordSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("signup"),
+      email: StrictEmailSchema,
+      password: StrictNewPasswordSchema,
+      fullName: StrictFullNameSchema.optional(),
+      phone: StrictOptionalPhoneSchema.optional(),
+      referralCode: z.string().trim().max(32).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("forgot-password"),
+      identifier: StrictIdentifierSchema.optional(),
+      email: StrictIdentifierSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("resend-verification"),
+      email: StrictEmailSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("verify-otp"),
+      email: StrictEmailSchema,
+      token: StrictOtpTokenSchema,
+      type: StrictOtpTypeSchema.default("email"),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("mfa-verify-check"),
+      failed: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("refresh"),
+      refreshToken: z.string().trim().min(10, "Missing refreshToken").max(4096),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("change-password"),
+      currentPassword: StrictLoginPasswordSchema,
+      newPassword: StrictNewPasswordSchema,
     })
     .strict(),
 ]);

@@ -141,17 +141,36 @@ function Account() {
 
     setChangingPassword(true);
     try {
-      const userEmail = profile.data?.email || (await supabase.auth.getUser()).data.user?.email;
-      if (!userEmail) return fail("Could not verify your account email.");
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) return fail("Your session has expired. Please sign in again.");
 
-      // Verify current password before changing credentials
-      const reauth = await supabase.auth.signInWithPassword({ email: userEmail, password: current });
-      if (reauth.error) return fail("Current password is incorrect");
-
-      const { error } = await supabase.auth.updateUser({ password });
-      if (error) return fail(error.message);
-      await supabase.auth.signOut({ scope: "others" }).catch(() => {});
-      toast.success("Password changed. Other active sessions were signed out.");
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          action: "change-password",
+          currentPassword: current,
+          newPassword: password,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        retryAfterSeconds?: number;
+      };
+      if (!res.ok) {
+        const waitSuffix =
+          res.status === 429 && json.retryAfterSeconds
+            ? ` Try again in ${Math.ceil(json.retryAfterSeconds / 60)} minute(s).`
+            : "";
+        return fail((json.error || "Could not update password. Please try again.") + waitSuffix);
+      }
+      toast.success(json.message || "Password changed. Other active sessions were signed out.");
       formEl.reset();
     } catch (err) {
       fail(err instanceof Error ? err.message : "Could not update password. Please try again.");

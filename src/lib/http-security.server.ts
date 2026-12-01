@@ -19,6 +19,7 @@ export type ApiErrorCode =
   | "NOT_FOUND"
   | "METHOD_NOT_ALLOWED"
   | "RATE_LIMITED"
+  | "ACCOUNT_LOCKED"
   | "REQUEST_TIMEOUT"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
@@ -176,6 +177,7 @@ type RouteMethodRule = {
 };
 
 const API_ROUTE_METHOD_RULES: readonly RouteMethodRule[] = [
+  { match: (p) => p === "/api/auth", methods: ["POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/auth", methods: ["POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/account", methods: ["GET", "POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/payments", methods: ["POST", "OPTIONS"] },

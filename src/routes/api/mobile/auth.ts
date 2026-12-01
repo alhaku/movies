@@ -11,12 +11,16 @@ import {
 import { invalidateAuthCacheForUser } from "@/integrations/supabase/auth-middleware";
 import { getPublicSiteOrigin } from "@/lib/env.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
+import { getClientIpAddress } from "@/lib/rate-limit.server";
 import {
-  buildRateLimitedResponse,
-  checkRateLimit,
-  getClientIpAddress,
-  resetRateLimit,
-} from "@/lib/rate-limit.server";
+  buildAccountLockedResponse,
+  checkAccountLockout,
+  enforceAuthEndpointRateLimits,
+  lookupUserSecurityMetaByEmail,
+  normalizeEmailForSecurity,
+  recordFailedLoginAttempt,
+  resetAccountLockout,
+} from "@/lib/auth-security.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { logSecurityEvent } from "@/lib/security-log.server";
 import { MobileAuthBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
@@ -24,11 +28,21 @@ import { MobileAuthBodySchema, parseStrictJsonBody } from "@/lib/validation.serv
 const GENERIC_LOGIN_ERROR = "Invalid email, phone number, or password.";
 const GENERIC_RESET_MESSAGE =
   "If an account exists for that email or phone number, a password reset link has been sent.";
+const GENERIC_RESEND_MESSAGE =
+  "If an unconfirmed account exists for that email, a confirmation link has been sent.";
 const GENERIC_SIGNUP_CONFIRM_MESSAGE =
   "If this email is eligible, a confirmation link has been sent. Check your inbox or sign in if you already have an account.";
 
 type AuthPayload = {
-  action?: "login" | "signup" | "refresh" | "forgot-password" | "change-password" | "logout";
+  action?:
+    | "login"
+    | "signup"
+    | "refresh"
+    | "forgot-password"
+    | "resend-verification"
+    | "verify-otp"
+    | "change-password"
+    | "logout";
   identifier?: string;
   email?: string;
   password?: string;
@@ -36,6 +50,8 @@ type AuthPayload = {
   newPassword?: string;
   fullName?: string;
   phone?: string;
+  token?: string;
+  type?: "email" | "signup" | "recovery" | "magiclink" | "email_change";
   refreshToken?: string;
   referralCode?: string;
   deviceId?: string;
@@ -45,23 +61,20 @@ type AuthPayload = {
 
 function resolveRequestDeviceMeta(request: Request, body: AuthPayload) {
   const deviceId = (body.deviceId || request.headers.get("x-device-id") || "").trim();
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    null;
+  const resolvedIp = getClientIpAddress(request);
   return {
     deviceId,
     deviceName: body.deviceName?.trim() || null,
     deviceType: body.deviceType?.trim() || "Android",
     userAgent: request.headers.get("user-agent") ?? null,
-    ipAddress: ip,
+    ipAddress: resolvedIp !== "unknown" ? resolvedIp : null,
   };
 }
 
 async function resolveEmailFromIdentifier(identifier: string): Promise<string | null> {
   const trimmed = identifier.trim();
   if (!trimmed) return null;
-  if (trimmed.includes("@")) return trimmed.toLowerCase();
+  if (trimmed.includes("@")) return normalizeEmailForSecurity(trimmed);
 
   const candidates = buildPhoneLookupCandidates(trimmed);
   if (candidates.length === 0) return null;
@@ -74,7 +87,7 @@ async function resolveEmailFromIdentifier(identifier: string): Promise<string | 
     .limit(1)
     .maybeSingle();
 
-  return data?.email?.trim().toLowerCase() ?? null;
+  return data?.email ? normalizeEmailForSecurity(data.email) : null;
 }
 
 async function fetchProfileSummary(userId: string) {
@@ -97,133 +110,87 @@ export const Route = createFileRoute("/api/mobile/auth")({
         const body = parsed.data as AuthPayload;
         const action = parsed.data.action;
 
-        const clientIp = getClientIpAddress(request);
         const corsHeaders = buildStrictCorsHeaders(request, ["POST", "OPTIONS"]);
 
-        // Enforce strict non-blocking IP + account/identifier rate limits per auth action
+        // Enforce unified adaptive IP + per-account rate limits for every protected auth action
+        let clientIp = getClientIpAddress(request);
+        if (action !== "logout") {
+          const idForLimit =
+            action === "login" || action === "forgot-password"
+              ? body.identifier || body.email || ""
+              : body.email || "";
+          const limitCheck = await enforceAuthEndpointRateLimits({
+            action,
+            request,
+            identifier: idForLimit,
+            corsHeaders,
+          });
+          if (!limitCheck.allowed) return limitCheck.response;
+          clientIp = limitCheck.clientIp;
+        }
+
+        // Pre-check atomic account lockout on login before touching Supabase
+        const rawLoginId = (body.identifier || body.email || "").trim();
+        let resolvedLoginEmail: string | null = null;
+        let loginTrackingKey = normalizeEmailForSecurity(rawLoginId);
+        let loginUserMeta: { userId: string | null; isAdmin: boolean } = {
+          userId: null,
+          isAdmin: false,
+        };
+
         if (action === "login") {
-          const idKey = (body.identifier || body.email || "").trim().toLowerCase();
-          const ipLimit = await checkRateLimit("auth_login_ip", clientIp);
-          if (!ipLimit.allowed) {
-            logSecurityEvent({
-              event: "auth.login_lockout",
-              severity: "high",
-              request,
-              identifier: idKey,
-              statusCode: 429,
-              reason: "ip_rate_limited",
-            });
-            return buildRateLimitedResponse(
-              ipLimit,
-              corsHeaders,
-              "Too many login attempts from this network. Please try again later.",
-            );
-          }
-          if (idKey) {
-            const acctCheck = await checkRateLimit("auth_login_account", `${clientIp}:${idKey}`, {
-              consume: false,
-            });
-            if (!acctCheck.allowed) {
+          resolvedLoginEmail = await resolveEmailFromIdentifier(rawLoginId);
+          loginTrackingKey = normalizeEmailForSecurity(resolvedLoginEmail || rawLoginId);
+          if (loginTrackingKey) {
+            loginUserMeta = await lookupUserSecurityMetaByEmail(loginTrackingKey);
+            const preLockout = await checkAccountLockout({ email: loginTrackingKey });
+            if (preLockout.isLocked) {
               logSecurityEvent({
-                event: "auth.login_lockout",
-                severity: "high",
+                event: loginUserMeta.isAdmin ? "auth.admin_login_lockout" : "auth.login_lockout",
+                severity: loginUserMeta.isAdmin ? "critical" : "high",
                 request,
-                identifier: idKey,
+                ipOverride: clientIp,
+                userId: loginUserMeta.userId,
+                identifier: loginTrackingKey,
                 statusCode: 429,
-                reason: "account_lockout",
+                reason: "login_attempted_during_active_lockout",
+                details: {
+                  failedAttempts: preLockout.failedAttempts,
+                  lockoutLevel: preLockout.lockoutLevel,
+                  lockedUntil: preLockout.lockedUntil,
+                  remainingSeconds: preLockout.remainingSeconds,
+                  isAdminTarget: loginUserMeta.isAdmin,
+                },
               });
-              return buildRateLimitedResponse(
-                acctCheck,
-                corsHeaders,
-                "Too many failed login attempts. Please wait before trying again.",
-              );
+              return buildAccountLockedResponse(preLockout, corsHeaders);
             }
-          }
-        } else if (action === "signup") {
-          const emailKey = (body.email ?? "").trim().toLowerCase();
-          const ipLimit = await checkRateLimit("auth_signup_ip", clientIp);
-          if (!ipLimit.allowed) {
-            return buildRateLimitedResponse(
-              ipLimit,
-              corsHeaders,
-              "Too many registration attempts. Please try again later.",
-            );
-          }
-          if (emailKey) {
-            const acctLimit = await checkRateLimit("auth_signup_account", emailKey);
-            if (!acctLimit.allowed) {
-              return buildRateLimitedResponse(
-                acctLimit,
-                corsHeaders,
-                "Too many registration attempts. Please try again later.",
-              );
-            }
-          }
-        } else if (action === "forgot-password") {
-          const idKey = (body.identifier || body.email || "").trim().toLowerCase();
-          const ipLimit = await checkRateLimit("auth_reset_ip", clientIp);
-          if (!ipLimit.allowed) {
-            return buildRateLimitedResponse(
-              ipLimit,
-              corsHeaders,
-              "Too many password reset requests. Please try again later.",
-            );
-          }
-          if (idKey) {
-            const acctLimit = await checkRateLimit("auth_reset_account", idKey);
-            if (!acctLimit.allowed) {
-              return buildRateLimitedResponse(
-                acctLimit,
-                corsHeaders,
-                "Too many password reset requests. Please try again later.",
-              );
-            }
-          }
-        } else if (action === "change-password") {
-          const lim = await checkRateLimit("auth_password_change", clientIp);
-          if (!lim.allowed) {
-            return buildRateLimitedResponse(
-              lim,
-              corsHeaders,
-              "Too many password change attempts. Please wait before trying again.",
-            );
-          }
-        } else if (action === "refresh") {
-          const lim = await checkRateLimit("auth_refresh", clientIp);
-          if (!lim.allowed) {
-            return buildRateLimitedResponse(lim, corsHeaders);
           }
         }
 
-        const loginIdKey = (body.identifier || body.email || "").trim().toLowerCase();
-        const recordFailedLogin = async (reason = "invalid_credentials") => {
-          if (loginIdKey) {
-            const res = await checkRateLimit("auth_login_account", `${clientIp}:${loginIdKey}`, {
-              consume: true,
-            });
-            logSecurityEvent({
-              event: res.allowed ? "auth.login_failed" : "auth.login_lockout",
-              severity: res.allowed ? "warn" : "high",
+        const recordFailedLoginAndRespond = async (reason = "invalid_credentials") => {
+          if (loginTrackingKey) {
+            const state = await recordFailedLoginAttempt({
+              email: loginTrackingKey,
+              userId: loginUserMeta.userId,
+              ip: clientIp,
               request,
-              identifier: loginIdKey,
-              statusCode: 401,
+              isAdminAccount: loginUserMeta.isAdmin,
               reason,
-              details: { remainingAttempts: res.remaining },
             });
+            if (state.isLocked) {
+              return buildAccountLockedResponse(state, corsHeaders);
+            }
           } else {
             logSecurityEvent({
               event: "auth.login_failed",
               severity: "warn",
               request,
+              ipOverride: clientIp,
               statusCode: 401,
               reason,
             });
           }
-        };
-        const clearFailedLogin = async () => {
-          if (loginIdKey) {
-            await resetRateLimit("auth_login_account", `${clientIp}:${loginIdKey}`);
-          }
+          return mobileJson({ error: GENERIC_LOGIN_ERROR }, 401, request);
         };
 
         const sb = await createServerAuthClient();
@@ -232,24 +199,34 @@ export const Route = createFileRoute("/api/mobile/auth")({
         if (!sb) {
           const { executeLocalAuth } = await import("@/integrations/supabase/local-store.server");
           if (action === "login") {
-            const email = await resolveEmailFromIdentifier(body.identifier || body.email || "");
+            const email = resolvedLoginEmail;
             if (!email || !body.password) {
-              await recordFailedLogin();
-              return mobileJson({ error: GENERIC_LOGIN_ERROR }, 401, request);
+              return recordFailedLoginAndRespond("missing_or_unknown_identifier");
             }
-            const res = await executeLocalAuth("signInWithPassword", {
+            const res = executeLocalAuth("signInWithPassword", {
               email,
               password: body.password,
             });
             if (res.error) {
-              await recordFailedLogin();
-              return mobileJson({ error: GENERIC_LOGIN_ERROR }, 401, request);
+              return recordFailedLoginAndRespond("invalid_credentials");
             }
-            await clearFailedLogin();
             const data = res.data as {
               session?: { access_token: string; refresh_token: string; expires_in?: number };
               user?: { id: string; email?: string; user_metadata?: Record<string, unknown> };
             };
+            await resetAccountLockout({
+              email: loginTrackingKey,
+              userId: data.user?.id ?? null,
+            });
+            logSecurityEvent({
+              event: "auth.login_succeeded",
+              severity: "info",
+              request,
+              ipOverride: clientIp,
+              userId: data.user?.id ?? null,
+              identifier: loginTrackingKey,
+              statusCode: 200,
+            });
             const devMeta = resolveRequestDeviceMeta(request, body);
             if (data.user?.id && devMeta.deviceId) {
               const { registerOrVerifyDeviceServer } = await import("@/lib/devices.server");
@@ -284,7 +261,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
           }
 
           if (action === "signup") {
-            const email = (body.email ?? "").trim().toLowerCase();
+            const email = normalizeEmailForSecurity(body.email);
             if (!email || !body.password || body.password.length < 8) {
               return mobileJson(
                 { error: "Valid email and password (8+ chars) are required" },
@@ -292,7 +269,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
                 request,
               );
             }
-            const res = await executeLocalAuth("signUp", {
+            const res = executeLocalAuth("signUp", {
               email,
               password: body.password,
               data: {
@@ -305,8 +282,11 @@ export const Route = createFileRoute("/api/mobile/auth")({
               session?: { access_token: string; refresh_token: string; expires_in?: number } | null;
               user?: { id: string; email?: string; identities?: unknown[] };
             };
-            // Anti-enumeration on duplicate email in local mode
-            if (!data.session && (!data.user?.id || (Array.isArray(data.user?.identities) && data.user.identities.length === 0))) {
+            if (
+              !data.session &&
+              (!data.user?.id ||
+                (Array.isArray(data.user?.identities) && data.user.identities.length === 0))
+            ) {
               return mobileJson(
                 {
                   accessToken: "",
@@ -374,11 +354,32 @@ export const Route = createFileRoute("/api/mobile/auth")({
 
           if (action === "forgot-password") {
             const email = await resolveEmailFromIdentifier(body.identifier || body.email || "");
+            logSecurityEvent({
+              event: "auth.password_reset_requested",
+              severity: "info",
+              request,
+              ipOverride: clientIp,
+              identifier: email || body.identifier || body.email || null,
+              statusCode: 200,
+            });
             if (email) {
               executeLocalAuth("resetPasswordForEmail", { email });
             }
             return mobileJson({ ok: true, message: GENERIC_RESET_MESSAGE }, 200, request);
           }
+
+          if (action === "resend-verification") {
+            return mobileJson({ ok: true, message: GENERIC_RESEND_MESSAGE }, 200, request);
+          }
+
+          if (action === "verify-otp") {
+            return mobileJson(
+              { error: "Invalid or expired verification code. Please try again." },
+              401,
+              request,
+            );
+          }
+
           if (action === "change-password") {
             const authUser = await resolveMobileBearerUser(request);
             if (!authUser) {
@@ -401,25 +402,42 @@ export const Route = createFileRoute("/api/mobile/auth")({
                 request,
               );
             }
+            const userEmail = normalizeEmailForSecurity(authUser.email || authUser.userId);
+            const preLock = await checkAccountLockout({ email: userEmail });
+            if (preLock.isLocked) {
+              return buildAccountLockedResponse(preLock, corsHeaders);
+            }
             const updateRes = executeLocalAuth(
               "updateUser",
               { password: body.newPassword, current_password: body.currentPassword },
               authUser.token,
             );
             if (updateRes.error) {
-              return mobileJson({ error: updateRes.error.message }, 401, request);
+              const st = await recordFailedLoginAttempt({
+                email: userEmail,
+                userId: authUser.userId,
+                ip: clientIp,
+                request,
+                reason: "change_password_invalid_current",
+              });
+              if (st.isLocked) return buildAccountLockedResponse(st, corsHeaders);
+              return mobileJson({ error: "Current password is incorrect" }, 401, request);
             }
+            await resetAccountLockout({ email: userEmail, userId: authUser.userId });
             invalidateMobileAuthCacheForUser(authUser.userId);
             invalidateAuthCacheForUser(authUser.userId);
             logSecurityEvent({
               event: "auth.password_changed",
               severity: "info",
               request,
+              ipOverride: clientIp,
               userId: authUser.userId,
+              identifier: userEmail,
               statusCode: 200,
             });
             return mobileJson({ ok: true, message: "Your password has been updated." }, 200, request);
           }
+
           if (action === "logout") {
             const authUser = await resolveMobileBearerUser(request);
             if (authUser) {
@@ -432,10 +450,9 @@ export const Route = createFileRoute("/api/mobile/auth")({
         }
 
         if (action === "login") {
-          const email = await resolveEmailFromIdentifier(body.identifier || body.email || "");
+          const email = resolvedLoginEmail;
           if (!email || !body.password) {
-            await recordFailedLogin("missing_or_unknown_identifier");
-            return mobileJson({ error: GENERIC_LOGIN_ERROR }, 401, request);
+            return recordFailedLoginAndRespond("missing_or_unknown_identifier");
           }
 
           const { data, error } = await sb.auth.signInWithPassword({
@@ -443,11 +460,23 @@ export const Route = createFileRoute("/api/mobile/auth")({
             password: body.password,
           });
           if (error || !data.session || !data.user) {
-            await recordFailedLogin("invalid_credentials");
-            // Return identical generic error to prevent account / confirmation-state enumeration
-            return mobileJson({ error: GENERIC_LOGIN_ERROR }, 401, request);
+            return recordFailedLoginAndRespond("invalid_credentials");
           }
-          await clearFailedLogin();
+
+          await resetAccountLockout({
+            email: loginTrackingKey || email,
+            userId: data.user.id,
+          });
+          logSecurityEvent({
+            event: "auth.login_succeeded",
+            severity: "info",
+            request,
+            ipOverride: clientIp,
+            userId: data.user.id,
+            identifier: email,
+            statusCode: 200,
+            details: { isAdmin: loginUserMeta.isAdmin, surface: "mobile" },
+          });
 
           // Backend-enforced 3-device limit check on login
           const devMeta = resolveRequestDeviceMeta(request, body);
@@ -489,7 +518,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
         }
 
         if (action === "signup") {
-          const email = (body.email ?? "").trim().toLowerCase();
+          const email = normalizeEmailForSecurity(body.email);
           const fullName = (body.fullName ?? "").trim();
           const rawPhone = (body.phone ?? "").trim();
           const phone = rawPhone ? (normaliseUgPhone(rawPhone) ?? rawPhone) : "";
@@ -514,7 +543,6 @@ export const Route = createFileRoute("/api/mobile/auth")({
 
           if (error) {
             if (/already registered|already exists/i.test(error.message)) {
-              // Anti-enumeration: match unconfirmed signup response shape instead of revealing account existence
               return mobileJson(
                 {
                   accessToken: "",
@@ -528,10 +556,13 @@ export const Route = createFileRoute("/api/mobile/auth")({
                 request,
               );
             }
-            return mobileJson({ error: "Unable to complete registration. Please check your details." }, 400, request);
+            return mobileJson(
+              { error: "Unable to complete registration. Please check your details." },
+              400,
+              request,
+            );
           }
 
-          // Supabase returns an empty identities array when email enumeration protection hides duplicate signups
           if (Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
             return mobileJson(
               {
@@ -613,7 +644,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
             refresh_token: body.refreshToken,
           });
           if (error || !data.session || !data.user) {
-            return mobileJson({ error: error?.message || "Session expired" }, 401, request);
+            return mobileJson({ error: "Session expired" }, 401, request);
           }
           const devMeta = resolveRequestDeviceMeta(request, body);
           if (devMeta.deviceId) {
@@ -655,6 +686,14 @@ export const Route = createFileRoute("/api/mobile/auth")({
 
         if (action === "forgot-password") {
           const email = await resolveEmailFromIdentifier(body.identifier || body.email || "");
+          logSecurityEvent({
+            event: "auth.password_reset_requested",
+            severity: "info",
+            request,
+            ipOverride: clientIp,
+            identifier: email || body.identifier || body.email || null,
+            statusCode: 200,
+          });
           if (email) {
             const origin = getPublicSiteOrigin(request);
             await sb.auth
@@ -663,11 +702,69 @@ export const Route = createFileRoute("/api/mobile/auth")({
               })
               .catch(() => {});
           }
-          // Always return the exact same 200 response to prevent account enumeration
+          return mobileJson({ ok: true, message: GENERIC_RESET_MESSAGE }, 200, request);
+        }
+
+        if (action === "resend-verification") {
+          const email = normalizeEmailForSecurity(body.email);
+          const origin = getPublicSiteOrigin(request);
+          await sb.auth
+            .resend({
+              type: "signup",
+              email,
+              options: { emailRedirectTo: `${origin}/auth` },
+            })
+            .catch(() => {});
+          return mobileJson({ ok: true, message: GENERIC_RESEND_MESSAGE }, 200, request);
+        }
+
+        if (action === "verify-otp") {
+          const email = normalizeEmailForSecurity(body.email);
+          const preLockout = await checkAccountLockout({ email });
+          if (preLockout.isLocked) {
+            return buildAccountLockedResponse(preLockout, corsHeaders);
+          }
+
+          const { data, error } = await sb.auth.verifyOtp({
+            email,
+            token: body.token ?? "",
+            type: body.type ?? "email",
+          });
+          if (error) {
+            logSecurityEvent({
+              event: "auth.otp_failed",
+              severity: "warn",
+              request,
+              ipOverride: clientIp,
+              identifier: email,
+              statusCode: 401,
+              reason: "invalid_or_expired_otp",
+            });
+            return mobileJson(
+              { error: "Invalid or expired verification code. Please try again." },
+              401,
+              request,
+            );
+          }
+
+          await resetAccountLockout({ email, userId: data.user?.id ?? null });
+          const profile = data.user?.id ? await fetchProfileSummary(data.user.id) : null;
           return mobileJson(
             {
               ok: true,
-              message: GENERIC_RESET_MESSAGE,
+              accessToken: data.session?.access_token ?? "",
+              refreshToken: data.session?.refresh_token ?? "",
+              expiresIn: data.session?.expires_in ?? 0,
+              user: data.user
+                ? {
+                    id: data.user.id,
+                    email: data.user.email ?? email,
+                    fullName:
+                      profile?.full_name || String(data.user.user_metadata?.["full_name"] ?? ""),
+                    phone: profile?.phone || String(data.user.user_metadata?.["phone"] ?? ""),
+                    avatarUrl: profile?.avatar_url ?? null,
+                  }
+                : null,
             },
             200,
             request,
@@ -699,7 +796,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
             );
           }
 
-          let userEmail = authUser.email;
+          let userEmail = normalizeEmailForSecurity(authUser.email);
           if (!userEmail) {
             const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
             const { data: prof } = await supabaseAdmin
@@ -707,10 +804,15 @@ export const Route = createFileRoute("/api/mobile/auth")({
               .select("email")
               .eq("id", authUser.userId)
               .maybeSingle();
-            userEmail = prof?.email ?? null;
+            userEmail = normalizeEmailForSecurity(prof?.email);
           }
           if (!userEmail) {
             return mobileJson({ error: "Could not verify account email" }, 400, request);
+          }
+
+          const preLockout = await checkAccountLockout({ email: userEmail });
+          if (preLockout.isLocked) {
+            return buildAccountLockedResponse(preLockout, corsHeaders);
           }
 
           // Re-authenticate with current password before allowing password change
@@ -719,6 +821,16 @@ export const Route = createFileRoute("/api/mobile/auth")({
             password: currentPassword,
           });
           if (verifyRes.error || !verifyRes.data.user || verifyRes.data.user.id !== authUser.userId) {
+            const userMeta = await lookupUserSecurityMetaByEmail(userEmail);
+            const st = await recordFailedLoginAttempt({
+              email: userEmail,
+              userId: authUser.userId,
+              ip: clientIp,
+              request,
+              isAdminAccount: userMeta.isAdmin,
+              reason: "change_password_invalid_current",
+            });
+            if (st.isLocked) return buildAccountLockedResponse(st, corsHeaders);
             return mobileJson({ error: "Current password is incorrect" }, 401, request);
           }
 
@@ -732,13 +844,16 @@ export const Route = createFileRoute("/api/mobile/auth")({
 
           // Revoke other active sessions and flush server verification caches on password change
           await supabaseAdmin.auth.admin.signOut(authUser.token, "others").catch(() => {});
+          await resetAccountLockout({ email: userEmail, userId: authUser.userId });
           invalidateMobileAuthCacheForUser(authUser.userId);
           invalidateAuthCacheForUser(authUser.userId);
           logSecurityEvent({
             event: "auth.password_changed",
             severity: "info",
             request,
+            ipOverride: clientIp,
             userId: authUser.userId,
+            identifier: userEmail,
             statusCode: 200,
           });
 

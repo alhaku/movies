@@ -661,3 +661,245 @@ export const getAdminAuditLogsFn = createServerFn({ method: "GET" })
       created_at: r.created_at,
     }));
   });
+
+export type AdminSecurityEventItem = {
+  id: string;
+  eventType: string;
+  severity: string;
+  identifierHint: string;
+  ipHint: string;
+  requestPath: string;
+  statusCode: number | null;
+  reason: string;
+  detailsJson: string;
+  createdAt: string;
+};
+
+export type AdminSuspiciousIpRow = {
+  ipHint: string;
+  totalEvents: number;
+  failedLogins: number;
+  lockouts: number;
+  rateLimitViolations: number;
+  suspiciousAlerts: number;
+  distinctAccounts: number;
+  lastSeenAt: string;
+};
+
+export const getAdminSecurityEventsFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { listAccountLockoutsForAdmin } = await import("./auth-security.server");
+    const { getRecentInMemorySecurityEvents, redactLogValue } = await import(
+      "./security-log.server"
+    );
+
+    const [dbEventsRes, lockouts] = await Promise.all([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (supabaseAdmin as any)
+        .from("security_audit_events")
+        .select(
+          "id, event_type, severity, identifier_hint, ip_hint, request_path, status_code, reason, details, created_at",
+        )
+        .order("created_at", { ascending: false })
+        .limit(200),
+      listAccountLockoutsForAdmin(100),
+    ]);
+
+    const dbRows = (!dbEventsRes?.error && Array.isArray(dbEventsRes?.data)
+      ? dbEventsRes.data
+      : []) as Array<{
+      id: string;
+      event_type: string;
+      severity: string;
+      identifier_hint: string | null;
+      ip_hint: string | null;
+      request_path: string | null;
+      status_code: number | null;
+      reason: string | null;
+      details: unknown;
+      created_at: string;
+    }>;
+
+    const normalizedDbEvents: AdminSecurityEventItem[] = dbRows.map((row) => ({
+      id: String(row.id),
+      eventType: String(row.event_type ?? ""),
+      severity: String(row.severity ?? "warn"),
+      identifierHint: String(row.identifier_hint ?? ""),
+      ipHint: String(row.ip_hint ?? "unknown"),
+      requestPath: String(row.request_path ?? ""),
+      statusCode: typeof row.status_code === "number" ? row.status_code : null,
+      reason: String(row.reason ?? ""),
+      detailsJson: JSON.stringify(redactLogValue(row.details ?? {}) ?? {}),
+      createdAt: String(row.created_at ?? new Date().toISOString()),
+    }));
+
+    // Merge recent in-memory redacted events when DB has fewer/no rows (e.g. local mode or before migration)
+    const memEvents: AdminSecurityEventItem[] = getRecentInMemorySecurityEvents(200).map((e) => ({
+      id: e.id,
+      eventType: e.event,
+      severity: e.severity,
+      identifierHint: e.identifierHint ?? "",
+      ipHint: e.ipHint || "unknown",
+      requestPath: e.path || "",
+      statusCode: e.statusCode ?? null,
+      reason: e.reason ?? "",
+      detailsJson: JSON.stringify(redactLogValue(e.details ?? {}) ?? {}),
+      createdAt: e.ts,
+    }));
+
+    const events = normalizedDbEvents.length > 0 ? normalizedDbEvents : memEvents;
+
+    const cutoff24hMs = Date.now() - 24 * 60 * 60_000;
+    let failedLogins24h = 0;
+    let rateLimitViolations24h = 0;
+    let adminTargeted24h = 0;
+
+    const ipMap = new Map<
+      string,
+      {
+        totalEvents: number;
+        failedLogins: number;
+        lockouts: number;
+        rateLimitViolations: number;
+        suspiciousAlerts: number;
+        accounts: Set<string>;
+        lastSeenAt: string;
+      }
+    >();
+
+    for (const ev of events) {
+      const tsMs = Date.parse(ev.createdAt);
+      const isRecent24h = Number.isFinite(tsMs) && tsMs >= cutoff24hMs;
+      const isFailedLogin =
+        ev.eventType === "auth.login_failed" || ev.eventType === "auth.admin_login_failed";
+      const isLockout =
+        ev.eventType === "auth.login_lockout" || ev.eventType === "auth.admin_login_lockout";
+      const isRateLimit =
+        ev.eventType === "api.rate_limited" ||
+        ev.eventType.endsWith("_rate_limited") ||
+        ev.statusCode === 429;
+      const isSuspicious = ev.eventType === "auth.suspicious_ip";
+      const isAdminAlert =
+        ev.eventType === "auth.admin_login_failed" ||
+        ev.eventType === "auth.admin_login_lockout" ||
+        ev.eventType === "admin.mfa_required";
+
+      if (isRecent24h) {
+        if (isFailedLogin) failedLogins24h += 1;
+        if (isRateLimit) rateLimitViolations24h += 1;
+        if (isAdminAlert) adminTargeted24h += 1;
+      }
+
+      if (ev.ipHint && ev.ipHint !== "unknown") {
+        let agg = ipMap.get(ev.ipHint);
+        if (!agg) {
+          agg = {
+            totalEvents: 0,
+            failedLogins: 0,
+            lockouts: 0,
+            rateLimitViolations: 0,
+            suspiciousAlerts: 0,
+            accounts: new Set<string>(),
+            lastSeenAt: ev.createdAt,
+          };
+          ipMap.set(ev.ipHint, agg);
+        }
+        agg.totalEvents += 1;
+        if (isFailedLogin) agg.failedLogins += 1;
+        if (isLockout) agg.lockouts += 1;
+        if (isRateLimit) agg.rateLimitViolations += 1;
+        if (isSuspicious) agg.suspiciousAlerts += 1;
+        if (ev.identifierHint) agg.accounts.add(ev.identifierHint);
+        if (ev.createdAt > agg.lastSeenAt) agg.lastSeenAt = ev.createdAt;
+      }
+    }
+
+    const suspiciousIps: AdminSuspiciousIpRow[] = Array.from(ipMap.entries())
+      .map(([ipHint, agg]) => ({
+        ipHint,
+        totalEvents: agg.totalEvents,
+        failedLogins: agg.failedLogins,
+        lockouts: agg.lockouts,
+        rateLimitViolations: agg.rateLimitViolations,
+        suspiciousAlerts: agg.suspiciousAlerts,
+        distinctAccounts: agg.accounts.size,
+        lastSeenAt: agg.lastSeenAt,
+      }))
+      .filter(
+        (row) =>
+          row.suspiciousAlerts > 0 ||
+          row.lockouts > 0 ||
+          row.rateLimitViolations > 0 ||
+          row.failedLogins >= 3 ||
+          row.distinctAccounts >= 3,
+      )
+      .sort(
+        (a, b) =>
+          b.suspiciousAlerts * 10 +
+          b.lockouts * 5 +
+          b.rateLimitViolations * 3 +
+          b.failedLogins -
+          (a.suspiciousAlerts * 10 + a.lockouts * 5 + a.rateLimitViolations * 3 + a.failedLogins),
+      )
+      .slice(0, 50);
+
+    const activeLockoutsCount = lockouts.filter((l) => l.isCurrentlyLocked).length;
+
+    return {
+      summary: {
+        failedLogins24h,
+        activeLockoutsCount,
+        suspiciousIpsCount: suspiciousIps.length,
+        rateLimitViolations24h,
+        repeatedAttemptsAccountsCount: lockouts.filter((l) => l.failedAttempts >= 2).length,
+        adminTargeted24h,
+      },
+      lockouts,
+      suspiciousIps,
+      events,
+    };
+  });
+
+const UnlockAccountInput = z.object({
+  email: z.string().trim().min(3, "Account email is required").max(254),
+});
+
+export const unlockAdminAccountLockoutFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof UnlockAccountInput>) => UnlockAccountInput.parse(data))
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { normalizeEmailForSecurity, resetAccountLockout } = await import(
+      "./auth-security.server"
+    );
+    const { logSecurityEvent, maskIdentifierForLog } = await import("./security-log.server");
+
+    const normalized = normalizeEmailForSecurity(data.email);
+    await resetAccountLockout({ email: normalized });
+
+    const masked = maskIdentifierForLog(normalized) ?? "***";
+    logSecurityEvent({
+      event: "auth.account_unlocked",
+      severity: "info",
+      userId: actor.userId,
+      identifier: normalized,
+      statusCode: 200,
+      reason: "admin_manual_unlock",
+      details: { unlockedByAdminId: actor.userId },
+    });
+
+    await logAdminAction({
+      actor,
+      action: "security.unlock_account_lockout",
+      targetType: "account_lockout",
+      targetId: masked,
+      metadata: { identifierHint: masked },
+    });
+
+    return { ok: true };
+  });

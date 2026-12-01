@@ -1,7 +1,7 @@
 // Structured server-side security event logger with automatic secret & PII redaction.
-// Logs repeated failed logins, 401/403 unauthorized attempts, admin & role/password changes,
-// rate-limit lockouts, video entitlement denials, and payment verification failures.
-// SECURITY: Never logs raw passwords, API keys, JWTs, cookies, card/payment tokens, or full PII.
+// Logs failed logins, progressive account lockouts, suspicious IPs, rate-limit violations,
+// password/OTP/email-verification events, unauthorized access, admin actions, and payment checks.
+// SECURITY: Never logs raw passwords, OTP codes, API keys, JWTs, cookies, tokens, or full PII.
 
 import { redactSecretsFromText } from "./env.server";
 import { getClientIpAddress } from "./rate-limit.server";
@@ -10,7 +10,19 @@ export type SecurityEventSeverity = "info" | "warn" | "high" | "critical";
 
 export type SecurityEventType =
   | "auth.login_failed"
+  | "auth.login_succeeded"
   | "auth.login_lockout"
+  | "auth.admin_login_failed"
+  | "auth.admin_login_lockout"
+  | "auth.account_unlocked"
+  | "auth.signup_rate_limited"
+  | "auth.password_reset_requested"
+  | "auth.password_reset_rate_limited"
+  | "auth.otp_failed"
+  | "auth.otp_rate_limited"
+  | "auth.email_verification_rate_limited"
+  | "auth.session_rate_limited"
+  | "auth.suspicious_ip"
   | "auth.password_changed"
   | "auth.unauthorized"
   | "auth.forbidden"
@@ -34,6 +46,7 @@ export type SecurityLogInput = {
   event: SecurityEventType;
   severity?: SecurityEventSeverity;
   request?: Request | null;
+  ipOverride?: string | null;
   userId?: string | null;
   identifier?: string | null;
   path?: string | null;
@@ -43,7 +56,7 @@ export type SecurityLogInput = {
 };
 
 const SENSITIVE_KEY_RE =
-  /(password|passwd|secret|token|authorization|cookie|set-cookie|jwt|api_?key|access_?key|private_?key|card|pan|cvv|cvc|pin|signature|session_?id|refresh)/i;
+  /(password|passwd|secret|token|authorization|cookie|set-cookie|jwt|api_?key|access_?key|private_?key|card|pan|cvv|cvc|pin|otp|mfa_?code|recovery|signature|session_?id|refresh)/i;
 
 export function maskIpForLog(rawIp: string | null | undefined): string {
   const ip = rawIp?.trim();
@@ -109,6 +122,7 @@ export function redactLogValue(
 }
 
 export type StructuredSecurityEvent = {
+  id: string;
   ts: string;
   kind: "security_event";
   event: SecurityEventType;
@@ -123,13 +137,19 @@ export type StructuredSecurityEvent = {
   details: Record<string, unknown>;
 };
 
+const MAX_RECENT_MEMORY_EVENTS = 500;
+const globalSecLog = globalThis as unknown as {
+  __msRecentSecurityEvents?: StructuredSecurityEvent[];
+};
+const recentMemoryEvents: StructuredSecurityEvent[] = (globalSecLog.__msRecentSecurityEvents ??= []);
+
 export function buildStructuredSecurityEvent(
   input: SecurityLogInput,
   env: Record<string, string | undefined> = process.env,
 ): StructuredSecurityEvent {
   let path = input.path ?? "";
   let method = "";
-  let ipHint = "unknown";
+  let ipHint = input.ipOverride ? maskIpForLog(input.ipOverride) : "unknown";
 
   if (input.request) {
     try {
@@ -138,10 +158,13 @@ export function buildStructuredSecurityEvent(
       // ignore invalid URL
     }
     method = input.request.method.toUpperCase();
-    ipHint = maskIpForLog(getClientIpAddress(input.request));
+    if (!input.ipOverride) {
+      ipHint = maskIpForLog(getClientIpAddress(input.request, env));
+    }
   }
 
   return {
+    id: `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     ts: new Date().toISOString(),
     kind: "security_event",
     event: input.event,
@@ -158,11 +181,18 @@ export function buildStructuredSecurityEvent(
 }
 
 /**
- * Emits a structured, redacted security event to server logs and best-effort persists
- * high-severity events to `public.security_audit_events`.
+ * Emits a structured, redacted security event to server logs, keeps a bounded in-memory buffer,
+ * and persists authentication, rate-limit, payment, and high-severity events to `public.security_audit_events`.
  */
 export function logSecurityEvent(input: SecurityLogInput): StructuredSecurityEvent {
   const entry = buildStructuredSecurityEvent(input);
+
+  // Store redacted entry in bounded in-memory buffer for instant admin inspection fallback
+  recentMemoryEvents.unshift(entry);
+  if (recentMemoryEvents.length > MAX_RECENT_MEMORY_EVENTS) {
+    recentMemoryEvents.length = MAX_RECENT_MEMORY_EVENTS;
+  }
+
   const serialized = JSON.stringify(entry);
 
   if (!process.env["VITEST"]) {
@@ -175,14 +205,27 @@ export function logSecurityEvent(input: SecurityLogInput): StructuredSecurityEve
     }
   }
 
-  if (
-    !process.env["VITEST"] &&
-    (entry.severity === "high" || entry.severity === "critical" || entry.event.startsWith("payment."))
-  ) {
+  const shouldPersist =
+    entry.severity === "high" ||
+    entry.severity === "critical" ||
+    entry.event.startsWith("auth.") ||
+    entry.event.startsWith("payment.") ||
+    entry.event === "api.rate_limited" ||
+    entry.event === "api.csrf_blocked";
+
+  if (!process.env["VITEST"] && shouldPersist) {
     void persistSecurityAuditEvent(entry).catch(() => {});
   }
 
   return entry;
+}
+
+export function getRecentInMemorySecurityEvents(limit = 200): StructuredSecurityEvent[] {
+  return recentMemoryEvents.slice(0, Math.max(1, Math.min(limit, MAX_RECENT_MEMORY_EVENTS)));
+}
+
+export function _resetSecurityEventsForTests(): void {
+  recentMemoryEvents.length = 0;
 }
 
 async function persistSecurityAuditEvent(entry: StructuredSecurityEvent): Promise<void> {

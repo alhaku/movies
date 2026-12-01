@@ -15,6 +15,7 @@ import {
   PanelLeftOpen,
   Radio,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Tags,
@@ -47,6 +48,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
 
 const NAV = [
   { to: "/admin", label: "Overview", icon: BarChart3, exact: true },
+  { to: "/admin/security", label: "Security Events", icon: ShieldAlert },
   { to: "/admin/performance", label: "Web Vitals", icon: Gauge },
   { to: "/admin/movies", label: "Movies", icon: Clapperboard },
   { to: "/admin/series", label: "Series & episodes", icon: ListVideo },

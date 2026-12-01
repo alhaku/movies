@@ -117,6 +117,7 @@ const PRIVATE_PATH_PREFIXES = [
   "/forgot-password",
   "/reset-password",
   "/_serverFn",
+  "/api/auth",
   "/api/mobile/auth",
   "/api/mobile/account",
   "/api/mobile/payments",
