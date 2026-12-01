@@ -320,18 +320,9 @@ export function MaintenanceScreenView({
         </section>
       </div>
 
-      {/* Minimal Footer with Discreet Admin Sign-In Access */}
+      {/* Minimal Footer */}
       <footer className="relative z-10 mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground/80">
         <span>© {new Date().getUTCFullYear()} MovieStream</span>
-        <span aria-hidden="true">·</span>
-        <Link
-          to="/auth"
-          search={{ redirect: "/admin" }}
-          className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"
-        >
-          <ShieldCheck className="size-3.5" />
-          Admin Sign In
-        </Link>
       </footer>
     </div>
   );
