@@ -206,6 +206,8 @@ const API_ROUTE_METHOD_RULES: readonly RouteMethodRule[] = [
   { match: (p) => p === "/api/yocinema/download", methods: ["GET", "HEAD"] },
   { match: (p) => p === "/api/yocinema/image", methods: ["GET", "HEAD"] },
   { match: (p) => p === "/api/vitals", methods: ["POST", "OPTIONS"] },
+  { match: (p) => p === "/api/maintenance/status", methods: ["GET", "OPTIONS"] },
+  { match: (p) => p === "/api/maintenance/admin-session", methods: ["POST", "OPTIONS"] },
 ];
 
 /**

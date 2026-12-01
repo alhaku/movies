@@ -5,6 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import {
   Activity,
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
@@ -12,6 +13,7 @@ import {
   Film,
   FolderTree,
   HardDrive,
+  Link2,
   ListVideo,
   Mic2,
   Radio,
@@ -25,6 +27,7 @@ import {
   getMunowatchAdminDashboard,
   repairMunowatchYearsFn,
   triggerMunowatchSyncFn,
+  updateMunowatchBaseUrlFn,
 } from "@/lib/munowatch.functions";
 import { formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -48,19 +51,52 @@ function StatusPill({ status }: { status: string }) {
   return <Badge className={cls}>{status}</Badge>;
 }
 
+function sanitizeErrorText(msg: string | null | undefined): string {
+  if (!msg) return "—";
+  if (/<html\b|<head\b|<!doctype/i.test(msg)) {
+    const statusMatch = /\((\d{3})\)/.exec(msg);
+    const endpointMatch = /on\s+(\/[^\s:]+)/i.exec(msg);
+    const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(msg);
+    const status = statusMatch?.[1] ?? "404";
+    const endpoint = endpointMatch?.[1] ?? "/dashboard";
+    const title = titleMatch?.[1]?.trim() ? ` (${titleMatch[1].trim()})` : "";
+    return `Upstream returned HTTP ${status}${title} HTML on ${endpoint} — proxy service offline or moved.`;
+  }
+  return msg;
+}
+
 function AdminMunowatch() {
   const qc = useQueryClient();
   const fetchDash = useServerFn(getMunowatchAdminDashboard);
   const runSync = useServerFn(triggerMunowatchSyncFn);
   const runRepairYears = useServerFn(repairMunowatchYearsFn);
+  const saveBaseUrl = useServerFn(updateMunowatchBaseUrlFn);
 
   const [customQuery, setCustomQuery] = useState("");
   const [seriesCodeInput, setSeriesCodeInput] = useState("");
+  const [baseUrlInput, setBaseUrlInput] = useState("");
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["admin-munowatch"],
     queryFn: () => fetchDash(),
     refetchInterval: 20_000,
+  });
+
+  const baseUrlMut = useMutation({
+    mutationFn: (nextUrl: string | null) => saveBaseUrl({ data: { baseUrl: nextUrl } }),
+    onSuccess: (res) => {
+      setBaseUrlInput("");
+      if (res.diagnostics.reachable) {
+        toast.success(`Connected to Munowatch upstream: ${res.baseUrl}`);
+      } else {
+        toast.warning(
+          `Saved ${res.baseUrl}, but /dashboard is still unreachable: ${sanitizeErrorText(res.diagnostics.offlineReason)}`,
+        );
+      }
+      qc.invalidateQueries({ queryKey: ["admin-munowatch"] });
+      qc.invalidateQueries({ queryKey: ["munowatch-public-showcase"] });
+    },
+    onError: (e: Error) => toast.error(sanitizeErrorText(e.message)),
   });
 
   const syncMut = useMutation({
@@ -79,7 +115,7 @@ function AdminMunowatch() {
         }
       } else if ("moviesSynced" in res) {
         if (res.status === "failed") {
-          toast.error(res.errors?.[0] || "Munowatch sync failed");
+          toast.error(sanitizeErrorText(res.errors?.[0] || "Munowatch sync failed"));
         } else {
           toast.success(
             `Synced ${res.moviesSynced} movies, ${res.seriesSynced} series (${res.episodesSynced} episodes), ${res.newlyAdded} new.`,
@@ -91,7 +127,7 @@ function AdminMunowatch() {
       qc.invalidateQueries({ queryKey: ["movies"] });
       qc.invalidateQueries({ queryKey: ["series"] });
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toast.error(sanitizeErrorText(e.message)),
   });
 
   const repairYearsMut = useMutation({
@@ -237,6 +273,79 @@ function AdminMunowatch() {
         </div>
       </div>
 
+      {/* Upstream Proxy Endpoint Configuration & Offline Diagnostic Banner */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const trimmed = baseUrlInput.trim();
+          if (!trimmed) return;
+          baseUrlMut.mutate(trimmed);
+        }}
+        className={`rounded-2xl border p-5 ${
+          diagnostics.reachable
+            ? "border-border bg-surface"
+            : "border-destructive/40 bg-destructive/10"
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            {diagnostics.reachable ? (
+              <Link2 className="mt-0.5 size-5 shrink-0 text-primary" />
+            ) : (
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" />
+            )}
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-lg font-semibold text-foreground">
+                {diagnostics.reachable
+                  ? "Upstream Proxy Endpoint"
+                  : "Munowatch Upstream Proxy Offline (HTTP 404 / Unreachable)"}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {diagnostics.reachable ? (
+                  <>
+                    Active endpoint:{" "}
+                    <code className="rounded bg-background px-1.5 py-0.5 text-foreground">
+                      {analytics.baseUrl}
+                    </code>
+                    . Already-synced movies &amp; series continue working even if upstream changes.
+                  </>
+                ) : (
+                  sanitizeErrorText(
+                    diagnostics.offlineReason ??
+                      `Active endpoint ${analytics.baseUrl} is unreachable on /dashboard. Point this to a working Munowatch proxy HTTPS URL or set MUNOWATCH_API_BASE_URL.`,
+                  )
+                )}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={baseUrlMut.isPending}
+            onClick={() => baseUrlMut.mutate(null)}
+          >
+            Reset to Env Default
+          </Button>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Input
+            type="url"
+            value={baseUrlInput}
+            onChange={(e) => setBaseUrlInput(e.target.value)}
+            placeholder={`https://your-munowatch-proxy.example.com (current: ${analytics.baseUrl})`}
+            className="min-w-[260px] flex-1 bg-background"
+          />
+          <Button
+            type="submit"
+            variant={diagnostics.reachable ? "secondary" : "hero"}
+            disabled={baseUrlMut.isPending || !baseUrlInput.trim()}
+          >
+            {baseUrlMut.isPending ? "Testing…" : "Save & Test URL"}
+          </Button>
+        </div>
+      </form>
+
       {/* Targeted Search / Series Code Importer */}
       <div className="grid gap-4 lg:grid-cols-2">
         <form
@@ -373,7 +482,7 @@ function AdminMunowatch() {
                       </span>
                       <span className="text-muted-foreground">{formatDateTime(err.timestamp)}</span>
                     </div>
-                    <p className="mt-1 text-foreground/85">{err.message}</p>
+                    <p className="mt-1 text-foreground/85">{sanitizeErrorText(err.message)}</p>
                   </li>
                 ))}
               </ul>
@@ -471,8 +580,11 @@ function AdminMunowatch() {
                     <td className="p-3">{l.episodes_synced}</td>
                     <td className="p-3">{l.channels_synced}</td>
                     <td className="p-3 font-semibold text-primary">{l.newly_added}</td>
-                    <td className="max-w-xs truncate p-3 text-xs text-muted-foreground">
-                      {l.last_error ?? "—"}
+                    <td
+                      className="max-w-xs truncate p-3 text-xs text-muted-foreground"
+                      title={l.last_error ? sanitizeErrorText(l.last_error) : undefined}
+                    >
+                      {sanitizeErrorText(l.last_error)}
                     </td>
                   </tr>
                 ))}

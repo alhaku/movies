@@ -68,9 +68,101 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
       sanitizeMunowatchImageUrl,
       searchMunowatch,
     } = await import("./munowatch.server");
+    const { ensureMunowatchBaseUrlLoaded } = await import("./munowatch-sync.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const upstream = await searchMunowatch(data.query, data.type ?? "all");
+    await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
+
+    let upstream: Awaited<ReturnType<typeof searchMunowatch>>;
+    try {
+      upstream = await searchMunowatch(data.query, data.type ?? "all");
+    } catch (err) {
+      // Upstream proxy offline/404: seamlessly fall back to searching already-synced local catalog
+      const cleanPattern = `%${data.query.replace(/[%_]/g, "")}%`;
+      const wantMovies = (data.type ?? "all") !== "series";
+      const wantSeries = (data.type ?? "all") !== "movie";
+
+      const [fallbackMoviesRes, fallbackSeriesRes] = await Promise.all([
+        wantMovies
+          ? supabaseAdmin
+              .from("movies")
+              .select("id, slug, title, vj_name, poster_url, duration_minutes, release_year")
+              .eq("published", true)
+              .or(`title.ilike.${cleanPattern},vj_name.ilike.${cleanPattern}`)
+              .order("created_at", { ascending: false })
+              .limit(40)
+          : Promise.resolve({ data: [] }),
+        wantSeries
+          ? supabaseAdmin
+              .from("series")
+              .select("id, slug, title, vj_name, poster_url, release_year")
+              .eq("published", true)
+              .or(`title.ilike.${cleanPattern},vj_name.ilike.${cleanPattern}`)
+              .order("created_at", { ascending: false })
+              .limit(40)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const localMovies = (
+        (fallbackMoviesRes.data ?? []) as Array<{
+          id: string;
+          slug: string;
+          title: string;
+          vj_name: string | null;
+          poster_url: string | null;
+          duration_minutes: number | null;
+          release_year: number | null;
+        }>
+      ).map((m) => ({
+        id: m.id,
+        title: m.title,
+        vjName: normalizeVjName(m.vj_name),
+        image: sanitizeMunowatchImageUrl(m.poster_url) || (m.poster_url ?? ""),
+        quality: "HD",
+        durationMinutes: m.duration_minutes ?? 0,
+        releaseYear:
+          typeof m.release_year === "number" && isValidMunowatchReleaseYear(m.release_year)
+            ? m.release_year
+            : null,
+        isSeries: false,
+        seriesCode: null as string | null,
+        localSlug: m.slug,
+      }));
+
+      const localSeries = (
+        (fallbackSeriesRes.data ?? []) as Array<{
+          id: string;
+          slug: string;
+          title: string;
+          vj_name: string | null;
+          poster_url: string | null;
+          release_year: number | null;
+        }>
+      ).map((s) => ({
+        title: s.title,
+        slug: s.slug,
+        seriesCode: s.slug,
+        seasonCount: 0,
+        episodeCount: 0,
+        vjName: normalizeVjName(s.vj_name),
+        image: sanitizeMunowatchImageUrl(s.poster_url) || (s.poster_url ?? ""),
+        releaseYear:
+          typeof s.release_year === "number" && isValidMunowatchReleaseYear(s.release_year)
+            ? s.release_year
+            : null,
+        localSlug: s.slug,
+      }));
+
+      return {
+        query: data.query,
+        total: localMovies.length + localSeries.length,
+        movies: localMovies,
+        series: localSeries,
+        upstreamOffline: true,
+        upstreamMessage: err instanceof Error ? err.message : "Munowatch upstream is unreachable.",
+      };
+    }
+
     const rawMovies = [...(upstream.movies ?? []), ...(upstream.items ?? [])];
     const rawSeries = upstream.series ?? [];
 
@@ -221,6 +313,8 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
       total: upstream.total ?? movies.length + series.length,
       movies,
       series,
+      upstreamOffline: false,
+      upstreamMessage: null as string | null,
     };
   });
 
@@ -299,9 +393,10 @@ export const getMunowatchAdminDashboard = createServerFn({ method: "POST" })
   .handler(async ({ context }) => {
     await assertAdmin(context);
     const { fetchMunowatchDiagnostics } = await import("./munowatch.server");
-    const { ensureMunowatchScheduler, getMunowatchAnalytics } =
+    const { ensureMunowatchBaseUrlLoaded, ensureMunowatchScheduler, getMunowatchAnalytics } =
       await import("./munowatch-sync.server");
     ensureMunowatchScheduler();
+    await ensureMunowatchBaseUrlLoaded();
 
     const [analytics, diagnostics] = await Promise.all([
       getMunowatchAnalytics(),
@@ -309,6 +404,48 @@ export const getMunowatchAdminDashboard = createServerFn({ method: "POST" })
     ]);
 
     return { analytics, diagnostics };
+  });
+
+/** Admin: update or reset the Munowatch upstream proxy base URL and test live connectivity. */
+export const updateMunowatchBaseUrlFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        baseUrl: z.string().trim().max(300).nullable(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    const actor = await assertAdmin(context);
+    const { logAdminAction } = await import("./admin-auth.server");
+    const { fetchMunowatchDiagnostics } = await import("./munowatch.server");
+    const { saveMunowatchBaseUrlOverride } = await import("./munowatch-sync.server");
+
+    const saved = await saveMunowatchBaseUrlOverride(
+      data.baseUrl && data.baseUrl.length > 0 ? data.baseUrl : null,
+    );
+    const diagnostics = await fetchMunowatchDiagnostics();
+
+    await logAdminAction({
+      actor,
+      action: "munowatch.base_url.update",
+      targetType: "munowatch_config",
+      targetId: saved.baseUrl,
+      metadata: {
+        baseUrl: saved.baseUrl,
+        isOverride: saved.isOverride,
+        reachable: diagnostics.reachable,
+        dashboardReachable: diagnostics.dashboardReachable,
+      },
+    });
+
+    return {
+      ok: true as const,
+      baseUrl: saved.baseUrl,
+      isOverride: saved.isOverride,
+      diagnostics,
+    };
   });
 
 /** Admin: trigger a manual or deep Munowatch sync immediately. */

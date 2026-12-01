@@ -172,6 +172,8 @@ export type JsonSerializable =
 export type MunowatchDiagnostics = {
   baseUrl: string;
   reachable: boolean;
+  dashboardReachable: boolean;
+  offlineReason: string | null;
   presets: JsonSerializable;
   audit: JsonSerializable;
   workerCode: JsonSerializable;
@@ -326,21 +328,107 @@ export function isSafeMunowatchMediaUrl(rawUrl: string | null | undefined): bool
   }
 }
 
-export function munowatchBaseUrl(): string {
-  const raw = getServerEnv("MUNOWATCH_API_BASE_URL")?.trim() || "";
-  if (!raw) return DEFAULT_MUNOWATCH_BASE_URL;
+let runtimeBaseUrlOverride: string | null = null;
+
+/**
+ * Validates and normalizes a Munowatch API base URL:
+ * - Enforces HTTPS only
+ * - Rejects credentials and localhost / RFC1918 / link-local / internal hostnames (SSRF guard)
+ * - Preserves non-root path prefixes (e.g. `https://proxy.example.com/munowatch`) without trailing slash
+ */
+export function normalizeMunowatchBaseUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
   try {
-    const parsed = new URL(raw);
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
-      return DEFAULT_MUNOWATCH_BASE_URL;
+      return null;
     }
     if (isDisallowedHostname(parsed.hostname)) {
-      return DEFAULT_MUNOWATCH_BASE_URL;
+      return null;
     }
-    return parsed.origin;
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return cleanPath && cleanPath !== "/" ? `${parsed.origin}${cleanPath}` : parsed.origin;
   } catch {
-    return DEFAULT_MUNOWATCH_BASE_URL;
+    return null;
   }
+}
+
+export function setMunowatchBaseUrlOverride(rawUrl: string | null): string | null {
+  if (rawUrl == null || !rawUrl.trim()) {
+    runtimeBaseUrlOverride = null;
+    return null;
+  }
+  const normalized = normalizeMunowatchBaseUrl(rawUrl);
+  if (!normalized) {
+    throw new Error(
+      "Invalid Munowatch base URL: must be a public HTTPS URL (localhost and private IPs are blocked).",
+    );
+  }
+  runtimeBaseUrlOverride = normalized;
+  return normalized;
+}
+
+export function getMunowatchBaseUrlOverride(): string | null {
+  return runtimeBaseUrlOverride;
+}
+
+export function munowatchBaseUrl(): string {
+  if (runtimeBaseUrlOverride) return runtimeBaseUrlOverride;
+  const envUrl = normalizeMunowatchBaseUrl(getServerEnv("MUNOWATCH_API_BASE_URL"));
+  return envUrl ?? DEFAULT_MUNOWATCH_BASE_URL;
+}
+
+export function isHtmlPayload(snippet: string, contentType?: string | null): boolean {
+  if ((contentType ?? "").toLowerCase().includes("text/html")) return true;
+  return /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(snippet);
+}
+
+export function formatMunowatchErrorMessage(
+  status: number,
+  endpoint: string,
+  snippet: string,
+  contentType: string,
+  baseUrl: string,
+): string {
+  const trimmed = snippet.trim();
+  if (isHtmlPayload(trimmed, contentType)) {
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(trimmed);
+    const title = (titleMatch?.[1] ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const titlePart = title ? ` (${title})` : "";
+
+    if (status === 404) {
+      return `Munowatch upstream (${baseUrl}) returned HTTP 404${titlePart} on ${endpoint}. The proxy service appears offline or moved — update MUNOWATCH_API_BASE_URL or set a new Upstream URL in Admin → Munowatch Auto-Sync.`;
+    }
+    if (status >= 200 && status < 300) {
+      return `Munowatch upstream (${baseUrl}) returned HTML${titlePart} instead of JSON on ${endpoint}. Verify that MUNOWATCH_API_BASE_URL points to a working Munowatch API proxy.`;
+    }
+    return `Munowatch upstream (${baseUrl}) returned HTTP ${status}${titlePart} HTML on ${endpoint}.`;
+  }
+
+  let detail = "";
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const candidate = parsed["error"] ?? parsed["message"] ?? parsed["detail"];
+      if (typeof candidate === "string" && candidate.trim()) {
+        detail = candidate.trim();
+      }
+    } catch {
+      // Plain text error body
+    }
+    if (!detail) {
+      detail = trimmed
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+  }
+
+  const bounded = detail.slice(0, 160);
+  return bounded
+    ? `Munowatch API error (${status}) on ${endpoint}: ${bounded}`
+    : `Munowatch API error (${status}) on ${endpoint}`;
 }
 
 export function getMunowatchSyncIntervalMinutes(): number {
@@ -1011,7 +1099,11 @@ async function munoFetchJson<T>(
   options: { timeoutMs?: number; retries?: number; suppressErrorLog?: boolean } = {},
 ): Promise<T> {
   const { timeoutMs = 15_000, retries = 1, suppressErrorLog = false } = options;
-  const url = `${munowatchBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+  const baseUrl = munowatchBaseUrl();
+  const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  const url = `${baseUrl}${normalizedEndpoint}`;
+  const isItemEndpoint =
+    normalizedEndpoint.startsWith("/movie/") || normalizedEndpoint.startsWith("/series/");
 
   let attempt = 0;
   while (true) {
@@ -1025,42 +1117,96 @@ async function munoFetchJson<T>(
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
+      const contentType = res.headers.get("content-type") ?? "";
+
       if (!res.ok) {
         const snippet = await readErrorBodySnippet(res);
-        const deadItem = isMunowatchDeadItemResponse(res.status, snippet);
+        const deadItem = isItemEndpoint && isMunowatchDeadItemResponse(res.status, snippet);
 
         if (!deadItem && (res.status === 429 || res.status >= 500) && attempt <= retries + 1) {
           await new Promise((r) => setTimeout(r, 400 * attempt));
           continue;
         }
 
-        const msg = snippet
-          ? `Munowatch API error (${res.status}) on ${endpoint}: ${snippet.slice(0, 120)}`
-          : `Munowatch API error (${res.status}) on ${endpoint}`;
+        const msg = formatMunowatchErrorMessage(
+          res.status,
+          normalizedEndpoint,
+          snippet,
+          contentType,
+          baseUrl,
+        );
         if (!suppressErrorLog && !deadItem) {
-          recordMunowatchError(endpoint, res.status, msg);
+          recordMunowatchError(normalizedEndpoint, res.status, msg);
         }
-        throw new MunowatchApiError(msg, res.status, endpoint);
+        throw new MunowatchApiError(msg, res.status, normalizedEndpoint);
       }
-      const data = (await res.json()) as T;
-      return data;
+
+      const rawText = await res.text();
+      if (isHtmlPayload(rawText, contentType)) {
+        const msg = formatMunowatchErrorMessage(
+          res.status,
+          normalizedEndpoint,
+          rawText.slice(0, 512),
+          contentType,
+          baseUrl,
+        );
+        if (!suppressErrorLog) {
+          recordMunowatchError(normalizedEndpoint, 502, msg);
+        }
+        throw new MunowatchApiError(msg, 502, normalizedEndpoint);
+      }
+
+      try {
+        return JSON.parse(rawText) as T;
+      } catch {
+        const msg = formatMunowatchErrorMessage(
+          502,
+          normalizedEndpoint,
+          rawText.slice(0, 512) || "Invalid JSON payload",
+          contentType,
+          baseUrl,
+        );
+        if (!suppressErrorLog) {
+          recordMunowatchError(normalizedEndpoint, 502, msg);
+        }
+        throw new MunowatchApiError(msg, 502, normalizedEndpoint);
+      }
     } catch (err) {
       if (err instanceof MunowatchApiError) throw err;
-      const msg = err instanceof Error ? err.message : `Failed contacting Munowatch ${endpoint}`;
+      const msg =
+        err instanceof Error ? err.message : `Failed contacting Munowatch ${normalizedEndpoint}`;
       if (attempt <= retries + 1) {
         await new Promise((r) => setTimeout(r, 400 * attempt));
         continue;
       }
       if (!suppressErrorLog) {
-        recordMunowatchError(endpoint, 0, msg);
+        recordMunowatchError(normalizedEndpoint, 0, msg);
       }
-      throw new MunowatchApiError(msg, 0, endpoint);
+      throw new MunowatchApiError(msg, 0, normalizedEndpoint);
     }
   }
 }
 
 export async function fetchMunowatchDashboard(): Promise<MunowatchDashboardResponse> {
-  return munoFetchJson<MunowatchDashboardResponse>("/dashboard", { timeoutMs: 16_000, retries: 1 });
+  try {
+    return await munoFetchJson<MunowatchDashboardResponse>("/dashboard", {
+      timeoutMs: 16_000,
+      retries: 1,
+    });
+  } catch (err) {
+    if (err instanceof MunowatchApiError && err.status === 404) {
+      try {
+        return await munoFetchJson<MunowatchDashboardResponse>("/api/dashboard", {
+          timeoutMs: 12_000,
+          retries: 0,
+          suppressErrorLog: true,
+        });
+      } catch {
+        // Rethrow the original clean /dashboard 404 error
+      }
+    }
+    throw err;
+  }
 }
 
 export async function searchMunowatch(
@@ -1127,18 +1273,69 @@ export async function fetchMunowatchChannels(): Promise<MunowatchChannel[]> {
 
 export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics> {
   const baseUrl = munowatchBaseUrl();
-  const [presetsRes, auditRes, workerRes] = await Promise.allSettled([
-    munoFetchJson<JsonSerializable>("/api/presets", { timeoutMs: 8_000, retries: 0 }),
-    munoFetchJson<JsonSerializable>("/api/audit", { timeoutMs: 8_000, retries: 0 }),
-    munoFetchJson<JsonSerializable>("/api/worker-code", { timeoutMs: 8_000, retries: 0 }),
+  const probeDashboard = async (): Promise<MunowatchDashboardResponse> => {
+    try {
+      return await munoFetchJson<MunowatchDashboardResponse>("/dashboard", {
+        timeoutMs: 8_000,
+        retries: 0,
+        suppressErrorLog: true,
+      });
+    } catch (err) {
+      if (err instanceof MunowatchApiError && err.status === 404) {
+        try {
+          return await munoFetchJson<MunowatchDashboardResponse>("/api/dashboard", {
+            timeoutMs: 8_000,
+            retries: 0,
+            suppressErrorLog: true,
+          });
+        } catch {
+          // Keep original /dashboard error
+        }
+      }
+      throw err;
+    }
+  };
+
+  const [dashboardRes, presetsRes, auditRes, workerRes] = await Promise.allSettled([
+    probeDashboard(),
+    munoFetchJson<JsonSerializable>("/api/presets", {
+      timeoutMs: 8_000,
+      retries: 0,
+      suppressErrorLog: true,
+    }),
+    munoFetchJson<JsonSerializable>("/api/audit", {
+      timeoutMs: 8_000,
+      retries: 0,
+      suppressErrorLog: true,
+    }),
+    munoFetchJson<JsonSerializable>("/api/worker-code", {
+      timeoutMs: 8_000,
+      retries: 0,
+      suppressErrorLog: true,
+    }),
   ]);
+
+  const dashboardReachable = dashboardRes.status === "fulfilled";
+  const reachable =
+    dashboardReachable ||
+    presetsRes.status === "fulfilled" ||
+    auditRes.status === "fulfilled" ||
+    workerRes.status === "fulfilled";
+
+  let offlineReason: string | null = null;
+  if (!dashboardReachable) {
+    const reason = dashboardRes.reason;
+    offlineReason =
+      reason instanceof Error
+        ? reason.message
+        : `Munowatch upstream (${baseUrl}) is not reachable on /dashboard.`;
+  }
 
   return {
     baseUrl,
-    reachable:
-      presetsRes.status === "fulfilled" ||
-      auditRes.status === "fulfilled" ||
-      workerRes.status === "fulfilled",
+    reachable,
+    dashboardReachable,
+    offlineReason,
     presets: presetsRes.status === "fulfilled" ? presetsRes.value : null,
     audit: auditRes.status === "fulfilled" ? auditRes.value : null,
     workerCode: workerRes.status === "fulfilled" ? workerRes.value : null,

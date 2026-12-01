@@ -21,6 +21,7 @@ import {
   Tags,
   Ticket,
   Users,
+  Wrench,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -33,11 +34,22 @@ export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async () => {
     try {
       const adminSession = await verifyAdminSessionFn();
-      if (!adminSession.isAdmin) throw redirect({ to: "/" });
+      if (!adminSession.isAdmin) {
+        if (typeof window !== "undefined") {
+          const res = await fetch("/api/maintenance/status", { cache: "no-store" }).catch(() => null);
+          if (res?.ok) {
+            const st = (await res.json().catch(() => null)) as { maintenance_enabled?: boolean } | null;
+            if (st?.maintenance_enabled) {
+              throw redirect({ to: "/maintenance" });
+            }
+          }
+        }
+        throw redirect({ to: "/" });
+      }
       return { adminSession };
     } catch (err) {
       if (err && typeof err === "object" && "to" in err) throw err;
-      throw redirect({ to: "/" });
+      throw redirect({ to: "/auth", search: { redirect: "/admin" } });
     }
   },
   head: () => ({
@@ -48,6 +60,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
 
 const NAV = [
   { to: "/admin", label: "Overview", icon: BarChart3, exact: true },
+  { to: "/admin/maintenance", label: "Maintenance Mode", icon: Wrench },
   { to: "/admin/security", label: "Security Events", icon: ShieldAlert },
   { to: "/admin/performance", label: "Web Vitals", icon: Gauge },
   { to: "/admin/movies", label: "Movies", icon: Clapperboard },
@@ -66,7 +79,7 @@ const NAV = [
 
 function NavLinks({ collapsed = false, onPick }: { collapsed?: boolean; onPick?: () => void }) {
   return (
-    <nav className="space-y-1">
+    <nav className="shrink-0 space-y-1">
       {NAV.map((n) => (
         <Link
           key={n.to}
@@ -103,13 +116,13 @@ function AdminLayout() {
     <div className="flex min-h-[100dvh] w-full overflow-x-clip">
       <aside
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-sidebar-border bg-sidebar p-4 transition-[width] md:flex",
+          "sticky top-0 hidden h-[100dvh] shrink-0 flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain border-r border-sidebar-border bg-sidebar p-4 transition-[width] md:flex",
           collapsed ? "w-16 px-2" : "w-64",
         )}
       >
         <div
           className={cn(
-            "mb-8 flex items-center",
+            "mb-8 flex shrink-0 items-center",
             collapsed ? "justify-center" : "justify-between px-2",
           )}
         >
@@ -127,7 +140,7 @@ function AdminLayout() {
           </button>
         </div>
         <NavLinks collapsed={collapsed} />
-        <div className="mt-auto space-y-1 pt-3">
+        <div className="mt-auto shrink-0 space-y-1 pt-3">
           {adminSession.mfaSupported && (
             <button
               type="button"
@@ -170,7 +183,10 @@ function AdminLayout() {
           <Logo />
         </div>
         <Sheet open={open} onOpenChange={setOpen}>
-          <SheetContent side="left" className="w-72 max-w-[85vw] bg-sidebar p-4">
+          <SheetContent
+            side="left"
+            className="w-72 max-w-[85vw] overflow-y-auto overflow-x-hidden overscroll-y-contain bg-sidebar p-4"
+          >
             <SheetTitle className="sr-only">Admin menu</SheetTitle>
             <Logo className="mb-6 px-2" />
             <NavLinks onPick={() => setOpen(false)} />

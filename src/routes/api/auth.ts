@@ -26,6 +26,10 @@ import {
 } from "@/lib/auth-security.server";
 import { normaliseUgPhone } from "@/lib/subscription-rules";
 import { logSecurityEvent } from "@/lib/security-log.server";
+import {
+  clearAdminBypassCookieHeader,
+  createAdminBypassCookieHeader,
+} from "@/lib/maintenance.server";
 import { WebAuthBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 const GENERIC_RESET_MESSAGE =
@@ -318,6 +322,11 @@ export async function handleWebAuthRequest(
       },
       200,
       request,
+      {
+        "Set-Cookie": userMeta.isAdmin
+          ? createAdminBypassCookieHeader(authResult.user.id, request)
+          : clearAdminBypassCookieHeader(request),
+      },
     );
   }
 

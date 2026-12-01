@@ -24,6 +24,16 @@ import {
   checkRateLimit,
   getClientIpAddress,
 } from "./lib/rate-limit.server";
+import {
+  MaintenanceModeError,
+  buildMaintenanceApi503Response,
+  buildMaintenanceFallbackHtmlResponse,
+  computeRetryAfterSeconds,
+  getMaintenanceSettings,
+  isMaintenanceExemptPath,
+  isRequestFromVerifiedAdmin,
+  toPublicMaintenanceStatus,
+} from "./lib/maintenance.server";
 import { logSecurityEvent } from "./lib/security-log.server";
 
 ensureLocalEnvLoaded();
@@ -136,6 +146,8 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/cron/",
   "/api/local-db",
   "/api/vitals",
+  "/api/maintenance/",
+  "/maintenance",
 ];
 
 const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
@@ -241,6 +253,94 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
   });
 }
 
+function withMaintenance503Headers(
+  response: Response,
+  endTimeIso: string | null,
+): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Retry-After", String(computeRetryAfterSeconds(endTimeIso)));
+  headers.set("X-Maintenance-Mode", "active");
+  headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
+  headers.set("CDN-Cache-Control", "no-store");
+  headers.set("Pragma", "no-cache");
+  return new Response(response.body, {
+    status: 503,
+    statusText: "Service Unavailable",
+    headers,
+  });
+}
+
+/**
+ * Server-side Maintenance Mode enforcement gate.
+ * - Returns `null` if maintenance is disabled, the path is exempt, or the request belongs to a verified admin.
+ * - Returns HTTP 503 JSON for blocked `/api/*` requests.
+ * - Renders `/maintenance` internally with HTTP 503 + `Retry-After` + `no-store` for blocked HTML routes
+ *   so protected route loaders never execute and there are zero redirect loops.
+ */
+export async function enforceServerMaintenanceMiddleware(
+  request: Request,
+  renderMaintenancePage: (maintenanceReq: Request) => Promise<Response>,
+): Promise<Response | null> {
+  if (request.method === "OPTIONS") return null;
+
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+
+  const settings = await getMaintenanceSettings();
+  if (!settings.maintenance_enabled) return null;
+
+  const publicStatus = toPublicMaintenanceStatus(settings);
+
+  // Explicit `/maintenance` visit: serve the Maintenance page with HTTP 503 for regular users
+  // (or HTTP 200 when an authenticated admin previews `/maintenance?preview=1`).
+  if (pathname === "/maintenance") {
+    const isAdmin = await isRequestFromVerifiedAdmin(request);
+    if (isAdmin) return null;
+    try {
+      const rendered = await renderMaintenancePage(request);
+      return withMaintenance503Headers(rendered, publicStatus.maintenance_end_time);
+    } catch {
+      return buildMaintenanceFallbackHtmlResponse(publicStatus, request);
+    }
+  }
+
+  // Always exempt static assets, auth endpoints, maintenance status API, webhooks, and admin shell
+  if (isMaintenanceExemptPath(pathname)) {
+    return null;
+  }
+
+  // Exempt verified administrators (server-side Bearer JWT or HMAC-signed HttpOnly admin cookie)
+  const isAdmin = await isRequestFromVerifiedAdmin(request);
+  if (isAdmin) return null;
+
+  // Block all non-exempt API endpoints with standardized HTTP 503 JSON
+  if (pathname.startsWith("/api/")) {
+    return buildMaintenanceApi503Response(publicStatus, request);
+  }
+
+  // Block all normal application HTML routes (/, /movies, /series, /watch/*, /account, etc.)
+  // by rendering /maintenance directly with HTTP 503 (zero protected data leaked, zero redirect loops).
+  try {
+    const forwardHeaders = new Headers();
+    const accept = request.headers.get("accept");
+    const acceptLang = request.headers.get("accept-language");
+    const userAgent = request.headers.get("user-agent");
+    if (accept) forwardHeaders.set("accept", accept);
+    if (acceptLang) forwardHeaders.set("accept-language", acceptLang);
+    if (userAgent) forwardHeaders.set("user-agent", userAgent);
+    forwardHeaders.set("x-maintenance-rewrite", "1");
+
+    const maintenanceReq = new Request(new URL("/maintenance", url.origin), {
+      method: "GET",
+      headers: forwardHeaders,
+    });
+    const rendered = await renderMaintenancePage(maintenanceReq);
+    return withMaintenance503Headers(rendered, publicStatus.maintenance_end_time);
+  } catch {
+    return buildMaintenanceFallbackHtmlResponse(publicStatus, request);
+  }
+}
+
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
@@ -310,6 +410,16 @@ export default {
 
     try {
       const handler = await getServerEntry();
+
+      // 4. Enforce server-side Maintenance Mode before serving protected routes or streaming APIs
+      const maintenanceBlocked = await enforceServerMaintenanceMiddleware(
+        request,
+        async (maintenanceReq) => handler.fetch(maintenanceReq, env, ctx),
+      );
+      if (maintenanceBlocked) {
+        return applyResponseCachePolicy(request, maintenanceBlocked);
+      }
+
       const timeoutMs = resolveRequestTimeoutMs(pathname);
       const response = await withRequestTimeout(
         async () => handler.fetch(request, env, ctx),
@@ -321,6 +431,12 @@ export default {
     } catch (error) {
       if (isAbortError(error, request)) {
         return new Response(null, { status: 499 });
+      }
+      if (error instanceof MaintenanceModeError) {
+        return applyResponseCachePolicy(
+          request,
+          buildMaintenanceApi503Response(error.status, request),
+        );
       }
       if (error instanceof RateLimitExceededError) {
         logSecurityEvent({

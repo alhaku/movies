@@ -1,8 +1,44 @@
 import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 
 import { isAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+import {
+  MaintenanceModeError,
+  buildMaintenanceApi503Response,
+  getMaintenanceSettings,
+  isMaintenanceExemptServerFn,
+  isRequestFromVerifiedAdmin,
+  toPublicMaintenanceStatus,
+} from "./lib/maintenance.server";
+
+const maintenanceFunctionMiddleware = createMiddleware({ type: "function" }).server(
+  async ({ next, serverFnMeta }) => {
+    const fnName = serverFnMeta?.name;
+    if (isMaintenanceExemptServerFn(fnName)) {
+      return next();
+    }
+
+    const settings = await getMaintenanceSettings();
+    if (!settings.maintenance_enabled) {
+      return next();
+    }
+
+    let request: Request | null = null;
+    try {
+      request = getRequest();
+    } catch {
+      request = null;
+    }
+
+    if (request && (await isRequestFromVerifiedAdmin(request))) {
+      return next();
+    }
+
+    throw new MaintenanceModeError(toPublicMaintenanceStatus(settings));
+  },
+);
 
 const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
   try {
@@ -10,6 +46,12 @@ const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
   } catch (error) {
     if (isAbortError(error, request)) {
       return new Response(null, { status: 499 });
+    }
+    if (error instanceof MaintenanceModeError) {
+      return buildMaintenanceApi503Response(
+        error.status,
+        request ?? new Request("http://localhost/"),
+      );
     }
     if (error != null && typeof error === "object" && "statusCode" in error) {
       throw error;
@@ -41,8 +83,8 @@ const csrfMiddleware = createCsrfMiddleware({
 });
 
 // requestMiddleware runs on every request; functionMiddleware runs on TanStack Start
-// server functions and attaches the active Supabase user Bearer token.
+// server functions to attach the Supabase user Bearer token and enforce server-side maintenance mode.
 export const startInstance = createStart(() => ({
-  functionMiddleware: [attachSupabaseAuth],
+  functionMiddleware: [attachSupabaseAuth, maintenanceFunctionMiddleware],
   requestMiddleware: [errorMiddleware, csrfMiddleware],
 }));

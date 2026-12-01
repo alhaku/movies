@@ -10,7 +10,10 @@ import {
   extractMunowatchIdFromPlaceholder,
   extractReleaseYearFromPlayUrl,
   extractReleaseYearFromTitle,
+  fetchMunowatchDashboard,
+  fetchMunowatchDiagnostics,
   fetchMunowatchMovie,
+  formatMunowatchErrorMessage,
   getMunowatchRecentErrors,
   isMunowatchDeadItemResponse,
   isMunowatchMovieUnavailable,
@@ -19,6 +22,8 @@ import {
   isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
   lookupReleaseYearByTitle,
+  munowatchBaseUrl,
+  normalizeMunowatchBaseUrl,
   normalizeTitleForYearMatch,
   normalizeVjName,
   parseMunowatchDurationMinutes,
@@ -28,12 +33,14 @@ import {
   parseMunowatchYearValue,
   resolveMunowatchPlayUrl,
   resolveMunowatchReleaseYear,
+  setMunowatchBaseUrlOverride,
   signMunowatchTicket,
   verifyMunowatchTicket,
 } from "./munowatch.server";
 
 describe("munowatch parsers & validators", () => {
   afterEach(() => {
+    setMunowatchBaseUrlOverride(null);
     clearMunowatchUnavailableCache();
     clearMunowatchRecentErrors();
     clearReleaseYearLookupCache();
@@ -421,5 +428,106 @@ describe("munowatch parsers & validators", () => {
         currentYear: 2026,
       }),
     ).toBe(2026);
+  });
+
+  it("validates and normalizes Munowatch base URLs while preserving path prefixes and blocking SSRF targets", () => {
+    expect(normalizeMunowatchBaseUrl("https://proxy.example.com/")).toBe(
+      "https://proxy.example.com",
+    );
+    expect(normalizeMunowatchBaseUrl("https://proxy.example.com/munowatch/v1/")).toBe(
+      "https://proxy.example.com/munowatch/v1",
+    );
+    expect(normalizeMunowatchBaseUrl("http://proxy.example.com")).toBeNull();
+    expect(normalizeMunowatchBaseUrl("https://localhost/api")).toBeNull();
+    expect(normalizeMunowatchBaseUrl("https://127.0.0.1/api")).toBeNull();
+    expect(normalizeMunowatchBaseUrl("https://169.254.169.254/latest")).toBeNull();
+    expect(normalizeMunowatchBaseUrl("https://user:pass@proxy.example.com")).toBeNull();
+
+    expect(setMunowatchBaseUrlOverride("https://mirror.example.com/muno/")).toBe(
+      "https://mirror.example.com/muno",
+    );
+    expect(munowatchBaseUrl()).toBe("https://mirror.example.com/muno");
+    expect(() => setMunowatchBaseUrlOverride("http://10.0.0.1")).toThrow(/HTTPS/i);
+    expect(setMunowatchBaseUrlOverride(null)).toBeNull();
+  });
+
+  it("formats HTML 404 and 200 HTML responses cleanly without leaking raw HTML tags and records /dashboard errors", async () => {
+    const google404Html = `<html><head>
+<meta http-equiv="content-type" content="text/html;charset=utf-8">
+<title>404 Page not found</title>
+</head><body><h1>Error: Page not found</h1></body></html>`;
+
+    const formatted = formatMunowatchErrorMessage(
+      404,
+      "/dashboard",
+      google404Html,
+      "text/html; charset=utf-8",
+      "https://mumowatch.ai.studio",
+    );
+    expect(formatted).toContain("HTTP 404");
+    expect(formatted).toContain("404 Page not found");
+    expect(formatted).not.toMatch(/<html|<head|<body|<title/i);
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(google404Html, {
+        status: 404,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    );
+
+    let thrownMessage = "";
+    try {
+      await fetchMunowatchDashboard();
+    } catch (err) {
+      thrownMessage = err instanceof Error ? err.message : String(err);
+    }
+    expect(thrownMessage).toContain("HTTP 404");
+    expect(thrownMessage).toContain("/dashboard");
+    expect(thrownMessage).not.toMatch(/<html|<head/i);
+    // Attempts /dashboard, then falls back to /api/dashboard once
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(getMunowatchRecentErrors()).toHaveLength(1);
+    expect(getMunowatchRecentErrors()[0]?.endpoint).toBe("/dashboard");
+
+    // 200 OK HTML page should also fail with a clean error rather than SyntaxError: Unexpected token '<'
+    fetchMock.mockResolvedValueOnce(
+      new Response("<!DOCTYPE html><html><head><title>Login</title></head><body>Hi</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+    );
+    await expect(fetchMunowatchDashboard()).rejects.toThrow(/returned HTML \(Login\) instead of JSON/i);
+  });
+
+  it("falls back from /dashboard 404 to /api/dashboard when the proxy mounts dashboard under /api", async () => {
+    setMunowatchBaseUrlOverride("https://proxy.example.com/v2");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://proxy.example.com/v2/dashboard") {
+        return new Response("<html><title>404 Page not found</title></html>", {
+          status: 404,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      if (url === "https://proxy.example.com/v2/api/dashboard") {
+        return new Response(
+          JSON.stringify({
+            sections: [{ name: "Trending", items: [{ id: "101", title: "Test Movie" }] }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const dash = await fetchMunowatchDashboard();
+    expect(dash.sections).toHaveLength(1);
+    expect(dash.sections?.[0]?.items?.[0]?.title).toBe("Test Movie");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const diag = await fetchMunowatchDiagnostics();
+    expect(diag.reachable).toBe(true);
+    expect(diag.dashboardReachable).toBe(true);
+    expect(diag.offlineReason).toBeNull();
   });
 });

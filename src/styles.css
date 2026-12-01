@@ -154,14 +154,30 @@
   50% { transform: scaleX(0.68); }
   100% { transform: scaleX(0.92); }
 }
+@keyframes maintenance-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes maintenance-spin-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+@keyframes maintenance-progress {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(35%); }
+  100% { transform: translateX(220%); }
+}
 @utility animate-fade-in { animation: fade-in 0.55s ease-out both; }
 @utility animate-fade-up { animation: fade-up 0.55s cubic-bezier(.2,.7,.2,1) both; }
 @utility animate-modal-overlay { animation: modal-overlay-in 0.18s ease-out both; }
 @utility animate-modal-pop { animation: modal-pop-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both; }
 @utility animate-nav-bar { animation: nav-bar 1.8s cubic-bezier(.2,.7,.2,1) forwards; }
+@utility animate-maintenance-spin { animation: maintenance-spin 16s linear infinite; }
+@utility animate-maintenance-spin-reverse { animation: maintenance-spin-reverse 11s linear infinite; }
+@utility animate-maintenance-progress { animation: maintenance-progress 2.6s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-fade-in, .animate-fade-up, .animate-modal-overlay, .animate-modal-pop, .shimmer, .animate-nav-bar {
+  .animate-fade-in, .animate-fade-up, .animate-modal-overlay, .animate-modal-pop, .shimmer, .animate-nav-bar, .animate-maintenance-spin, .animate-maintenance-spin-reverse, .animate-maintenance-progress {
     animation: none !important;
   }
 }

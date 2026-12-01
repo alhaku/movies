@@ -64,6 +64,7 @@ interface LocalDbState {
   promo_redemption_attempts: Row[];
   user_promo_onboarding: Row[];
   admin_audit_logs: Row[];
+  app_settings: Row[];
   password_reset_tokens: LocalPasswordResetToken[];
 }
 
@@ -397,6 +398,19 @@ function createInitialState(): LocalDbState {
     promo_redemption_attempts: [],
     user_promo_onboarding: [],
     admin_audit_logs: [],
+    app_settings: [
+      {
+        id: "global",
+        maintenance_enabled: false,
+        maintenance_title: "We’ll Be Back Soon!",
+        maintenance_message:
+          "We’re currently performing scheduled maintenance to improve your streaming experience. We’ll be back shortly with an even better Movie Stream.",
+        maintenance_announcement: "",
+        maintenance_end_time: null,
+        updated_at: new Date().toISOString(),
+        updated_by: null,
+      },
+    ],
     password_reset_tokens: [],
   };
 }

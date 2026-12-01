@@ -3,6 +3,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import {
   buildMunowatchVideoRef,
+  clearMunowatchRecentErrors,
+  clearMunowatchUnavailableCache,
   extractDirectMunowatchPlayUrl,
   extractMunowatchExplicitReleaseYear,
   extractMunowatchIdFromPlaceholder,
@@ -12,6 +14,7 @@ import {
   fetchMunowatchDashboard,
   fetchMunowatchMovie,
   fetchMunowatchSeries,
+  getMunowatchBaseUrlOverride,
   getMunowatchSyncIntervalMinutes,
   isMunowatchMovieUnavailable,
   isMunowatchPlaceholderDescription,
@@ -21,6 +24,7 @@ import {
   isValidMunowatchReleaseYear,
   MunowatchApiError,
   munowatchBaseUrl,
+  normalizeMunowatchBaseUrl,
   normalizeTitleForYearMatch,
   normalizeVjName,
   parseMunowatchDurationMinutes,
@@ -32,8 +36,10 @@ import {
   searchMunowatch,
   seedMunowatchChannelPlayUrlCache,
   seedMunowatchPlayUrlCache,
+  setMunowatchBaseUrlOverride,
   type MunowatchChannel,
   type MunowatchDashboardItem,
+  type MunowatchDashboardResponse,
   type MunowatchMovieDetail,
   type MunowatchSeriesDetail,
   type MunowatchSeriesEpisode,
@@ -151,6 +157,104 @@ let munowatchSchedulerStarted = false;
 let munowatchLastSyncAt: string | null = null;
 let munowatchLastSyncStatus: string | null = null;
 let scheduledRunCounter = 0;
+
+const BASE_URL_CONFIG_TTL_MS = 60_000;
+let baseUrlConfigLoadedAtMs = 0;
+let consecutiveUpstreamOfflineCount = 0;
+let upstreamOfflineBackoffUntilMs = 0;
+
+/**
+ * Loads the persisted Admin Munowatch upstream proxy base URL override (if any)
+ * from `munowatch_sync_logs` (`trigger_type = "config"`) with a 60s in-memory cache.
+ */
+export async function ensureMunowatchBaseUrlLoaded(
+  admin?: SupabaseClient<Database>,
+  opts: { force?: boolean } = {},
+): Promise<string> {
+  const isTest = typeof process !== "undefined" && Boolean(process.env["VITEST"]);
+  if (isTest && !admin) return munowatchBaseUrl();
+  if (!opts.force && Date.now() - baseUrlConfigLoadedAtMs < BASE_URL_CONFIG_TTL_MS) {
+    return munowatchBaseUrl();
+  }
+
+  try {
+    const db = admin ?? (await import("@/integrations/supabase/client.server")).supabaseAdmin;
+    const { data, error } = await db
+      .from("munowatch_sync_logs")
+      .select("stats_snapshot")
+      .eq("trigger_type", "config")
+      .order("started_at", { ascending: false })
+      .limit(1);
+
+    baseUrlConfigLoadedAtMs = Date.now();
+    if (!error && data && data.length > 0) {
+      const snapshot = data[0]?.stats_snapshot as Record<string, unknown> | null | undefined;
+      if (snapshot && "apiBaseUrl" in snapshot) {
+        const raw = snapshot["apiBaseUrl"];
+        if (typeof raw === "string" && raw.trim()) {
+          const normalized = normalizeMunowatchBaseUrl(raw);
+          if (normalized) setMunowatchBaseUrlOverride(normalized);
+        } else {
+          setMunowatchBaseUrlOverride(null);
+        }
+      }
+    }
+  } catch {
+    baseUrlConfigLoadedAtMs = Date.now();
+  }
+
+  return munowatchBaseUrl();
+}
+
+/**
+ * Validates and persists a custom HTTPS Munowatch proxy base URL (or resets to env/default when null).
+ * Clears error/unavailable caches and resets offline backoff so syncs resume immediately.
+ */
+export async function saveMunowatchBaseUrlOverride(
+  rawUrl: string | null,
+  admin?: SupabaseClient<Database>,
+): Promise<{ baseUrl: string; isOverride: boolean }> {
+  const normalized = setMunowatchBaseUrlOverride(rawUrl);
+  const db = admin ?? (await import("@/integrations/supabase/client.server")).supabaseAdmin;
+  const { invalidateCatalogCache } = await import("./cache.server");
+  const nowIso = new Date().toISOString();
+
+  try {
+    const schemaSupport = await detectMunowatchSchemaSupport(db);
+    if (schemaSupport.hasLogsTable) {
+      await db.from("munowatch_sync_logs").insert({
+        started_at: nowIso,
+        finished_at: nowIso,
+        status: "success",
+        trigger_type: "config",
+        movies_synced: 0,
+        series_synced: 0,
+        seasons_synced: 0,
+        episodes_synced: 0,
+        channels_synced: 0,
+        newly_added: 0,
+        new_titles: [],
+        stats_snapshot: { apiBaseUrl: normalized },
+        errors: [],
+        last_error: null,
+      });
+    }
+  } catch {
+    // Even if DB log table isn't migrated yet, keep runtime override active for this instance
+  }
+
+  baseUrlConfigLoadedAtMs = Date.now();
+  consecutiveUpstreamOfflineCount = 0;
+  upstreamOfflineBackoffUntilMs = 0;
+  clearMunowatchRecentErrors();
+  clearMunowatchUnavailableCache();
+  invalidateCatalogCache();
+
+  return {
+    baseUrl: munowatchBaseUrl(),
+    isOverride: getMunowatchBaseUrlOverride() !== null,
+  };
+}
 
 const ROTATING_DISCOVERY_QUERIES = ["a", "e", "i", "o", "u", "the", "vj", "man", "love", "war"];
 
@@ -336,6 +440,7 @@ export async function getSyncedMunowatchChannels(
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { catalogCache } = await import("./cache.server");
   const db = admin ?? supabaseAdmin;
+  await ensureMunowatchBaseUrlLoaded(db);
 
   if (opts.forceRefresh) {
     catalogCache.invalidate(LIVE_CHANNELS_CACHE_KEY);
@@ -755,6 +860,31 @@ export async function syncMunowatchCatalog(
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { invalidateCatalogCache } = await import("./cache.server");
 
+    await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
+
+    // Back off automatic background/boot syncs when upstream is persistently returning 404/HTML
+    if (
+      (triggerType === "scheduled" || triggerType === "boot") &&
+      Date.now() < upstreamOfflineBackoffUntilMs
+    ) {
+      return {
+        logId: crypto.randomUUID(),
+        status: "failed",
+        triggerType,
+        moviesSynced: 0,
+        seriesSynced: 0,
+        seasonsSynced: 0,
+        episodesSynced: 0,
+        channelsSynced: 0,
+        newlyAdded: 0,
+        newTitles: [],
+        latestUpstreamTimestamp: null,
+        errors: [
+          `Munowatch upstream (${munowatchBaseUrl()}) is currently offline; background sync paused until ${new Date(upstreamOfflineBackoffUntilMs).toISOString()}.`,
+        ],
+      };
+    }
+
     const schemaSupport = await detectMunowatchSchemaSupport(supabaseAdmin);
     let logId: string = crypto.randomUUID();
 
@@ -796,6 +926,23 @@ export async function syncMunowatchCatalog(
         ? "id, slug, title, description, release_year, vj_name, published, munowatch_id, munowatch_section, munowatch_synced_at, created_at"
         : "id, slug, title, description, release_year, vj_name, published, created_at";
 
+      const hasExplicitSearchQueries = Boolean(opts.searchQueries && opts.searchQueries.length > 0);
+      const dashboardPromise: Promise<MunowatchDashboardResponse> = fetchMunowatchDashboard()
+        .then((res) => {
+          consecutiveUpstreamOfflineCount = 0;
+          upstreamOfflineBackoffUntilMs = 0;
+          return res;
+        })
+        .catch((err) => {
+          if (hasExplicitSearchQueries) {
+            errors.push(
+              `Dashboard unavailable (continuing targeted search): ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return {};
+          }
+          throw err;
+        });
+
       const [
         dashboardRes,
         channelsRes,
@@ -808,7 +955,7 @@ export async function syncMunowatchCatalog(
         stubVjMoviesRes,
         existingSeriesRes,
       ] = await Promise.all([
-        fetchMunowatchDashboard(),
+        dashboardPromise,
         Promise.resolve([] as MunowatchChannel[]),
         supabaseAdmin.from("genres").select("id, name, slug"),
         supabaseAdmin.from("categories").select("id, name, slug"),
@@ -1590,6 +1737,14 @@ export async function syncMunowatchCatalog(
       };
     } catch (fatalErr) {
       const msg = fatalErr instanceof Error ? fatalErr.message : String(fatalErr);
+      if (
+        fatalErr instanceof MunowatchApiError &&
+        (fatalErr.status === 404 || fatalErr.status === 502)
+      ) {
+        consecutiveUpstreamOfflineCount = Math.min(4, consecutiveUpstreamOfflineCount + 1);
+        upstreamOfflineBackoffUntilMs =
+          Date.now() + Math.min(4 * 60 * 60_000, 60 * 60_000 * consecutiveUpstreamOfflineCount);
+      }
       errors.push(msg);
       const finishedAt = new Date().toISOString();
       munowatchLastSyncAt = finishedAt;
@@ -1646,6 +1801,7 @@ export async function importSingleMunowatchSeries(codeOrSlug: string): Promise<{
   try {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { invalidateCatalogCache } = await import("./cache.server");
+    await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
     const schemaSupport = await detectMunowatchSchemaSupport(supabaseAdmin);
     const detail = await fetchMunowatchSeries(codeOrSlug);
     const existingSeriesRes = await supabaseAdmin
@@ -1939,6 +2095,7 @@ export async function getMunowatchAnalytics(): Promise<MunowatchAnalytics> {
 
 async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
   const todayDate = new Date().toISOString().slice(0, 10);
   const intervalMinutes = getMunowatchSyncIntervalMinutes();
   const schemaSupport = await detectMunowatchSchemaSupport(supabaseAdmin);
@@ -1975,6 +2132,7 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
       ? supabaseAdmin
           .from("munowatch_sync_logs")
           .select("*")
+          .not("trigger_type", "in", "(config,app_settings_maintenance)")
           .order("started_at", { ascending: false })
           .limit(15)
       : Promise.resolve({ data: [] as MunowatchAnalytics["logs"] }),
@@ -2016,7 +2174,10 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
   const seriesRows = (seriesRes.data ?? []) as unknown as SeriesAnalyticsRow[];
   const episodeRows = (episodesRes.data ?? []) as unknown as EpisodeAnalyticsRow[];
   const channels = (channelsRes.data ?? []) as unknown as MunowatchAnalytics["channels"];
-  const rawLogs = (logsRes.data ?? []) as Array<Record<string, unknown>>;
+  const rawLogs = ((logsRes.data ?? []) as Array<Record<string, unknown>>).filter((row) => {
+    const t = String(row["trigger_type"] ?? "");
+    return t !== "config" && t !== "app_settings_maintenance";
+  });
   const logs: MunowatchAnalytics["logs"] = rawLogs.map((row) => ({
     id: String(row["id"] ?? ""),
     started_at: String(row["started_at"] ?? ""),
