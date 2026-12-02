@@ -228,6 +228,22 @@ function unwrapData<T>(json: unknown): T {
   return json as T;
 }
 
+const TRANSIENT_RETRY_STATUSES = new Set([429, 502, 503, 504, 522, 524]);
+
+function isAbortOrTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: unknown; message?: unknown };
+  const name = typeof e.name === "string" ? e.name : "";
+  const msg = typeof e.message === "string" ? e.message.toLowerCase() : "";
+  return (
+    name === "TimeoutError" ||
+    name === "AbortError" ||
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("aborted")
+  );
+}
+
 async function yoRequest<T>(
   endpoint: string,
   options: {
@@ -238,7 +254,7 @@ async function yoRequest<T>(
     timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const { method = "GET", body, requiresAuth = true, retries = 2, timeoutMs = 15_000 } = options;
+  const { method = "GET", body, requiresAuth = true, retries = 2, timeoutMs = 30_000 } = options;
   const url = `${yocinemaBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -253,44 +269,63 @@ async function yoRequest<T>(
   let attempt = 0;
   while (true) {
     attempt++;
+    const attemptTimeoutMs = Math.min(45_000, timeoutMs + (attempt - 1) * 5_000);
     let res: Response;
+    let json: unknown = null;
     try {
       const reqInit: RequestInit = { method, headers };
       if (body) reqInit.body = JSON.stringify(body);
       if (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal) {
-        reqInit.signal = AbortSignal.timeout(timeoutMs);
+        reqInit.signal = AbortSignal.timeout(attemptTimeoutMs);
       }
       res = await fetch(url, reqInit);
+
+      const limitHdr = res.headers.get("X-RateLimit-Limit");
+      const remHdr = res.headers.get("X-RateLimit-Remaining");
+      if (limitHdr !== null || remHdr !== null) {
+        telemetry.rateLimit = {
+          limit: limitHdr ? Number(limitHdr) : telemetry.rateLimit.limit,
+          remaining: remHdr ? Number(remHdr) : telemetry.rateLimit.remaining,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+
+      if (TRANSIENT_RETRY_STATUSES.has(res.status) && attempt <= retries && method === "GET") {
+        const retryAfter = Number(res.headers.get("Retry-After") ?? "0");
+        const delayMs =
+          res.status === 429 && retryAfter > 0
+            ? Math.min(10_000, Math.max(1_000, retryAfter * 1_000))
+            : Math.min(5_000, 600 * attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      const rawText = await res.text();
+      if (rawText) {
+        try {
+          json = JSON.parse(rawText);
+        } catch {
+          json = null;
+        }
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error contacting YOCINEMA";
+      const msg = isAbortOrTimeoutError(err)
+        ? `YOCINEMA request timed out after ${Math.round(attemptTimeoutMs / 1000)}s`
+        : err instanceof Error
+          ? err.message
+          : "Network error contacting YOCINEMA";
       if (attempt <= retries && method === "GET") {
-        await new Promise((r) => setTimeout(r, 400 * attempt));
+        await new Promise((r) => setTimeout(r, 600 * attempt));
         continue;
       }
       recordApiError(endpoint, 0, msg);
       throw new YocinemaApiError(msg, 0, endpoint);
     }
 
-    const limitHdr = res.headers.get("X-RateLimit-Limit");
-    const remHdr = res.headers.get("X-RateLimit-Remaining");
-    if (limitHdr !== null || remHdr !== null) {
-      telemetry.rateLimit = {
-        limit: limitHdr ? Number(limitHdr) : telemetry.rateLimit.limit,
-        remaining: remHdr ? Number(remHdr) : telemetry.rateLimit.remaining,
-        updatedAt: new Date().toISOString(),
-      };
-    }
-
-    if (res.status === 429 && attempt <= retries && method === "GET") {
-      const retryAfter = Number(res.headers.get("Retry-After") ?? "2");
-      await new Promise((r) => setTimeout(r, Math.min(10000, Math.max(1000, retryAfter * 1000))));
-      continue;
-    }
-
-    const json = await res.json().catch(() => null);
     if (!res.ok) {
+      const errObj = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
       const errMsg =
-        (json && (json.error || json.message)) || `YOCINEMA API error (${res.status})`;
+        (errObj && (errObj["error"] || errObj["message"])) || `YOCINEMA API error (${res.status})`;
       recordApiError(endpoint, res.status, String(errMsg));
       throw new YocinemaApiError(String(errMsg), res.status, endpoint);
     }
@@ -321,7 +356,7 @@ export async function listMovies(params: {
 }
 
 export async function getMovie(id: string): Promise<YocinemaMovie> {
-  return yoRequest(`/movies/${encodeURIComponent(id)}`);
+  return yoRequest(`/movies/${encodeURIComponent(id)}`, { timeoutMs: 30_000, retries: 2 });
 }
 
 export async function getFacets(): Promise<{

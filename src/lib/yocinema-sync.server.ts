@@ -360,11 +360,15 @@ export async function syncYocinemaCatalog(opts: {
           supabaseAdmin.from("categories").select("id, slug"),
           supabaseAdmin
             .from("movies")
-            .select("id, slug, title, rating, vj_name, view_count, is_featured, yocinema_id, yocinema_synced_at")
+            .select(
+              "id, slug, title, description, rating, vj_name, view_count, is_featured, yocinema_id, yocinema_synced_at",
+            )
             .not("yocinema_id", "is", null),
           supabaseAdmin
             .from("series")
-            .select("id, slug, title, rating, vj_name, is_featured, yocinema_id, yocinema_synced_at")
+            .select(
+              "id, slug, title, description, rating, vj_name, is_featured, yocinema_id, yocinema_synced_at",
+            )
             .not("yocinema_id", "is", null),
         ]);
 
@@ -427,10 +431,20 @@ export async function syncYocinemaCatalog(opts: {
       ]);
 
       const isUnchangedAndFresh = (
-        existing: { title: string; rating: number; vj_name: string | null; yocinema_synced_at: string | null } | undefined,
+        existing:
+          | {
+              title: string;
+              description?: string | null;
+              rating: number;
+              vj_name: string | null;
+              yocinema_synced_at: string | null;
+            }
+          | undefined,
         summary: YocinemaMovie,
       ): boolean => {
         if (syncMode === "full" || !existing || !existing.yocinema_synced_at) return false;
+        // Self-heal items whose detail fetch previously timed out and fell back to summary
+        if (!(existing.description ?? "").trim()) return false;
         const syncedMs = Date.parse(existing.yocinema_synced_at);
         if (!Number.isFinite(syncedMs) || Date.now() - syncedMs > staleAfterMs) return false;
         const sameTitle = existing.title === (summary.title || existing.title);
@@ -466,7 +480,11 @@ export async function syncYocinemaCatalog(opts: {
 
             // Respect rate limits gently
             await sleep(25);
-            const detail = await getMovie(summary._id).catch(() => summary);
+            let usedSummaryFallback = false;
+            const detail = await getMovie(summary._id).catch(() => {
+              usedSummaryFallback = true;
+              return summary;
+            });
             const isSeries = (detail.type ?? summary.type) === "series";
             const nowIso = new Date().toISOString();
             const genresList = parseGenres(detail.genre ?? summary.genre);
@@ -492,17 +510,24 @@ export async function syncYocinemaCatalog(opts: {
                 (moviesSynced < 3 && (Number(detail.imdbRating ?? summary.imdbRating ?? 0) || 0) >= 7.5);
               const movieFields = {
                 title: detail.title || summary.title,
-                description: detail.description ?? "",
+                description:
+                  detail.description?.trim() || existingMovie?.description?.trim() || "",
                 release_year: parseYear(detail.releaseDate ?? summary.releaseDate),
                 duration_minutes: normaliseDurationMinutes(detail.duration ?? summary.duration),
                 rating: Number(detail.imdbRating ?? summary.imdbRating ?? 7.0) || 7.0,
                 imdb_rating_count: Number(detail.imdbRatingCount ?? 0) || 0,
                 country: detail.country ?? summary.country ?? "",
                 vj_name: detail.vjName ?? summary.vjName ?? "",
-                cast_members: castList.filter((c) => c.role === "cast" || !c.role).map((c) => c.name),
-                cast_details: castList,
-                crew: crewObj,
-                director: directorName,
+                ...(!usedSummaryFallback || !existingMovie
+                  ? {
+                      cast_members: castList
+                        .filter((c) => c.role === "cast" || !c.role)
+                        .map((c) => c.name),
+                      cast_details: castList,
+                      crew: crewObj,
+                      director: directorName,
+                    }
+                  : {}),
                 poster_url: coverProxy,
                 backdrop_url: heroProxy || coverProxy,
                 stills_url: stillsProxy,
@@ -613,16 +638,23 @@ export async function syncYocinemaCatalog(opts: {
 
               const seriesFields = {
                 title: detail.title || summary.title,
-                description: detail.description ?? "",
+                description:
+                  detail.description?.trim() || existingSeries?.description?.trim() || "",
                 release_year: parseYear(detail.releaseDate ?? summary.releaseDate),
                 rating: Number(detail.imdbRating ?? summary.imdbRating ?? 7.0) || 7.0,
                 imdb_rating_count: Number(detail.imdbRatingCount ?? 0) || 0,
                 country: detail.country ?? "",
                 vj_name: detail.vjName ?? summary.vjName ?? "",
                 genre: genresList[0] ?? "Drama",
-                cast_members: castList.filter((c) => c.role === "cast" || !c.role).map((c) => c.name),
-                cast_details: castList,
-                crew: crewObj,
+                ...(!usedSummaryFallback || !existingSeries
+                  ? {
+                      cast_members: castList
+                        .filter((c) => c.role === "cast" || !c.role)
+                        .map((c) => c.name),
+                      cast_details: castList,
+                      crew: crewObj,
+                    }
+                  : {}),
                 poster_url: coverProxy,
                 backdrop_url: heroProxy || coverProxy,
                 published: true,
