@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { YOCINEMA_ONLY_CATALOG } from "@/lib/catalog";
 import { isDrizzleDatabaseConfigured } from "@/lib/db.server";
 import { getBunnyCdnOriginServer, getServerEnv } from "@/lib/env.server";
 import { createServerAuthClient, mobileJson, mobileOptions } from "@/lib/mobile-auth.server";
@@ -21,15 +22,22 @@ export const Route = createFileRoute("/api/mobile/health")({
         const bunnyCdnConfigured = Boolean(getBunnyCdnOriginServer());
 
         try {
+          let moviesCountQuery = supabaseAdmin
+            .from("movies")
+            .select("id", { count: "exact", head: true })
+            .eq("published", true);
+          let seriesCountQuery = supabaseAdmin
+            .from("series")
+            .select("id", { count: "exact", head: true })
+            .eq("published", true);
+          if (YOCINEMA_ONLY_CATALOG) {
+            moviesCountQuery = moviesCountQuery.not("yocinema_id", "is", null).neq("yocinema_id", "");
+            seriesCountQuery = seriesCountQuery.not("yocinema_id", "is", null).neq("yocinema_id", "");
+          }
+
           const [moviesRes, seriesRes, plansRes, genresRes] = await Promise.all([
-            supabaseAdmin
-              .from("movies")
-              .select("id", { count: "exact", head: true })
-              .eq("published", true),
-            supabaseAdmin
-              .from("series")
-              .select("id", { count: "exact", head: true })
-              .eq("published", true),
+            moviesCountQuery,
+            seriesCountQuery,
             supabaseAdmin
               .from("subscription_plans")
               .select("id", { count: "exact", head: true })

@@ -16,6 +16,7 @@ import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
+import { isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
 
 const episodeDetailQuery = (id: string) =>
@@ -32,7 +33,10 @@ const episodeDetailQuery = (id: string) =>
         .select("*, series(*, episodes(id, season_number, episode_number, title))")
         .eq("id", id)
         .maybeSingle();
-      return !error && data ? data : null;
+      if (error || !data) return null;
+      const parentSeries = data.series as { yocinema_id?: string | null } | null | undefined;
+      if (!isVisiblePublicCatalogRecord(parentSeries)) return null;
+      return data;
     },
   });
 

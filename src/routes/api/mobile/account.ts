@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
 import { FREE_PREVIEW_SECONDS, normaliseUgPhone } from "@/lib/subscription-rules";
 import {
@@ -62,14 +63,14 @@ export const Route = createFileRoute("/api/mobile/account")({
             supabaseAdmin
               .from("watchlist")
               .select(
-                "id, movie_id, created_at, movies(id, slug, title, poster_url, backdrop_url, release_year, rating)",
+                "id, movie_id, created_at, movies(id, slug, title, poster_url, backdrop_url, release_year, rating, yocinema_id)",
               )
               .eq("user_id", authUser.userId)
               .order("created_at", { ascending: false }),
             supabaseAdmin
               .from("watch_history")
               .select(
-                "id, movie_id, episode_id, position_seconds, duration_seconds, updated_at, movies(id, slug, title, poster_url, backdrop_url), episodes(id, season_number, episode_number, title, thumbnail_url, series(id, slug, title, poster_url, backdrop_url))",
+                "id, movie_id, episode_id, position_seconds, duration_seconds, updated_at, movies(id, slug, title, poster_url, backdrop_url, yocinema_id), episodes(id, season_number, episode_number, title, thumbnail_url, series(id, slug, title, poster_url, backdrop_url, yocinema_id))",
               )
               .eq("user_id", authUser.userId)
               .order("updated_at", { ascending: false })
@@ -80,38 +81,51 @@ export const Route = createFileRoute("/api/mobile/account")({
           ? null
           : await getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
 
-        const watchlist = (watchlistRes.data ?? []).map((row: Record<string, unknown>) => {
-          const m = row["movies"] as Record<string, unknown> | null;
-          return {
-            id: row["id"],
-            movie_id: row["movie_id"],
-            created_at: row["created_at"],
-            movie: m
-              ? {
-                  ...m,
-                  rating: Number(m["rating"] ?? 0),
-                  poster_url: resolveMobileAssetUrl(String(m["poster_url"] ?? ""), request),
-                  backdrop_url: resolveMobileAssetUrl(
-                    String(m["backdrop_url"] ?? m["poster_url"] ?? ""),
-                    request,
-                  ),
-                }
-              : null,
-          };
-        });
+        const watchlist = (watchlistRes.data ?? [])
+          .filter((row: Record<string, unknown>) => {
+            const m = row["movies"] as Record<string, unknown> | null;
+            return Boolean(m && isVisiblePublicCatalogRecord(m));
+          })
+          .map((row: Record<string, unknown>) => {
+            const m = row["movies"] as Record<string, unknown> | null;
+            return {
+              id: row["id"],
+              movie_id: row["movie_id"],
+              created_at: row["created_at"],
+              movie: m
+                ? {
+                    ...m,
+                    rating: Number(m["rating"] ?? 0),
+                    poster_url: resolveMobileAssetUrl(String(m["poster_url"] ?? ""), request),
+                    backdrop_url: resolveMobileAssetUrl(
+                      String(m["backdrop_url"] ?? m["poster_url"] ?? ""),
+                      request,
+                    ),
+                  }
+                : null,
+            };
+          });
 
-        const watchHistory = (historyRes.data ?? []).map((row: Record<string, unknown>) => {
-          const m = row["movies"] as Record<string, unknown> | null;
-          const ep = row["episodes"] as Record<string, unknown> | null;
-          const epSeries = ep ? (ep["series"] as Record<string, unknown> | null) : null;
-          return {
-            id: row["id"],
-            movie_id: row["movie_id"],
-            episode_id: row["episode_id"],
-            progress_seconds: Number(row["position_seconds"] ?? 0),
-            duration_seconds: Number(row["duration_seconds"] ?? 0),
-            updated_at: row["updated_at"],
-            title: m
+        const watchHistory = (historyRes.data ?? [])
+          .filter((row: Record<string, unknown>) => {
+            const m = row["movies"] as Record<string, unknown> | null;
+            if (m) return isVisiblePublicCatalogRecord(m);
+            const ep = row["episodes"] as Record<string, unknown> | null;
+            const epSeries = ep ? (ep["series"] as Record<string, unknown> | null) : null;
+            return Boolean(epSeries && isVisiblePublicCatalogRecord(epSeries));
+          })
+          .map((row: Record<string, unknown>) => {
+            const m = row["movies"] as Record<string, unknown> | null;
+            const ep = row["episodes"] as Record<string, unknown> | null;
+            const epSeries = ep ? (ep["series"] as Record<string, unknown> | null) : null;
+            return {
+              id: row["id"],
+              movie_id: row["movie_id"],
+              episode_id: row["episode_id"],
+              progress_seconds: Number(row["position_seconds"] ?? 0),
+              duration_seconds: Number(row["duration_seconds"] ?? 0),
+              updated_at: row["updated_at"],
+              title: m
               ? String(m["title"] ?? "")
               : epSeries
                 ? String(epSeries["title"] ?? "")

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
+import { HIDE_MUNOWATCH_CATALOG, isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import { getServerEnv } from "@/lib/env.server";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import {
@@ -120,9 +121,14 @@ export const Route = createFileRoute("/api/mobile/stream")({
         const previewRemaining = premium ? null : rawPreviewRemaining;
         const historyRow = historyRes.data;
 
-        // Block unauthorized streaming of unpublished/draft movies or series episodes
+        // Block unauthorized streaming of unpublished/draft or hidden catalog movies/episodes
         if (!isAdmin) {
-          if (resolvedMovieId && (!movieRowFallback || movieRowFallback.published === false)) {
+          if (
+            resolvedMovieId &&
+            (!movieRowFallback ||
+              movieRowFallback.published === false ||
+              !isVisiblePublicCatalogRecord(movieRowFallback))
+          ) {
             logSecurityEvent({
               event: "video.entitlement_denied",
               severity: "warn",
@@ -140,11 +146,18 @@ export const Route = createFileRoute("/api/mobile/stream")({
           if (body.episodeId) {
             const { data: epPub } = await supabaseAdmin
               .from("episodes")
-              .select("id, series(published)")
+              .select("id, series(published, yocinema_id)")
               .eq("id", body.episodeId)
               .maybeSingle();
-            const seriesPub = epPub?.series as { published?: boolean } | null | undefined;
-            if (!epPub || seriesPub?.published === false) {
+            const seriesPub = epPub?.series as
+              | { published?: boolean; yocinema_id?: string | null }
+              | null
+              | undefined;
+            if (
+              !epPub ||
+              seriesPub?.published === false ||
+              !isVisiblePublicCatalogRecord(seriesPub)
+            ) {
               logSecurityEvent({
                 event: "video.entitlement_denied",
                 severity: "warn",
@@ -226,21 +239,25 @@ export const Route = createFileRoute("/api/mobile/stream")({
         const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
         const munoMod = await import("@/lib/munowatch.server");
-        const munoVideoRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
-        let munowatchId: string | null =
-          src?.munowatch_movie_id ??
-          (munoVideoRef && munoVideoRef.kind !== "series" ? munoVideoRef.id : null) ??
-          movieRowFallback?.munowatch_id ??
-          null;
-        let munowatchSeriesCode: string | null =
-          src?.munowatch_series_code ??
-          (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
-          movieRowFallback?.munowatch_series_code ??
-          null;
+        const munoVideoRef = HIDE_MUNOWATCH_CATALOG
+          ? null
+          : munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
+        let munowatchId: string | null = HIDE_MUNOWATCH_CATALOG
+          ? null
+          : src?.munowatch_movie_id ??
+            (munoVideoRef && munoVideoRef.kind !== "series" ? munoVideoRef.id : null) ??
+            movieRowFallback?.munowatch_id ??
+            null;
+        let munowatchSeriesCode: string | null = HIDE_MUNOWATCH_CATALOG
+          ? null
+          : src?.munowatch_series_code ??
+            (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
+            movieRowFallback?.munowatch_series_code ??
+            null;
         let munowatchSeasonNum: number | null = null;
         let munowatchEpisodeNum: number | null = null;
 
-        if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
+        if (!HIDE_MUNOWATCH_CATALOG && !bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
           if (resolvedMovieId) {
             if (!munowatchId && !munowatchSeriesCode && movieRowFallback?.slug) {
               const slugMwMatch = /-mw-(\d+)$/i.exec(movieRowFallback.slug.trim());

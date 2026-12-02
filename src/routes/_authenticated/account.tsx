@@ -4,7 +4,11 @@ import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, Ticket, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
+import {
+  MOVIE_SELECT,
+  isVisiblePublicCatalogRecord,
+  normaliseMovie,
+} from "@/lib/catalog";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { formatDate, formatDateTime, formatUGX } from "@/lib/format";
 import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/subscription-rules";
@@ -105,11 +109,38 @@ function Account() {
   const history = useQuery({
     queryKey: ["history", userId],
     queryFn: async () =>
-      (await supabase.from("watch_history").select(`*, movies(${MOVIE_SELECT}), episodes(id, title, episode_number, season_number, series(title, poster_url))`).eq("user_id", userId).order("updated_at", { ascending: false }).limit(50)).data ?? [],
+      (
+        (
+          await supabase
+            .from("watch_history")
+            .select(
+              `*, movies(${MOVIE_SELECT}), episodes(id, title, episode_number, season_number, series(title, poster_url, yocinema_id))`,
+            )
+            .eq("user_id", userId)
+            .order("updated_at", { ascending: false })
+            .limit(50)
+        ).data ?? []
+      ).filter((r) => {
+        if (r.movies) return isVisiblePublicCatalogRecord(r.movies);
+        const epSeries = (r.episodes as { series?: { yocinema_id?: string | null } | null } | null)
+          ?.series;
+        return Boolean(epSeries && isVisiblePublicCatalogRecord(epSeries));
+      }),
   });
   const watchlist = useQuery({
     queryKey: ["watchlist", userId],
-    queryFn: async () => ((await supabase.from("watchlist").select(`movies(${MOVIE_SELECT})`).eq("user_id", userId).order("created_at", { ascending: false })).data ?? []).filter((r) => r.movies).map((r) => normaliseMovie(r.movies)),
+    queryFn: async () =>
+      (
+        (
+          await supabase
+            .from("watchlist")
+            .select(`movies(${MOVIE_SELECT})`)
+            .eq("user_id", userId)
+            .order("created_at", { ascending: false })
+        ).data ?? []
+      )
+        .filter((r) => r.movies && isVisiblePublicCatalogRecord(r.movies))
+        .map((r) => normaliseMovie(r.movies)),
   });
 
   const [form, setForm] = useState({ full_name: "", phone: "" });

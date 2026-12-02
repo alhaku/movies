@@ -28,6 +28,64 @@ function isMissingRelationError(err: unknown): boolean {
   return false;
 }
 
+/**
+ * Temporarily hides Munowatch catalog titles across all public web & mobile views
+ * and serves only YoCinema titles while the Munowatch upstream API is offline.
+ * Set back to `false` to immediately restore Munowatch titles without data loss.
+ */
+export const HIDE_MUNOWATCH_CATALOG = true;
+export const YOCINEMA_ONLY_CATALOG = HIDE_MUNOWATCH_CATALOG;
+export const CATALOG_PROVIDER_CACHE_SCOPE = YOCINEMA_ONLY_CATALOG ? "yocinema-only" : "all";
+
+export type CatalogProviderRecordLike = {
+  yocinema_id?: string | null;
+  munowatch_id?: string | null;
+  munowatch_series_code?: string | null;
+  slug?: string | null;
+  poster_url?: string | null;
+};
+
+/** Returns true when a movie or series record is linked to a YoCinema catalog ID. */
+export function isYocinemaCatalogRecord(
+  row: { yocinema_id?: string | null } | null | undefined,
+): boolean {
+  return typeof row?.yocinema_id === "string" && row.yocinema_id.trim().length > 0;
+}
+
+/** Returns true when a movie or series record originated from Munowatch. */
+export function isMunowatchCatalogRecord(
+  row: CatalogProviderRecordLike | null | undefined,
+): boolean {
+  if (!row) return false;
+  if (typeof row.munowatch_id === "string" && row.munowatch_id.trim().length > 0) return true;
+  if (
+    typeof row.munowatch_series_code === "string" &&
+    row.munowatch_series_code.trim().length > 0
+  ) {
+    return true;
+  }
+  if (typeof row.slug === "string" && /-mw-\d+$/i.test(row.slug.trim())) return true;
+  if (typeof row.poster_url === "string" && row.poster_url.includes("/api/munowatch/")) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Determines whether a movie or series record should be visible in public catalog views.
+ * When `YOCINEMA_ONLY_CATALOG` is active, Munowatch and non-YoCinema records are hidden
+ * without deleting or modifying any database records.
+ */
+export function isVisiblePublicCatalogRecord(
+  row: CatalogProviderRecordLike | null | undefined,
+): boolean {
+  if (!row) return false;
+  if (YOCINEMA_ONLY_CATALOG) {
+    return isYocinemaCatalogRecord(row);
+  }
+  return true;
+}
+
 /** Full projection used on movie detail pages (includes cast_details, crew, stills, trailer). */
 export const MOVIE_SELECT =
   "*, movie_genres(genres(id,name,slug)), movie_categories(categories(id,name,slug))";
@@ -443,12 +501,15 @@ export const moviesQuery = () =>
     queryFn: async () => {
       const serverRows = await fetchCatalogMovies().catch(() => []);
       if (serverRows.length > 0) return serverRows;
-      const { data, error } = await supabase
+      let query = supabase
         .from("movies")
         .select(MOVIE_CARD_SELECT)
-        .eq("published", true)
-        .order("created_at", { ascending: false });
-      return !error && data ? data.map(normaliseMovie) : [];
+        .eq("published", true);
+      if (YOCINEMA_ONLY_CATALOG) {
+        query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+      }
+      const { data, error } = await query.order("created_at", { ascending: false });
+      return !error && data ? data.filter(isVisiblePublicCatalogRecord).map(normaliseMovie) : [];
     },
   });
 
@@ -466,7 +527,7 @@ export const movieQuery = (slug: string) =>
         .select(MOVIE_SELECT)
         .eq("slug", slug)
         .maybeSingle();
-      if (!error && data) return normaliseMovie(data);
+      if (!error && data && isVisiblePublicCatalogRecord(data)) return normaliseMovie(data);
       return null;
     },
   });
@@ -516,12 +577,15 @@ export const seriesListQuery = () =>
     queryFn: async () => {
       const serverSeries = await fetchCatalogSeriesList().catch(() => []);
       if (serverSeries.length > 0) return serverSeries;
-      const { data, error } = await supabase
+      let query = supabase
         .from("series")
         .select("id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)")
-        .eq("published", true)
-        .order("created_at", { ascending: false });
-      return !error && data ? data : [];
+        .eq("published", true);
+      if (YOCINEMA_ONLY_CATALOG) {
+        query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+      }
+      const { data, error } = await query.order("created_at", { ascending: false });
+      return !error && data ? data.filter(isVisiblePublicCatalogRecord) : [];
     },
   });
 
@@ -539,7 +603,7 @@ export const seriesQuery = (slug: string) =>
         .select("*, episodes(*)")
         .eq("slug", slug)
         .maybeSingle();
-      if (!error && data) {
+      if (!error && data && isVisiblePublicCatalogRecord(data)) {
         const episodes = [...(data.episodes ?? [])].sort(
           (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
         );

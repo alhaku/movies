@@ -5,7 +5,14 @@ import {
   getCatalogCacheVersion,
   matchesIfNoneMatch,
 } from "@/lib/cache.server";
-import { MOVIE_CARD_SELECT, MOVIE_SELECT, normaliseMovie } from "@/lib/catalog";
+import {
+  CATALOG_PROVIDER_CACHE_SCOPE,
+  MOVIE_CARD_SELECT,
+  MOVIE_SELECT,
+  YOCINEMA_ONLY_CATALOG,
+  isVisiblePublicCatalogRecord,
+  normaliseMovie,
+} from "@/lib/catalog";
 import { getBunnyCdnOriginServer } from "@/lib/env.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import {
@@ -22,7 +29,7 @@ import {
 import { MobileCatalogQuerySchema, parseStrictQueryParams } from "@/lib/validation.server";
 
 const SERIES_LIST_SELECT =
-  "id,slug,title,description,release_year,age_rating,rating,genre,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,created_at,episodes(id,series_id,season_number,episode_number,title,duration_minutes,thumbnail_url)";
+  "id,slug,title,description,release_year,age_rating,rating,genre,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id,series_id,season_number,episode_number,title,duration_minutes,thumbnail_url)";
 
 const PAGE_CHUNK = 1000;
 const MAX_MOVIES_FETCH = 6000;
@@ -157,7 +164,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
 
         if (type === "movie" && slug) {
           const row = await catalogCache.getOrLoad(
-            `mobile:movie:${slug}`,
+            `mobile:movie:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
             async () => {
               const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
               let { data } = await supabaseAdmin
@@ -175,7 +182,8 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   .maybeSingle();
                 data = byId.data;
               }
-              return data ?? null;
+              if (!data || !isVisiblePublicCatalogRecord(data)) return null;
+              return data;
             },
             { ttlMs: 90_000, staleTtlMs: 300_000 },
           );
@@ -185,7 +193,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
 
         if (type === "series-detail" && slug) {
           const row = await catalogCache.getOrLoad(
-            `mobile:series:${slug}`,
+            `mobile:series:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
             async () => {
               const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
               let { data } = await supabaseAdmin
@@ -203,7 +211,8 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   .maybeSingle();
                 data = byId.data;
               }
-              return data ?? null;
+              if (!data || !isVisiblePublicCatalogRecord(data)) return null;
+              return data;
             },
             { ttlMs: 90_000, staleTtlMs: 300_000 },
           );
@@ -236,7 +245,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
 
         // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN origin
         const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
-        const responseCacheKey = `mobile:resp:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
+        const responseCacheKey = `mobile:resp:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
           type,
           q,
           genreSlug,
@@ -254,21 +263,25 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             // Load full paginated slim catalog index once across all filter/page requests
             // (paginates past PostgREST's 1,000-row limit to stay 100% synced with website catalog)
             const snapshot = await catalogCache.getOrLoad(
-              "mobile:catalog:snapshot:v2",
+              `mobile:catalog:snapshot:v3:${CATALOG_PROVIDER_CACHE_SCOPE}`,
               async () => {
                 const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
                 const fetchAllMovies = async () => {
                   const rows: unknown[] = [];
                   for (let offset = 0; offset < MAX_MOVIES_FETCH; offset += PAGE_CHUNK) {
-                    const { data, error } = await supabaseAdmin
+                    let query = supabaseAdmin
                       .from("movies")
                       .select(MOVIE_CARD_SELECT)
-                      .eq("published", true)
+                      .eq("published", true);
+                    if (YOCINEMA_ONLY_CATALOG) {
+                      query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+                    }
+                    const { data, error } = await query
                       .order("created_at", { ascending: false })
                       .range(offset, offset + PAGE_CHUNK - 1);
                     if (error || !data || data.length === 0) break;
-                    rows.push(...data);
+                    rows.push(...data.filter(isVisiblePublicCatalogRecord));
                     if (data.length < PAGE_CHUNK) break;
                   }
                   return rows;
@@ -277,14 +290,21 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                 const fetchAllSeries = async () => {
                   const rows: Record<string, unknown>[] = [];
                   for (let offset = 0; offset < MAX_SERIES_FETCH; offset += PAGE_CHUNK) {
-                    const { data, error } = await supabaseAdmin
+                    let query = supabaseAdmin
                       .from("series")
                       .select(SERIES_LIST_SELECT)
-                      .eq("published", true)
+                      .eq("published", true);
+                    if (YOCINEMA_ONLY_CATALOG) {
+                      query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+                    }
+                    const { data, error } = await query
                       .order("created_at", { ascending: false })
                       .range(offset, offset + PAGE_CHUNK - 1);
                     if (error || !data || data.length === 0) break;
-                    rows.push(...(data as unknown as Record<string, unknown>[]));
+                    const visible = (data as unknown as Record<string, unknown>[]).filter(
+                      isVisiblePublicCatalogRecord,
+                    );
+                    rows.push(...visible);
                     if (data.length < PAGE_CHUNK) break;
                   }
                   return rows;

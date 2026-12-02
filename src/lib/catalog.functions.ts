@@ -2,11 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
+  CATALOG_PROVIDER_CACHE_SCOPE,
   MOVIE_CARD_SELECT,
   MOVIE_SELECT,
   SERIES_CARD_SELECT,
+  YOCINEMA_ONLY_CATALOG,
   hasCategory,
   hasGenre,
+  isVisiblePublicCatalogRecord,
   normaliseMovie,
   normaliseSeriesCard,
   slugifyCatalogLabel,
@@ -105,25 +108,30 @@ const CATALOG_MAX_SERIES = 3000;
 async function getCachedSlimMovies(): Promise<Movie[]> {
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    "catalog:movies:slim:all",
+    `catalog:movies:slim:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
       const all: Movie[] = [];
       for (let from = 0; from < CATALOG_MAX_MOVIES; from += CATALOG_PAGE_CHUNK) {
         const to = from + CATALOG_PAGE_CHUNK - 1;
-        const { data, error } = await supabaseAdmin
+        let query = supabaseAdmin
           .from("movies")
           .select(MOVIE_CARD_SELECT)
-          .eq("published", true)
+          .eq("published", true);
+        if (YOCINEMA_ONLY_CATALOG) {
+          query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+        }
+        const { data, error } = await query
           .order("created_at", { ascending: false })
           .range(from, to);
         if (error) {
           if (from === 0) return [];
           break;
         }
-        const batch = (data ?? []).map(normaliseMovie);
+        const rawBatch = data ?? [];
+        const batch = rawBatch.filter(isVisiblePublicCatalogRecord).map(normaliseMovie);
         all.push(...batch);
-        if (batch.length < CATALOG_PAGE_CHUNK) break;
+        if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
       }
       return all;
     },
@@ -135,25 +143,30 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
 async function getCachedSlimSeries(): Promise<SeriesCardItem[]> {
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    "catalog:series:slim:all",
+    `catalog:series:slim:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
       const all: SeriesCardItem[] = [];
       for (let from = 0; from < CATALOG_MAX_SERIES; from += CATALOG_PAGE_CHUNK) {
         const to = from + CATALOG_PAGE_CHUNK - 1;
-        const { data, error } = await supabaseAdmin
+        let query = supabaseAdmin
           .from("series")
           .select(SERIES_CARD_SELECT)
-          .eq("published", true)
+          .eq("published", true);
+        if (YOCINEMA_ONLY_CATALOG) {
+          query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+        }
+        const { data, error } = await query
           .order("created_at", { ascending: false })
           .range(from, to);
         if (error) {
           if (from === 0) return [];
           break;
         }
-        const batch = (data ?? []).map(normaliseSeriesCard);
+        const rawBatch = data ?? [];
+        const batch = rawBatch.filter(isVisiblePublicCatalogRecord).map(normaliseSeriesCard);
         all.push(...batch);
-        if (batch.length < CATALOG_PAGE_CHUNK) break;
+        if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
       }
       return all;
     },
@@ -395,7 +408,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomepageCatalog> => {
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      "catalog:homepage",
+      `catalog:homepage:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
           getCachedSlimMovies(),
@@ -493,7 +506,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
     const limit = data.limit ?? 24;
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:unified:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:unified:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -643,7 +656,7 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
     if (!q) return { items: [], shortcuts: [], totalMatches: 0 };
 
     return catalogCache.getOrLoad(
-      `catalog:quick:${q}`,
+      `catalog:quick:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
       async () => {
         const [movies, seriesList] = await Promise.all([
           getCachedSlimMovies(),
@@ -771,7 +784,7 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
     const limit = data.limit ?? 24;
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:search:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:search:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -862,7 +875,7 @@ export const fetchSimilarMovies = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<Movie[]> => {
     const { catalogCache } = await import("./cache.server");
-    const key = `catalog:similar:${data.movieId}:${[...data.genreIds].sort().join(",")}:${[...data.yocinemaIds].sort().join(",")}`;
+    const key = `catalog:similar:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.movieId}:${[...data.genreIds].sort().join(",")}:${[...data.yocinemaIds].sort().join(",")}`;
     return catalogCache.getOrLoad(
       key,
       async () => {
@@ -892,7 +905,7 @@ export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
   async (): Promise<CatalogSummary> => {
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      "catalog:summary:v2",
+      `catalog:summary:v2:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, seriesList, genres, categories] = await Promise.all([
           getCachedSlimMovies(),
@@ -1072,7 +1085,7 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Movie | null> => {
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:movie:${data.slug}`,
+      `catalog:movie:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
       async () => {
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { data: row, error } = await supabaseAdmin
@@ -1080,18 +1093,25 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
           .select(MOVIE_SELECT)
           .eq("slug", data.slug)
           .maybeSingle();
-        if (!error && row) return normaliseMovie(row);
+        if (!error && row) {
+          if (!isVisiblePublicCatalogRecord(row)) return null;
+          return normaliseMovie(row);
+        }
 
-        const legacyStubMatch = data.slug.match(/^media-(\d+)-mw-\1$/i);
-        if (legacyStubMatch?.[1]) {
-          const { data: repairedRow } = await supabaseAdmin
-            .from("movies")
-            .select(MOVIE_SELECT)
-            .eq("published", true)
-            .ilike("slug", `%-mw-${legacyStubMatch[1]}`)
-            .limit(1)
-            .maybeSingle();
-          if (repairedRow) return normaliseMovie(repairedRow);
+        if (!YOCINEMA_ONLY_CATALOG) {
+          const legacyStubMatch = data.slug.match(/^media-(\d+)-mw-\1$/i);
+          if (legacyStubMatch?.[1]) {
+            const { data: repairedRow } = await supabaseAdmin
+              .from("movies")
+              .select(MOVIE_SELECT)
+              .eq("published", true)
+              .ilike("slug", `%-mw-${legacyStubMatch[1]}`)
+              .limit(1)
+              .maybeSingle();
+            if (repairedRow && isVisiblePublicCatalogRecord(repairedRow)) {
+              return normaliseMovie(repairedRow);
+            }
+          }
         }
         return null;
       },
@@ -1128,17 +1148,20 @@ export const fetchCatalogCategories = createServerFn({ method: "GET" }).handler(
 export const fetchCatalogSeriesList = createServerFn({ method: "GET" }).handler(async () => {
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    "catalog:series:list",
+    `catalog:series:list:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const { data } = await supabaseAdmin
+      let query = supabaseAdmin
         .from("series")
         .select(
           "id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)",
         )
-        .eq("published", true)
-        .order("created_at", { ascending: false });
-      return data ?? [];
+        .eq("published", true);
+      if (YOCINEMA_ONLY_CATALOG) {
+        query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+      }
+      const { data } = await query.order("created_at", { ascending: false });
+      return (data ?? []).filter(isVisiblePublicCatalogRecord);
     },
     { ttlMs: 90_000, staleTtlMs: 300_000 },
   );
@@ -1149,7 +1172,7 @@ export const fetchCatalogSeriesBySlug = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:series:${data.slug}`,
+      `catalog:series:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
       async () => {
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { data: row } = await supabaseAdmin
@@ -1157,7 +1180,7 @@ export const fetchCatalogSeriesBySlug = createServerFn({ method: "POST" })
           .select("*, episodes(*)")
           .eq("slug", data.slug)
           .maybeSingle();
-        if (!row) return null;
+        if (!row || !isVisiblePublicCatalogRecord(row)) return null;
         const episodes = [...(row.episodes ?? [])].sort(
           (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
         );
@@ -1172,7 +1195,7 @@ export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:episode:${data.id}`,
+      `catalog:episode:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.id}`,
       async () => {
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { data: row } = await supabaseAdmin
@@ -1180,7 +1203,12 @@ export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
           .select("*, series(*, episodes(id, season_number, episode_number, title))")
           .eq("id", data.id)
           .maybeSingle();
-        return row ?? null;
+        if (!row) return null;
+        const parentSeries = row.series as { yocinema_id?: string | null } | null | undefined;
+        if (YOCINEMA_ONLY_CATALOG && !isVisiblePublicCatalogRecord(parentSeries)) {
+          return null;
+        }
+        return row;
       },
       { ttlMs: 90_000, staleTtlMs: 300_000 },
     );

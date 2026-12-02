@@ -7,6 +7,7 @@ import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
 import {
   homepageCatalogQuery,
+  isVisiblePublicCatalogRecord,
   normaliseMovie,
   MOVIE_CARD_SELECT,
   type HomepageCatalog,
@@ -75,7 +76,9 @@ function useContinueWatching() {
       return (data ?? [])
         .filter(
           (r) =>
-            r.movies && (r.duration_seconds === 0 || r.position_seconds < r.duration_seconds - 30),
+            r.movies &&
+            isVisiblePublicCatalogRecord(r.movies) &&
+            (r.duration_seconds === 0 || r.position_seconds < r.duration_seconds - 30),
         )
         .map((r) => normaliseMovie(r.movies));
     },

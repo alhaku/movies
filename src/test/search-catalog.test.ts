@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  HIDE_MUNOWATCH_CATALOG,
+  isMunowatchCatalogRecord,
+  isVisiblePublicCatalogRecord,
+  isYocinemaCatalogRecord,
   normaliseMovie,
   normaliseSeriesCard,
   normalizeVjLabel,
@@ -88,5 +92,43 @@ describe("Unified search & facet helpers", () => {
     expect(filterMovies(movies, { q: "drama 2024" }).map((m) => m.id)).toEqual(["m1"]);
     expect(filterMovies(movies, { q: "horror emmy" }).map((m) => m.id)).toEqual(["m2"]);
     expect(filterMovies(movies, { q: "trending" }).map((m) => m.id)).toEqual(["m1"]);
+  });
+
+  it("hides Munowatch records and exposes only YoCinema titles in public catalog visibility checks", () => {
+    expect(HIDE_MUNOWATCH_CATALOG).toBe(true);
+
+    const yocinemaMovie = {
+      id: "yo-1",
+      slug: "fast-x-abc123",
+      yocinema_id: "65f1234567890abcdef12345",
+      munowatch_id: null,
+      poster_url: "/api/yocinema/image?id=65f1234567890abcdef12345",
+    };
+    const munowatchMovie = {
+      id: "mw-1",
+      slug: "extraction-mw-8821",
+      yocinema_id: null,
+      munowatch_id: "8821",
+      poster_url: "/api/munowatch/image?id=8821",
+    };
+    const munowatchSlugOnly = {
+      id: "mw-2",
+      slug: "legacy-film-mw-9910",
+      yocinema_id: "",
+      munowatch_id: null,
+    };
+
+    expect(isYocinemaCatalogRecord(yocinemaMovie)).toBe(true);
+    expect(isYocinemaCatalogRecord(munowatchMovie)).toBe(false);
+    expect(isYocinemaCatalogRecord(munowatchSlugOnly)).toBe(false);
+
+    expect(isMunowatchCatalogRecord(yocinemaMovie)).toBe(false);
+    expect(isMunowatchCatalogRecord(munowatchMovie)).toBe(true);
+    expect(isMunowatchCatalogRecord(munowatchSlugOnly)).toBe(true);
+
+    expect(isVisiblePublicCatalogRecord(yocinemaMovie)).toBe(true);
+    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(false);
+    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(false);
+    expect(isVisiblePublicCatalogRecord(null)).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { verifyActiveSubscription } from "@/lib/access.server";
+import { isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import {
   resolveDownloadSource,
   signDownloadTicket,
@@ -49,10 +50,13 @@ export const Route = createFileRoute("/api/mobile/download")({
           const isUuid = /^[0-9a-f-]{36}$/i.test(resolvedMovieId);
           const { data: movieRow } = await supabaseAdmin
             .from("movies")
-            .select("id, published")
+            .select("id, published, yocinema_id")
             .eq(isUuid ? "id" : "slug", resolvedMovieId)
             .maybeSingle();
-          if (!movieRow || (!isAdmin && movieRow.published === false)) {
+          if (
+            !movieRow ||
+            (!isAdmin && (movieRow.published === false || !isVisiblePublicCatalogRecord(movieRow)))
+          ) {
             logSecurityEvent({
               event: "video.entitlement_denied",
               severity: "warn",
@@ -71,11 +75,18 @@ export const Route = createFileRoute("/api/mobile/download")({
         } else if (body.episodeId && !isAdmin) {
           const { data: epRow } = await supabaseAdmin
             .from("episodes")
-            .select("id, series(published)")
+            .select("id, series(published, yocinema_id)")
             .eq("id", body.episodeId)
             .maybeSingle();
-          const seriesPub = epRow?.series as { published?: boolean } | null | undefined;
-          if (!epRow || seriesPub?.published === false) {
+          const seriesPub = epRow?.series as
+            | { published?: boolean; yocinema_id?: string | null }
+            | null
+            | undefined;
+          if (
+            !epRow ||
+            seriesPub?.published === false ||
+            !isVisiblePublicCatalogRecord(seriesPub)
+          ) {
             logSecurityEvent({
               event: "video.entitlement_denied",
               severity: "warn",

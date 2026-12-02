@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { HIDE_MUNOWATCH_CATALOG, isVisiblePublicCatalogRecord } from "./catalog";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
 export type StreamAudioSource = {
@@ -335,9 +336,18 @@ export const getStream = createServerFn({ method: "POST" })
     const previewRemaining = premium ? null : rawPreviewRemaining;
     const resumePosition = computeResumeSeconds(historyRes.data);
 
-    // Block unpublished/draft media access for non-admin users
+    // Block unpublished/draft or hidden catalog media access for non-admin users
     if (!isAdmin) {
-      if (resolvedMovieId && moviePublished === false) {
+      if (
+        resolvedMovieId &&
+        (moviePublished === false ||
+          !isVisiblePublicCatalogRecord({
+            yocinema_id: movieYocinemaFallback,
+            munowatch_id: movieMunowatchFallback,
+            munowatch_series_code: movieMunowatchSeriesFallback,
+            slug: movieSlugFallback,
+          }))
+      ) {
         const { logSecurityEvent } = await import("./security-log.server");
         logSecurityEvent({
           event: "video.entitlement_denied",
@@ -351,11 +361,14 @@ export const getStream = createServerFn({ method: "POST" })
       if (episodeId) {
         const { data: epPub } = await supabaseAdmin
           .from("episodes")
-          .select("id, series(published)")
+          .select("id, series(published, yocinema_id)")
           .eq("id", episodeId)
           .maybeSingle();
-        const seriesPub = epPub?.series as { published?: boolean } | null | undefined;
-        if (!epPub || seriesPub?.published === false) {
+        const seriesPub = epPub?.series as
+          | { published?: boolean; yocinema_id?: string | null }
+          | null
+          | undefined;
+        if (!epPub || seriesPub?.published === false || !isVisiblePublicCatalogRecord(seriesPub)) {
           const { logSecurityEvent } = await import("./security-log.server");
           logSecurityEvent({
             event: "video.entitlement_denied",
@@ -393,21 +406,25 @@ export const getStream = createServerFn({ method: "POST" })
     const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
     const munoMod = await import("./munowatch.server");
-    const munoVideoRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
-    let munowatchId: string | null =
-      src?.munowatch_movie_id ??
-      (munoVideoRef && munoVideoRef.kind !== "series" ? munoVideoRef.id : null) ??
-      movieMunowatchFallback ??
-      null;
-    let munowatchSeriesCode: string | null =
-      src?.munowatch_series_code ??
-      (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
-      movieMunowatchSeriesFallback ??
-      null;
+    const munoVideoRef = HIDE_MUNOWATCH_CATALOG
+      ? null
+      : munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
+    let munowatchId: string | null = HIDE_MUNOWATCH_CATALOG
+      ? null
+      : src?.munowatch_movie_id ??
+        (munoVideoRef && munoVideoRef.kind !== "series" ? munoVideoRef.id : null) ??
+        movieMunowatchFallback ??
+        null;
+    let munowatchSeriesCode: string | null = HIDE_MUNOWATCH_CATALOG
+      ? null
+      : src?.munowatch_series_code ??
+        (munoVideoRef && munoVideoRef.kind === "series" ? munoVideoRef.code : null) ??
+        movieMunowatchSeriesFallback ??
+        null;
     let munowatchSeasonNum: number | null = null;
     let munowatchEpisodeNum: number | null = null;
 
-    if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
+    if (!HIDE_MUNOWATCH_CATALOG && !bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
       if (resolvedMovieId) {
         if (!munowatchId && !munowatchSeriesCode && movieSlugFallback) {
           const slugMwMatch = /-mw-(\d+)$/i.exec(movieSlugFallback.trim());

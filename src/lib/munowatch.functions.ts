@@ -1,6 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import {
+  CATALOG_PROVIDER_CACHE_SCOPE,
+  HIDE_MUNOWATCH_CATALOG,
+  YOCINEMA_ONLY_CATALOG,
+  isVisiblePublicCatalogRecord,
+} from "./catalog";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
 async function assertAdmin(ctx: {
@@ -11,16 +17,106 @@ async function assertAdmin(ctx: {
   return requireAdminAccess(ctx);
 }
 
-/** Public SWR-cached showcase of Munowatch today's stats, VJs, sections, and live TV channels. */
+/** Public SWR-cached showcase of today's stats, VJs, sections, and live TV channels. */
 export const getMunowatchPublicShowcase = createServerFn({ method: "GET" }).handler(async () => {
   const { catalogCache } = await import("./cache.server");
   const { ensureMunowatchScheduler, getMunowatchAnalytics } =
     await import("./munowatch-sync.server");
-  ensureMunowatchScheduler();
+  if (!HIDE_MUNOWATCH_CATALOG) {
+    ensureMunowatchScheduler();
+  }
 
   return catalogCache.getOrLoad(
-    "munowatch:public-showcase:v1",
+    `munowatch:public-showcase:v2:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
+      if (HIDE_MUNOWATCH_CATALOG) {
+        const { fetchCatalogMovies, fetchCatalogSeriesList, fetchCatalogSummary } = await import(
+          "./catalog.functions"
+        );
+        const [movies, seriesList, summary] = await Promise.all([
+          fetchCatalogMovies(),
+          fetchCatalogSeriesList(),
+          fetchCatalogSummary(),
+        ]);
+
+        const startOfToday = new Date();
+        startOfToday.setUTCHours(0, 0, 0, 0);
+        const startMs = startOfToday.getTime();
+        const moviesToday = movies.filter((m) => Date.parse(m.created_at) >= startMs);
+        const seriesToday = seriesList.filter((s) => Date.parse(s.created_at) >= startMs);
+        const recentTitles = [
+          ...movies.slice(0, 12).map((m) => ({
+            id: m.id,
+            slug: m.slug,
+            title: m.title,
+            kind: "movie" as const,
+            vjName: m.vj_name,
+            posterUrl: m.poster_url,
+            section: m.genres[0]?.name ?? "YoCinema",
+            createdAt: m.created_at,
+          })),
+          ...seriesList.slice(0, 6).map((s) => ({
+            id: s.id,
+            slug: s.slug,
+            title: s.title,
+            kind: "series" as const,
+            vjName: s.vj_name ?? "",
+            posterUrl: s.poster_url ?? "",
+            section: "TV Series",
+            createdAt: s.created_at,
+          })),
+        ]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 18);
+
+        return {
+          today: {
+            date: startOfToday.toISOString().slice(0, 10),
+            moviesAddedToday: moviesToday.length,
+            seriesAddedToday: seriesToday.length,
+            episodesAddedToday: 0,
+            totalAddedToday: moviesToday.length + seriesToday.length,
+            itemsUpdatedToday: 0,
+            syncRunsToday: 0,
+            lastSuccessfulSyncAt: null,
+            latestUpstreamTimestamp: null,
+            newTitlesToday: recentTitles,
+          },
+          totals: {
+            totalMovies: movies.length,
+            totalSeries: seriesList.length,
+            totalEpisodes: seriesList.reduce(
+              (acc, s) => acc + (Array.isArray(s.episodes) ? s.episodes.length : 0),
+              0,
+            ),
+            totalCatalogItems: movies.length + seriesList.length,
+            uniqueVjsCount: summary.vjs.length,
+            sectionsCount: summary.genres.length,
+            channelsCount: 0,
+            estimatedTotalGb: 0,
+          },
+          vjs: summary.vjs.map((v) => ({
+            name: v.name,
+            movieCount: v.movieCount,
+            seriesCount: v.seriesCount,
+            totalCount: v.count,
+          })),
+          sections: summary.genres.map((g) => ({
+            name: g.name,
+            slug: g.slug,
+            count: g.count,
+          })),
+          scheduler: {
+            enabled: false,
+            isSyncing: false,
+            intervalMinutes: 15,
+            lastSyncAt: null,
+            nextEstimatedSyncAt: null,
+          },
+          channels: [],
+        };
+      }
+
       const analytics = await getMunowatchAnalytics();
       return {
         today: analytics.today,
@@ -75,31 +171,37 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
 
     let upstream: Awaited<ReturnType<typeof searchMunowatch>>;
     try {
+      if (HIDE_MUNOWATCH_CATALOG) {
+        throw new Error("Munowatch titles are currently hidden; showing YoCinema catalog results.");
+      }
       upstream = await searchMunowatch(data.query, data.type ?? "all");
     } catch (err) {
-      // Upstream proxy offline/404: seamlessly fall back to searching already-synced local catalog
+      // Upstream proxy offline/404 or hidden: seamlessly fall back to searching visible local catalog
       const cleanPattern = `%${data.query.replace(/[%_]/g, "")}%`;
       const wantMovies = (data.type ?? "all") !== "series";
       const wantSeries = (data.type ?? "all") !== "movie";
 
+      let fallbackMoviesQuery = supabaseAdmin
+        .from("movies")
+        .select("id, slug, title, vj_name, poster_url, duration_minutes, release_year, yocinema_id")
+        .eq("published", true)
+        .or(`title.ilike.${cleanPattern},vj_name.ilike.${cleanPattern}`);
+      let fallbackSeriesQuery = supabaseAdmin
+        .from("series")
+        .select("id, slug, title, vj_name, poster_url, release_year, yocinema_id")
+        .eq("published", true)
+        .or(`title.ilike.${cleanPattern},vj_name.ilike.${cleanPattern}`);
+      if (YOCINEMA_ONLY_CATALOG) {
+        fallbackMoviesQuery = fallbackMoviesQuery.not("yocinema_id", "is", null).neq("yocinema_id", "");
+        fallbackSeriesQuery = fallbackSeriesQuery.not("yocinema_id", "is", null).neq("yocinema_id", "");
+      }
+
       const [fallbackMoviesRes, fallbackSeriesRes] = await Promise.all([
         wantMovies
-          ? supabaseAdmin
-              .from("movies")
-              .select("id, slug, title, vj_name, poster_url, duration_minutes, release_year")
-              .eq("published", true)
-              .or(`title.ilike.${cleanPattern},vj_name.ilike.${cleanPattern}`)
-              .order("created_at", { ascending: false })
-              .limit(40)
+          ? fallbackMoviesQuery.order("created_at", { ascending: false }).limit(40)
           : Promise.resolve({ data: [] }),
         wantSeries
-          ? supabaseAdmin
-              .from("series")
-              .select("id, slug, title, vj_name, poster_url, release_year")
-              .eq("published", true)
-              .or(`title.ilike.${cleanPattern},vj_name.ilike.${cleanPattern}`)
-              .order("created_at", { ascending: false })
-              .limit(40)
+          ? fallbackSeriesQuery.order("created_at", { ascending: false }).limit(40)
           : Promise.resolve({ data: [] }),
       ]);
 
@@ -112,22 +214,25 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
           poster_url: string | null;
           duration_minutes: number | null;
           release_year: number | null;
+          yocinema_id?: string | null;
         }>
-      ).map((m) => ({
-        id: m.id,
-        title: m.title,
-        vjName: normalizeVjName(m.vj_name),
-        image: sanitizeMunowatchImageUrl(m.poster_url) || (m.poster_url ?? ""),
-        quality: "HD",
-        durationMinutes: m.duration_minutes ?? 0,
-        releaseYear:
-          typeof m.release_year === "number" && isValidMunowatchReleaseYear(m.release_year)
-            ? m.release_year
-            : null,
-        isSeries: false,
-        seriesCode: null as string | null,
-        localSlug: m.slug,
-      }));
+      )
+        .filter(isVisiblePublicCatalogRecord)
+        .map((m) => ({
+          id: m.id,
+          title: m.title,
+          vjName: normalizeVjName(m.vj_name),
+          image: sanitizeMunowatchImageUrl(m.poster_url) || (m.poster_url ?? ""),
+          quality: "HD",
+          durationMinutes: m.duration_minutes ?? 0,
+          releaseYear:
+            typeof m.release_year === "number" && isValidMunowatchReleaseYear(m.release_year)
+              ? m.release_year
+              : null,
+          isSeries: false,
+          seriesCode: null as string | null,
+          localSlug: m.slug,
+        }));
 
       const localSeries = (
         (fallbackSeriesRes.data ?? []) as Array<{
@@ -137,21 +242,24 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
           vj_name: string | null;
           poster_url: string | null;
           release_year: number | null;
+          yocinema_id?: string | null;
         }>
-      ).map((s) => ({
-        title: s.title,
-        slug: s.slug,
-        seriesCode: s.slug,
-        seasonCount: 0,
-        episodeCount: 0,
-        vjName: normalizeVjName(s.vj_name),
-        image: sanitizeMunowatchImageUrl(s.poster_url) || (s.poster_url ?? ""),
-        releaseYear:
-          typeof s.release_year === "number" && isValidMunowatchReleaseYear(s.release_year)
-            ? s.release_year
-            : null,
-        localSlug: s.slug,
-      }));
+      )
+        .filter(isVisiblePublicCatalogRecord)
+        .map((s) => ({
+          title: s.title,
+          slug: s.slug,
+          seriesCode: s.slug,
+          seasonCount: 0,
+          episodeCount: 0,
+          vjName: normalizeVjName(s.vj_name),
+          image: sanitizeMunowatchImageUrl(s.poster_url) || (s.poster_url ?? ""),
+          releaseYear:
+            typeof s.release_year === "number" && isValidMunowatchReleaseYear(s.release_year)
+              ? s.release_year
+              : null,
+          localSlug: s.slug,
+        }));
 
       return {
         query: data.query,
