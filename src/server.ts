@@ -388,7 +388,7 @@ export async function enforceServerMaintenanceMiddleware(
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
 let runtimeEnvChecked = false;
-let munowatchSchedulerBootstrapped = false;
+let catalogSchedulersBootstrapped = false;
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
@@ -398,13 +398,18 @@ export default {
       assertNoClientSecretLeak();
       runtimeEnvChecked = true;
     }
-    if (!munowatchSchedulerBootstrapped) {
-      munowatchSchedulerBootstrapped = true;
-      void import("./lib/munowatch-sync.server")
-        .then(({ ensureMunowatchScheduler }) => ensureMunowatchScheduler())
-        .catch(() => {
-          munowatchSchedulerBootstrapped = false;
-        });
+    if (!catalogSchedulersBootstrapped) {
+      catalogSchedulersBootstrapped = true;
+      void Promise.all([
+        import("./lib/munowatch-sync.server").then(({ ensureMunowatchScheduler }) =>
+          ensureMunowatchScheduler(),
+        ),
+        import("./lib/yocinema-sync.server").then(({ ensureYocinemaScheduler }) =>
+          ensureYocinemaScheduler(),
+        ),
+      ]).catch(() => {
+        catalogSchedulersBootstrapped = false;
+      });
     }
 
     const pathname = new URL(request.url).pathname;

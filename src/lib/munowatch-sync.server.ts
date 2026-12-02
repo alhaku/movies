@@ -1,4 +1,5 @@
 // Server-only Munowatch catalog auto-sync, statistics aggregator, and scheduler.
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import {
@@ -24,6 +25,7 @@ import {
   isSafeMunowatchMediaUrl,
   isValidMunowatchReleaseYear,
   MunowatchApiError,
+  munowatchApiKey,
   munowatchBaseUrl,
   normalizeMunowatchBaseUrl,
   normalizeTitleForYearMatch,
@@ -156,6 +158,7 @@ export type MunowatchAnalytics = {
 
 let activeMunowatchSync: Promise<MunowatchSyncResult> | null = null;
 let munowatchSchedulerStarted = false;
+let munowatchSchedulerStartedAtMs = 0;
 let munowatchLastSyncAt: string | null = null;
 let munowatchLastSyncStatus: string | null = null;
 let scheduledRunCounter = 0;
@@ -164,6 +167,20 @@ const BASE_URL_CONFIG_TTL_MS = 60_000;
 let baseUrlConfigLoadedAtMs = 0;
 let consecutiveUpstreamOfflineCount = 0;
 let upstreamOfflineBackoffUntilMs = 0;
+let lastObservedApiKeyFingerprint: string | null = null;
+
+function resetBackoffIfApiKeyChanged(): void {
+  const key = munowatchApiKey();
+  const fingerprint = key
+    ? createHash("sha256").update(key).digest("hex").slice(0, 16)
+    : null;
+  if (fingerprint !== lastObservedApiKeyFingerprint) {
+    lastObservedApiKeyFingerprint = fingerprint;
+    consecutiveUpstreamOfflineCount = 0;
+    upstreamOfflineBackoffUntilMs = 0;
+    clearMunowatchRecentErrors();
+  }
+}
 
 /**
  * Loads the persisted Admin Munowatch upstream proxy base URL override (if any)
@@ -863,6 +880,7 @@ export async function syncMunowatchCatalog(
     const { invalidateCatalogCache } = await import("./cache.server");
 
     await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
+    resetBackoffIfApiKeyChanged();
 
     // Back off automatic background/boot syncs when upstream is persistently offline or awaiting an API key
     if (
@@ -1765,8 +1783,11 @@ export async function syncMunowatchCatalog(
         (fatalErr.status === 401 || fatalErr.status === 404 || fatalErr.status === 502)
       ) {
         consecutiveUpstreamOfflineCount = Math.min(4, consecutiveUpstreamOfflineCount + 1);
-        upstreamOfflineBackoffUntilMs =
-          Date.now() + Math.min(4 * 60 * 60_000, 60 * 60_000 * consecutiveUpstreamOfflineCount);
+        const backoffMs =
+          fatalErr.status === 401
+            ? Math.min(30 * 60_000, 5 * 60_000 * consecutiveUpstreamOfflineCount)
+            : Math.min(4 * 60 * 60_000, 60 * 60_000 * consecutiveUpstreamOfflineCount);
+        upstreamOfflineBackoffUntilMs = Date.now() + backoffMs;
       }
       errors.push(msg);
       const finishedAt = new Date().toISOString();
@@ -2358,7 +2379,9 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
 
   const nextEstimatedSyncAt = lastSyncAt
     ? new Date(Date.parse(lastSyncAt) + intervalMinutes * 60_000).toISOString()
-    : null;
+    : munowatchSchedulerStartedAtMs > 0
+      ? new Date(munowatchSchedulerStartedAtMs + intervalMinutes * 60_000).toISOString()
+      : null;
 
   return {
     baseUrl: munowatchBaseUrl(),
@@ -2405,7 +2428,8 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
 
 /**
  * Starts the automatic Munowatch background updater in long-lived Node runtimes.
- * - Immediately performs a non-blocking boot sync if catalog has 0 Munowatch items or 0 channels.
+ * - Immediately performs a non-blocking boot sync whenever `MUNOWATCH_API_KEY` is configured
+ *   and Munowatch has not completed a sync within the configured interval (or has stub rows).
  * - Schedules recurring automatic updates every `MUNOWATCH_SYNC_INTERVAL_MINUTES` (default 15m).
  */
 export function ensureMunowatchScheduler() {
@@ -2415,14 +2439,22 @@ export function ensureMunowatchScheduler() {
   if (isWorkers || typeof process === "undefined" || process.env["VITEST"]) return;
 
   munowatchSchedulerStarted = true;
+  munowatchSchedulerStartedAtMs = Date.now();
   const intervalMs = getMunowatchSyncIntervalMinutes() * 60 * 1000;
 
-  // Non-blocking boot check: populate catalog immediately on first run OR auto-repair any legacy "Media #..." stub rows
+  // Non-blocking boot check: auto-sync Munowatch immediately if stale or never synced (or stub rows exist)
   void (async () => {
     try {
+      if (!isMunowatchApiKeyConfigured()) return;
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const [mRes, stubTitleRes, stubDescRes] = await Promise.all([
-        supabaseAdmin.from("movies").select("id", { head: true, count: "exact" }),
+      const [lastSuccessRes, stubTitleRes, stubDescRes] = await Promise.all([
+        supabaseAdmin
+          .from("munowatch_sync_logs")
+          .select("finished_at, started_at")
+          .in("status", ["success", "partial"])
+          .neq("trigger_type", "config")
+          .order("started_at", { ascending: false })
+          .limit(1),
         supabaseAdmin
           .from("movies")
           .select("id", { head: true, count: "exact" })
@@ -2434,20 +2466,31 @@ export function ensureMunowatchScheduler() {
           .eq("published", true)
           .ilike("description", "%Available for instant high-speed streaming%"),
       ]);
-      const movieCount = mRes.count ?? 0;
+
+      const lastRow = lastSuccessRes.data?.[0];
+      const lastSyncTs = lastRow?.finished_at || lastRow?.started_at || null;
+      const lastSyncMs = lastSyncTs ? Date.parse(lastSyncTs) : 0;
+      const isStaleOrNeverSynced = !lastSyncMs || Date.now() - lastSyncMs >= intervalMs;
       const stubCount = (stubTitleRes.count ?? 0) + (stubDescRes.count ?? 0);
-      if (movieCount === 0 || stubCount > 0) {
-        await syncMunowatchCatalog({
+
+      if (isStaleOrNeverSynced || stubCount > 0) {
+        const res = await syncMunowatchCatalog({
           triggerType: "boot",
-          discoverViaSearch: movieCount === 0,
+          discoverViaSearch: true,
           includeSeriesDetails: true,
         });
+        if (res.status === "failed") {
+          return;
+        }
       }
 
       // Automatically backfill legacy Munowatch movies/series stuck on the default current year
       for (let pass = 0; pass < 20; pass++) {
         const repaired = await backfillMunowatchReleaseYears({ limit: 250 });
-        if (repaired.remainingCandidates <= 0 || (repaired.moviesChecked === 0 && repaired.seriesChecked === 0)) {
+        if (
+          repaired.remainingCandidates <= 0 ||
+          (repaired.moviesChecked === 0 && repaired.seriesChecked === 0)
+        ) {
           break;
         }
         await new Promise((r) => setTimeout(r, 300));
@@ -2466,7 +2509,12 @@ export function ensureMunowatchScheduler() {
       discoverViaSearch: true,
       includeSeriesDetails: true,
     })
-      .then(() => backfillMunowatchReleaseYears({ limit: 250 }))
+      .then((res) => {
+        if (res.status !== "failed") {
+          return backfillMunowatchReleaseYears({ limit: 250 });
+        }
+        return undefined;
+      })
       .catch((err) => {
         console.error("[Munowatch Scheduled Sync] failed:", err);
       });

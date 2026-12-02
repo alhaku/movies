@@ -903,9 +903,37 @@ export async function syncYocinemaCatalog(opts: {
 /** Starts a lightweight 6-hour background sync timer in long-lived Node runtime when YOCINEMA_API_KEY is configured. */
 export function ensureYocinemaScheduler() {
   if (schedulerStarted) return;
-  if (typeof process === "undefined" || process.env["VITEST"] || !yocinemaConfigured()) return;
+  const isWorkers =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (isWorkers || typeof process === "undefined" || process.env["VITEST"] || !yocinemaConfigured()) {
+    return;
+  }
   schedulerStarted = true;
   const SIX_HOURS = 6 * 60 * 60 * 1000;
+
+  void (async () => {
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data } = await supabaseAdmin
+        .from("yocinema_sync_logs")
+        .select("finished_at, started_at")
+        .in("status", ["success", "partial"])
+        .order("started_at", { ascending: false })
+        .limit(1);
+      const lastRow = data?.[0];
+      const lastTs = lastRow?.finished_at || lastRow?.started_at || null;
+      const lastMs = lastTs ? Date.parse(lastTs) : 0;
+      if (!lastMs || Date.now() - lastMs >= SIX_HOURS) {
+        await syncYocinemaCatalog({ triggerType: "scheduled" });
+      }
+    } catch (err) {
+      console.error(
+        "[YOCINEMA Boot Sync] warning:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  })();
+
   const timer = setInterval(() => {
     syncYocinemaCatalog({ triggerType: "scheduled" }).catch((err) => {
       console.error("[YOCINEMA Scheduled Sync] failed:", err);
