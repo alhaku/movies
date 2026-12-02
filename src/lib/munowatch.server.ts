@@ -381,10 +381,49 @@ export function munowatchBaseUrl(): string {
   return envUrl ?? DEFAULT_MUNOWATCH_BASE_URL;
 }
 
+/**
+ * Normalizes a server-side `MUNOWATCH_API_KEY` secret value, safely extracting the raw key
+ * if an admin accidentally pasted `?api_key=...`, `api_key=...`, `MUNOWATCH_API_KEY=...`,
+ * `Bearer ...`, or a full URL containing `?api_key=...`.
+ */
+export function normalizeMunowatchApiKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let val = raw.trim();
+  if (!val) return null;
+  if (
+    (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+    (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  if (!val) return null;
+
+  if (/^https?:\/\//i.test(val)) {
+    try {
+      const parsed = new URL(val);
+      const fromQuery =
+        parsed.searchParams.get("api_key") ||
+        parsed.searchParams.get("apikey") ||
+        parsed.searchParams.get("key");
+      if (fromQuery?.trim()) return fromQuery.trim();
+    } catch {
+      // fall through
+    }
+  }
+
+  const kvMatch = /^(?:[?&]?(?:api_key|apikey|key)|MUNOWATCH_API_KEY)\s*=\s*(.+)$/i.exec(val);
+  if (kvMatch?.[1]) {
+    val = kvMatch[1].split("&")[0]?.trim() ?? "";
+  } else if (/^bearer\s+/i.test(val)) {
+    val = val.replace(/^bearer\s+/i, "").trim();
+  }
+
+  return val.length > 0 ? val : null;
+}
+
 /** Server-only Munowatch API key read from `MUNOWATCH_API_KEY` (never exposed to browser bundles or logs). */
 export function munowatchApiKey(): string | null {
-  const key = getServerEnv("MUNOWATCH_API_KEY");
-  return key && key.trim().length > 0 ? key.trim() : null;
+  return normalizeMunowatchApiKey(getServerEnv("MUNOWATCH_API_KEY"));
 }
 
 export function isMunowatchApiKeyConfigured(): boolean {

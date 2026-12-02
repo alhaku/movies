@@ -25,6 +25,7 @@ import {
   isSafeMunowatchMediaUrl,
   lookupReleaseYearByTitle,
   munowatchBaseUrl,
+  normalizeMunowatchApiKey,
   normalizeMunowatchBaseUrl,
   normalizeTitleForYearMatch,
   normalizeVjName,
@@ -604,6 +605,17 @@ describe("munowatch parsers & validators", () => {
       expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
         "https://mumowatch.ai.studio/movie/42/play?api_key=secret-muno-key-999",
       );
+
+      // Normalization extracts clean keys from commonly pasted formats
+      expect(normalizeMunowatchApiKey("plain_key_123")).toBe("plain_key_123");
+      expect(normalizeMunowatchApiKey("?api_key=plain_key_123")).toBe("plain_key_123");
+      expect(normalizeMunowatchApiKey("api_key=plain_key_123")).toBe("plain_key_123");
+      expect(normalizeMunowatchApiKey("MUNOWATCH_API_KEY=plain_key_123")).toBe("plain_key_123");
+      expect(normalizeMunowatchApiKey("Bearer plain_key_123")).toBe("plain_key_123");
+      expect(
+        normalizeMunowatchApiKey("https://mumowatch.ai.studio/dashboard?api_key=plain_key_123"),
+      ).toBe("plain_key_123");
+      expect(normalizeMunowatchApiKey("   ")).toBeNull();
     } finally {
       if (prevKey === undefined) {
         delete process.env["MUNOWATCH_API_KEY"];
