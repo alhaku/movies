@@ -228,9 +228,16 @@ function AdminMunowatch() {
             )}
           </div>
           <p className="mt-2 font-display text-3xl">
-            {diagnostics.reachable ? "Connected" : "Unreachable"}
+            {diagnostics.reachable
+              ? "Connected"
+              : diagnostics.authError
+                ? "Auth Required"
+                : "Unreachable"}
           </p>
-          <p className="mt-1 truncate text-xs text-muted-foreground">{analytics.baseUrl}</p>
+          <p className="mt-1 truncate text-xs text-muted-foreground">
+            {analytics.baseUrl} · API key{" "}
+            {diagnostics.apiKeyConfigured ? "configured" : "not set"}
+          </p>
         </div>
 
         <div className="rounded-2xl border border-border bg-surface p-5">
@@ -298,7 +305,11 @@ function AdminMunowatch() {
               <h2 className="text-lg font-semibold text-foreground">
                 {diagnostics.reachable
                   ? "Upstream Proxy Endpoint"
-                  : "Munowatch Upstream Proxy Offline (HTTP 404 / Unreachable)"}
+                  : diagnostics.authError
+                    ? diagnostics.apiKeyConfigured
+                      ? "Munowatch API Key Rejected (HTTP 401)"
+                      : "Munowatch API Key Required (HTTP 401)"
+                    : "Munowatch Upstream Proxy Offline (HTTP 404 / Unreachable)"}
               </h2>
               <p className="text-xs text-muted-foreground">
                 {diagnostics.reachable ? (

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   boundMunowatchProxyRange,
+  buildMunowatchRequestUrl,
   buildMunowatchVideoRef,
   clearMunowatchRecentErrors,
   clearMunowatchUnavailableCache,
@@ -15,6 +16,7 @@ import {
   fetchMunowatchMovie,
   formatMunowatchErrorMessage,
   getMunowatchRecentErrors,
+  isMunowatchApiKeyConfigured,
   isMunowatchDeadItemResponse,
   isMunowatchMovieUnavailable,
   isMunowatchPlaceholderDescription,
@@ -33,6 +35,8 @@ import {
   parseMunowatchYearValue,
   resolveMunowatchPlayUrl,
   resolveMunowatchReleaseYear,
+  scrubMunowatchSecrets,
+  searchMunowatch,
   setMunowatchBaseUrlOverride,
   signMunowatchTicket,
   verifyMunowatchTicket,
@@ -529,5 +533,83 @@ describe("munowatch parsers & validators", () => {
     expect(diag.reachable).toBe(true);
     expect(diag.dashboardReachable).toBe(true);
     expect(diag.offlineReason).toBeNull();
+  });
+
+  it("attaches MUNOWATCH_API_KEY via ?api_key=... server-side, preserves query params, and redacts secrets in errors and redirects", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      delete process.env["MUNOWATCH_API_KEY"];
+      expect(isMunowatchApiKeyConfigured()).toBe(false);
+      expect(buildMunowatchRequestUrl("/dashboard", "https://mumowatch.ai.studio")).toBe(
+        "https://mumowatch.ai.studio/dashboard",
+      );
+
+      // Missing key returns clear HTTP 401 diagnostics
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: "Access denied",
+            status: 401,
+            message: "Missing or invalid API key in URL. Add ?api_key=YOUR_API_KEY to the request URL.",
+          }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const missingDiag = await fetchMunowatchDiagnostics();
+      expect(missingDiag.reachable).toBe(false);
+      expect(missingDiag.apiKeyConfigured).toBe(false);
+      expect(missingDiag.authError).toBe(true);
+      expect(missingDiag.offlineReason).toContain("MUNOWATCH_API_KEY");
+
+      // Configured key is appended to plain endpoints, search queries, and play redirects
+      process.env["MUNOWATCH_API_KEY"] = "secret-muno-key-999";
+      expect(isMunowatchApiKeyConfigured()).toBe(true);
+      expect(buildMunowatchRequestUrl("/dashboard", "https://mumowatch.ai.studio")).toBe(
+        "https://mumowatch.ai.studio/dashboard?api_key=secret-muno-key-999",
+      );
+      expect(buildMunowatchRequestUrl("/search?q=action&type=movie", "https://mumowatch.ai.studio")).toBe(
+        "https://mumowatch.ai.studio/search?q=action&type=movie&api_key=secret-muno-key-999",
+      );
+
+      // Secret scrubbing redacts both query param values and raw key occurrences
+      const scrubbed = scrubMunowatchSecrets(
+        "Failed GET https://mumowatch.ai.studio/dashboard?api_key=secret-muno-key-999 (secret-muno-key-999)",
+      );
+      expect(scrubbed).not.toContain("secret-muno-key-999");
+      expect(scrubbed).toContain("api_key=[REDACTED]");
+
+      // Search sends ?api_key=... and resolves JSON
+      vi.restoreAllMocks();
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(JSON.stringify({ query: "action", total: 1, movies: [{ id: "42", title: "Hitman" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const searchRes = await searchMunowatch("action", "movie");
+      expect(searchRes.movies?.[0]?.title).toBe("Hitman");
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        "https://mumowatch.ai.studio/search?q=action&type=movie&api_key=secret-muno-key-999",
+      );
+
+      // Play URL resolution sends ?api_key=... and never leaks api_key in redirect target
+      fetchMock.mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://munotek-vault.b-cdn.net/videos/hitman.mp4" },
+        }),
+      );
+      const playUrl = await resolveMunowatchPlayUrl("42", { forceRefresh: true });
+      expect(playUrl).toBe("https://munotek-vault.b-cdn.net/videos/hitman.mp4");
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+        "https://mumowatch.ai.studio/movie/42/play?api_key=secret-muno-key-999",
+      );
+    } finally {
+      if (prevKey === undefined) {
+        delete process.env["MUNOWATCH_API_KEY"];
+      } else {
+        process.env["MUNOWATCH_API_KEY"] = prevKey;
+      }
+    }
   });
 });

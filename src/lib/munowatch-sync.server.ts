@@ -16,6 +16,7 @@ import {
   fetchMunowatchSeries,
   getMunowatchBaseUrlOverride,
   getMunowatchSyncIntervalMinutes,
+  isMunowatchApiKeyConfigured,
   isMunowatchMovieUnavailable,
   isMunowatchPlaceholderDescription,
   isMunowatchPlaceholderTitle,
@@ -33,6 +34,7 @@ import {
   resolveMunowatchPlayUrl,
   resolveMunowatchReleaseYear,
   sanitizeMunowatchImageUrl,
+  scrubMunowatchSecrets,
   searchMunowatch,
   seedMunowatchChannelPlayUrlCache,
   seedMunowatchPlayUrlCache,
@@ -862,7 +864,7 @@ export async function syncMunowatchCatalog(
 
     await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
 
-    // Back off automatic background/boot syncs when upstream is persistently returning 404/HTML
+    // Back off automatic background/boot syncs when upstream is persistently offline or awaiting an API key
     if (
       (triggerType === "scheduled" || triggerType === "boot") &&
       Date.now() < upstreamOfflineBackoffUntilMs
@@ -880,7 +882,26 @@ export async function syncMunowatchCatalog(
         newTitles: [],
         latestUpstreamTimestamp: null,
         errors: [
-          `Munowatch upstream (${munowatchBaseUrl()}) is currently offline; background sync paused until ${new Date(upstreamOfflineBackoffUntilMs).toISOString()}.`,
+          `Munowatch upstream (${munowatchBaseUrl()}) is currently unavailable; background sync paused until ${new Date(upstreamOfflineBackoffUntilMs).toISOString()}.`,
+        ],
+      };
+    }
+
+    if ((triggerType === "scheduled" || triggerType === "boot") && !isMunowatchApiKeyConfigured()) {
+      return {
+        logId: crypto.randomUUID(),
+        status: "failed",
+        triggerType,
+        moviesSynced: 0,
+        seriesSynced: 0,
+        seasonsSynced: 0,
+        episodesSynced: 0,
+        channelsSynced: 0,
+        newlyAdded: 0,
+        newTitles: [],
+        latestUpstreamTimestamp: null,
+        errors: [
+          "MUNOWATCH_API_KEY is not configured in server environment secrets; automatic background sync is paused until configured.",
         ],
       };
     }
@@ -1736,10 +1757,12 @@ export async function syncMunowatchCatalog(
         errors,
       };
     } catch (fatalErr) {
-      const msg = fatalErr instanceof Error ? fatalErr.message : String(fatalErr);
+      const msg = scrubMunowatchSecrets(
+        fatalErr instanceof Error ? fatalErr.message : String(fatalErr),
+      );
       if (
         fatalErr instanceof MunowatchApiError &&
-        (fatalErr.status === 404 || fatalErr.status === 502)
+        (fatalErr.status === 401 || fatalErr.status === 404 || fatalErr.status === 502)
       ) {
         consecutiveUpstreamOfflineCount = Math.min(4, consecutiveUpstreamOfflineCount + 1);
         upstreamOfflineBackoffUntilMs =
@@ -1763,7 +1786,7 @@ export async function syncMunowatchCatalog(
             channels_synced: channelsSynced,
             newly_added: newlyAdded,
             new_titles: newTitles,
-            errors: errors.slice(0, 40),
+            errors: errors.slice(0, 40).map((e) => scrubMunowatchSecrets(e)),
             last_error: msg,
           })
           .eq("id", logId);

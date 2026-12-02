@@ -37,9 +37,50 @@ function normalizeOrigin(raw: string | undefined | null): string | null {
   }
 }
 
+function isLocalHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "0.0.0.0" ||
+    lower.endsWith(".localhost")
+  );
+}
+
+function resolveRequestForwardedOrigin(request: Request): string | null {
+  const forwardedHost = request.headers
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim()
+    ?.replace(/^https?:\/\//i, "");
+  const hostHeader = request.headers.get("host")?.split(",")[0]?.trim();
+  const rawHost = forwardedHost || hostHeader;
+  if (!rawHost || !/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+    return null;
+  }
+  const hostOnly = rawHost.split(":")[0] ?? rawHost;
+  const rawProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const proto = isLocalHost(hostOnly)
+    ? rawProto === "https"
+      ? "https"
+      : "http"
+    : rawProto === "http"
+      ? "http"
+      : "https";
+  const normalizedHost =
+    (proto === "https" && (rawHost.endsWith(":443") || rawHost.endsWith(":80"))) ||
+    (proto === "http" && rawHost.endsWith(":80"))
+      ? hostOnly
+      : rawHost;
+  return normalizeOrigin(`${proto}://${normalizedHost}`);
+}
+
 /**
  * Resolves the explicit set of allowed CORS / CSRF origins for this deployment.
- * Supports `CORS_ALLOWED_ORIGINS` (comma-separated), `PUBLIC_SITE_URL`, and the request's own origin.
+ * Supports `CORS_ALLOWED_ORIGINS` (comma-separated), `PUBLIC_SITE_URL`, the request's own origin,
+ * and the reverse-proxied `X-Forwarded-Host` / `Host` origin so preview/staging hosts behind a proxy
+ * remain valid same-origin targets without permitting cross-site origins.
  */
 export function resolveAllowedOrigins(
   request?: Request,
@@ -65,6 +106,8 @@ export function resolveAllowedOrigins(
     try {
       const reqOrigin = normalizeOrigin(request.url);
       if (reqOrigin) allowed.add(reqOrigin);
+      const forwardedOrigin = resolveRequestForwardedOrigin(request);
+      if (forwardedOrigin) allowed.add(forwardedOrigin);
       const resolvedPublic = normalizeOrigin(getPublicSiteOrigin(request, env));
       if (resolvedPublic) allowed.add(resolvedPublic);
     } catch {

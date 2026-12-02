@@ -236,6 +236,37 @@ describe("Phase 2 — API & Transport Hardening (CORS, CSRF, Methods, Headers, T
       },
     });
     expect(verifyCsrfOrigin(bearerMobileReq).ok).toBe(true);
+
+    // Reverse-proxied preview host (e.g., Cloud Run / nginx forwarding Host: localhost:3000)
+    // must allow same-origin POST requests matching X-Forwarded-Host even when PUBLIC_SITE_URL points to prod
+    const proxiedSameOriginReq = new Request("http://localhost:3000/_serverFn/getYocinemaDashboard", {
+      method: "POST",
+      headers: {
+        Host: "localhost:3000",
+        "X-Forwarded-Host": "preview-app.europe-west2.run.app",
+        "X-Forwarded-Proto": "https",
+        Origin: "https://preview-app.europe-west2.run.app",
+        "Sec-Fetch-Site": "same-origin",
+        Cookie: "__SECURE-proxy_auth=1",
+      },
+    });
+    expect(
+      verifyCsrfOrigin(proxiedSameOriginReq, { PUBLIC_SITE_URL: "https://moviestream.test" }).ok,
+    ).toBe(true);
+
+    const proxiedCrossSiteReq = new Request("http://localhost:3000/_serverFn/getYocinemaDashboard", {
+      method: "POST",
+      headers: {
+        Host: "localhost:3000",
+        "X-Forwarded-Host": "preview-app.europe-west2.run.app",
+        "X-Forwarded-Proto": "https",
+        Origin: "https://evil.example",
+        Cookie: "__SECURE-proxy_auth=1",
+      },
+    });
+    expect(
+      verifyCsrfOrigin(proxiedCrossSiteReq, { PUBLIC_SITE_URL: "https://moviestream.test" }).ok,
+    ).toBe(false);
   });
 
   it("restricts disallowed HTTP methods with HTTP 405 and Allow header", () => {

@@ -171,6 +171,8 @@ export type JsonSerializable =
 
 export type MunowatchDiagnostics = {
   baseUrl: string;
+  apiKeyConfigured: boolean;
+  authError: boolean;
   reachable: boolean;
   dashboardReachable: boolean;
   offlineReason: string | null;
@@ -379,6 +381,63 @@ export function munowatchBaseUrl(): string {
   return envUrl ?? DEFAULT_MUNOWATCH_BASE_URL;
 }
 
+/** Server-only Munowatch API key read from `MUNOWATCH_API_KEY` (never exposed to browser bundles or logs). */
+export function munowatchApiKey(): string | null {
+  const key = getServerEnv("MUNOWATCH_API_KEY");
+  return key && key.trim().length > 0 ? key.trim() : null;
+}
+
+export function isMunowatchApiKeyConfigured(): boolean {
+  return munowatchApiKey() !== null;
+}
+
+/**
+ * Redacts any `api_key` query parameter values or the configured `MUNOWATCH_API_KEY`
+ * so credentials can never leak into error messages, sync logs, or admin diagnostics.
+ */
+export function scrubMunowatchSecrets(text: string): string {
+  if (!text) return "";
+  let out = text.replace(/([?&]api_key=)[^&\s"'<>]+/gi, "$1[REDACTED]");
+  const key = munowatchApiKey();
+  if (key && key.length >= 4) {
+    out = out.split(key).join("[REDACTED]");
+    const encodedKey = encodeURIComponent(key);
+    if (encodedKey !== key) {
+      out = out.split(encodedKey).join("[REDACTED]");
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds an outbound Munowatch upstream request URL, attaching `?api_key=...`
+ * server-side when `MUNOWATCH_API_KEY` is configured while preserving existing query params.
+ */
+export function buildMunowatchRequestUrl(endpoint: string, baseUrl = munowatchBaseUrl()): string {
+  const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  const url = new URL(`${baseUrl}${normalizedEndpoint}`);
+  const apiKey = munowatchApiKey();
+  if (apiKey) {
+    url.searchParams.set("api_key", apiKey);
+  }
+  return url.toString();
+}
+
+/** Ensures a redirect Location target never carries the server's Munowatch `api_key` back to clients. */
+function stripMunowatchApiKeyFromRedirect(candidateUrl: string, baseUrl: string): string {
+  try {
+    const parsed = new URL(candidateUrl);
+    const baseOrigin = new URL(baseUrl).origin;
+    if (parsed.origin === baseOrigin && parsed.searchParams.has("api_key")) {
+      parsed.searchParams.delete("api_key");
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return candidateUrl;
+  }
+}
+
 export function isHtmlPayload(snippet: string, contentType?: string | null): boolean {
   if ((contentType ?? "").toLowerCase().includes("text/html")) return true;
   return /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(snippet);
@@ -391,19 +450,25 @@ export function formatMunowatchErrorMessage(
   contentType: string,
   baseUrl: string,
 ): string {
-  const trimmed = snippet.trim();
+  const cleanEndpoint = scrubMunowatchSecrets(endpoint);
+  const trimmed = scrubMunowatchSecrets(snippet.trim());
+  if (status === 401) {
+    return isMunowatchApiKeyConfigured()
+      ? `Munowatch API rejected the configured MUNOWATCH_API_KEY (HTTP 401) on ${cleanEndpoint}. Verify your key in server environment secrets.`
+      : `Munowatch API requires an API key (HTTP 401) on ${cleanEndpoint}. Configure MUNOWATCH_API_KEY in server environment secrets to enable syncing.`;
+  }
   if (isHtmlPayload(trimmed, contentType)) {
     const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(trimmed);
     const title = (titleMatch?.[1] ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
     const titlePart = title ? ` (${title})` : "";
 
     if (status === 404) {
-      return `Munowatch upstream (${baseUrl}) returned HTTP 404${titlePart} on ${endpoint}. The proxy service appears offline or moved — update MUNOWATCH_API_BASE_URL or set a new Upstream URL in Admin → Munowatch Auto-Sync.`;
+      return `Munowatch upstream (${baseUrl}) returned HTTP 404${titlePart} on ${cleanEndpoint}. The proxy service appears offline or moved — update MUNOWATCH_API_BASE_URL or set a new Upstream URL in Admin → Munowatch Auto-Sync.`;
     }
     if (status >= 200 && status < 300) {
-      return `Munowatch upstream (${baseUrl}) returned HTML${titlePart} instead of JSON on ${endpoint}. Verify that MUNOWATCH_API_BASE_URL points to a working Munowatch API proxy.`;
+      return `Munowatch upstream (${baseUrl}) returned HTML${titlePart} instead of JSON on ${cleanEndpoint}. Verify that MUNOWATCH_API_BASE_URL points to a working Munowatch API proxy.`;
     }
-    return `Munowatch upstream (${baseUrl}) returned HTTP ${status}${titlePart} HTML on ${endpoint}.`;
+    return `Munowatch upstream (${baseUrl}) returned HTTP ${status}${titlePart} HTML on ${cleanEndpoint}.`;
   }
 
   let detail = "";
@@ -425,10 +490,10 @@ export function formatMunowatchErrorMessage(
     }
   }
 
-  const bounded = detail.slice(0, 160);
+  const bounded = scrubMunowatchSecrets(detail).slice(0, 160);
   return bounded
-    ? `Munowatch API error (${status}) on ${endpoint}: ${bounded}`
-    : `Munowatch API error (${status}) on ${endpoint}`;
+    ? `Munowatch API error (${status}) on ${cleanEndpoint}: ${bounded}`
+    : `Munowatch API error (${status}) on ${cleanEndpoint}`;
 }
 
 export function getMunowatchSyncIntervalMinutes(): number {
@@ -1101,7 +1166,7 @@ async function munoFetchJson<T>(
   const { timeoutMs = 15_000, retries = 1, suppressErrorLog = false } = options;
   const baseUrl = munowatchBaseUrl();
   const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
-  const url = `${baseUrl}${normalizedEndpoint}`;
+  const url = buildMunowatchRequestUrl(normalizedEndpoint, baseUrl);
   const isItemEndpoint =
     normalizedEndpoint.startsWith("/movie/") || normalizedEndpoint.startsWith("/series/");
 
@@ -1173,8 +1238,9 @@ async function munoFetchJson<T>(
       }
     } catch (err) {
       if (err instanceof MunowatchApiError) throw err;
-      const msg =
-        err instanceof Error ? err.message : `Failed contacting Munowatch ${normalizedEndpoint}`;
+      const msg = scrubMunowatchSecrets(
+        err instanceof Error ? err.message : `Failed contacting Munowatch ${normalizedEndpoint}`,
+      );
       if (attempt <= retries + 1) {
         await new Promise((r) => setTimeout(r, 400 * attempt));
         continue;
@@ -1323,16 +1389,22 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
     workerRes.status === "fulfilled";
 
   let offlineReason: string | null = null;
+  let authError = false;
   if (!dashboardReachable) {
     const reason = dashboardRes.reason;
+    if (reason instanceof MunowatchApiError && reason.status === 401) {
+      authError = true;
+    }
     offlineReason =
       reason instanceof Error
-        ? reason.message
+        ? scrubMunowatchSecrets(reason.message)
         : `Munowatch upstream (${baseUrl}) is not reachable on /dashboard.`;
   }
 
   return {
     baseUrl,
+    apiKeyConfigured: isMunowatchApiKeyConfigured(),
+    authError,
     reachable,
     dashboardReachable,
     offlineReason,
@@ -1405,7 +1477,11 @@ export async function resolveMunowatchPlayUrl(
   const resolved = await playUrlCache.getOrLoad<string | null>(
     cacheKey,
     async () => {
-      const targetUrl = `${munowatchBaseUrl()}/movie/${encodeURIComponent(cleanId)}/play`;
+      const baseUrl = munowatchBaseUrl();
+      const targetUrl = buildMunowatchRequestUrl(
+        `/movie/${encodeURIComponent(cleanId)}/play`,
+        baseUrl,
+      );
       let deadItemUpstream = false;
       try {
         const res = await fetch(targetUrl, {
@@ -1420,7 +1496,10 @@ export async function resolveMunowatchPlayUrl(
           const loc = res.headers.get("location");
           await res.body?.cancel().catch(() => {});
           if (loc) {
-            const candidate = new URL(loc, targetUrl).toString();
+            const candidate = stripMunowatchApiKeyFromRedirect(
+              new URL(loc, `${baseUrl}/`).toString(),
+              baseUrl,
+            );
             if (isSafeMunowatchMediaUrl(candidate)) return candidate;
           }
         } else if (!res.ok) {
@@ -1517,7 +1596,11 @@ export async function resolveMunowatchSeriesPlayUrl(
     async () => {
       // 1. Check upstream `/series/<series_code>/movie/play` directly in case it redirects
       try {
-        const directUrl = `${munowatchBaseUrl()}/series/${encodeURIComponent(cleanCode)}/movie/play`;
+        const baseUrl = munowatchBaseUrl();
+        const directUrl = buildMunowatchRequestUrl(
+          `/series/${encodeURIComponent(cleanCode)}/movie/play`,
+          baseUrl,
+        );
         const res = await fetch(directUrl, {
           method: "GET",
           redirect: "manual",
@@ -1527,7 +1610,10 @@ export async function resolveMunowatchSeriesPlayUrl(
           const loc = res.headers.get("location");
           await res.body?.cancel().catch(() => {});
           if (loc) {
-            const candidate = new URL(loc, directUrl).toString();
+            const candidate = stripMunowatchApiKeyFromRedirect(
+              new URL(loc, `${baseUrl}/`).toString(),
+              baseUrl,
+            );
             if (isSafeMunowatchMediaUrl(candidate)) {
               return { cdnUrl: candidate, episodeId: cleanCode };
             }

@@ -4,6 +4,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { isAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+import { resolveAllowedOrigins } from "./lib/http-security.server";
 import {
   MaintenanceModeError,
   buildMaintenanceApi503Response,
@@ -80,6 +81,7 @@ const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
 // from cross-site requests.
 const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
+  origin: (origin, ctx) => resolveAllowedOrigins(ctx.request).has(origin),
 });
 
 // requestMiddleware runs on every request; functionMiddleware runs on TanStack Start
