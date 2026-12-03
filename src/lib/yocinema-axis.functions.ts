@@ -1,0 +1,589 @@
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import type {
+  AxisBrowseFilters,
+  AxisBrowseResponse,
+  AxisHomeResponse,
+  AxisQuality,
+  AxisSearchSuggestion,
+  AxisSeasonsResponse,
+  AxisSportsClip,
+  AxisSportsLeague,
+  AxisSportsMatch,
+  AxisSubject,
+  AxisTitleDetails,
+} from "./yocinema-axis.server";
+
+export type {
+  AxisBrowseFilters,
+  AxisBrowseResponse,
+  AxisHomeResponse,
+  AxisQuality,
+  AxisSearchSuggestion,
+  AxisSeasonsResponse,
+  AxisSportsClip,
+  AxisSportsLeague,
+  AxisSportsMatch,
+  AxisSubject,
+  AxisTitleDetails,
+};
+
+export type AxisClientCaption = {
+  id: string;
+  lan: string;
+  lanName: string;
+  vttUrl: string;
+  delay: number;
+  isDefault: boolean;
+};
+
+export type AxisPlaybackResult =
+  | {
+      ok: true;
+      title: string;
+      detailPath: string;
+      type: "movie" | "tv";
+      season?: number;
+      episode?: number;
+      availableSeasons?: number[];
+      qualities: Array<{
+        resolution: number;
+        label: string;
+        sizeMb: number | null;
+        durationSec: number | null;
+        codec: string | null;
+        url: string;
+        downloadUrl: string | null;
+      }>;
+      url: string;
+      previewRemaining: number | null;
+      isPremium: boolean;
+    }
+  | {
+      ok: false;
+      reason: "preview-used" | "promo-expired" | "not-available" | "rate-limited" | "provider-error";
+      message: string;
+      status?: number;
+    };
+
+export type AxisSportsFeedResult = {
+  ok: true;
+  leagues: AxisSportsLeague[];
+  live: AxisSportsMatch[];
+  fixtures: AxisSportsMatch[];
+  replays: AxisSportsMatch[];
+  highlights: AxisSportsMatch[];
+  fetchedAt: string;
+};
+
+export type AxisSportsLivePlaybackResult =
+  | {
+      ok: true;
+      match: AxisSportsMatch;
+      liveUrl: string | null;
+      previewRemaining: number | null;
+      isPremium: boolean;
+    }
+  | {
+      ok: false;
+      reason: "preview-used" | "promo-expired" | "not-found" | "rate-limited" | "provider-error";
+      message: string;
+      status?: number;
+    };
+
+const detailPathSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[a-zA-Z0-9._-]+$/, "Invalid title path");
+
+const matchIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^[a-zA-Z0-9._-]+$/, "Invalid match ID");
+
+const feedModeSchema = z.enum(["non-translated", "nigeria", "any"]).default("non-translated");
+
+function toSafeError(err: unknown): { message: string; status: number } {
+  if (err && typeof err === "object" && "status" in err && "message" in err) {
+    return {
+      status: Number((err as { status: unknown }).status) || 500,
+      message: String((err as { message: unknown }).message) || "Unable to reach catalog service.",
+    };
+  }
+  return {
+    status: 500,
+    message: err instanceof Error ? err.message : "Unable to reach catalog service.",
+  };
+}
+
+export const fetchAxisHomeFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<{ ok: true; data: AxisHomeResponse } | { ok: false; error: string; status: number }> => {
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const data = await axis.getAxisHome();
+      return { ok: true, data };
+    } catch (err) {
+      const e = toSafeError(err);
+      return { ok: false, error: e.message, status: e.status };
+    }
+  },
+);
+
+export const fetchAxisFiltersFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<{ ok: true; data: AxisBrowseFilters } | { ok: false; error: string }> => {
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const data = await axis.getAxisFilters();
+      return { ok: true, data };
+    } catch (err) {
+      return { ok: false, error: toSafeError(err).message };
+    }
+  },
+);
+
+const trendingInput = z
+  .object({
+    limit: z.number().int().min(1).max(60).optional(),
+    feedMode: feedModeSchema.optional(),
+  })
+  .strict();
+
+export const fetchAxisTrendingFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => trendingInput.parse(d ?? {}))
+  .handler(async ({ data }): Promise<{ ok: true; items: AxisSubject[] } | { ok: false; error: string }> => {
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const countryFilter = data.feedMode === "nigeria" ? "Nigeria" : null;
+      const items = await axis.getAxisTrending(data.limit ?? 30, countryFilter);
+      return { ok: true, items };
+    } catch (err) {
+      return { ok: false, error: toSafeError(err).message };
+    }
+  });
+
+const browseInput = z
+  .object({
+    type: z.enum(["movie", "tv", "animation", "all"]).optional(),
+    genre: z.string().trim().max(80).optional(),
+    country: z.string().trim().max(80).optional(),
+    year: z.string().trim().max(16).optional(),
+    sort: z.enum(["Latest", "Hottest", "ForYou", "Rating"]).optional(),
+    query: z.string().trim().max(300).optional(),
+    rankingId: z.string().trim().max(120).optional(),
+    page: z.number().int().min(1).max(200).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    feedMode: feedModeSchema.optional(),
+  })
+  .strict();
+
+export const fetchAxisBrowseFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => browseInput.parse(d ?? {}))
+  .handler(
+    async ({ data }): Promise<{ ok: true; data: AxisBrowseResponse } | { ok: false; error: string; status: number }> => {
+      try {
+        const axis = await import("./yocinema-axis.server");
+        const res = await axis.browseAxis(data);
+        return { ok: true, data: res };
+      } catch (err) {
+        const e = toSafeError(err);
+        return { ok: false, error: e.message, status: e.status };
+      }
+    },
+  );
+
+const searchInput = z
+  .object({
+    q: z.string().trim().min(1).max(160),
+    limit: z.number().int().min(1).max(50).optional(),
+    feedMode: feedModeSchema.optional(),
+  })
+  .strict();
+
+export const fetchAxisSearchFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => searchInput.parse(d))
+  .handler(
+    async ({ data }): Promise<
+      | { ok: true; query: string; count: number; total: number; results: AxisSubject[] }
+      | { ok: false; error: string; status: number }
+    > => {
+      try {
+        const axis = await import("./yocinema-axis.server");
+        const res = await axis.searchAxis(data);
+        return { ok: true, ...res };
+      } catch (err) {
+        const e = toSafeError(err);
+        return { ok: false, error: e.message, status: e.status };
+      }
+    },
+  );
+
+const suggestInput = z
+  .object({
+    q: z.string().trim().min(1).max(120),
+    limit: z.number().int().min(1).max(25).optional(),
+  })
+  .strict();
+
+export const fetchAxisSuggestFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => suggestInput.parse(d))
+  .handler(async ({ data }): Promise<{ ok: true; suggestions: AxisSearchSuggestion[] }> => {
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const suggestions = await axis.suggestAxis(data.q, data.limit ?? 10);
+      return { ok: true, suggestions };
+    } catch {
+      return { ok: true, suggestions: [] };
+    }
+  });
+
+const detailsInput = z
+  .object({
+    detailPath: detailPathSchema,
+  })
+  .strict();
+
+export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => detailsInput.parse(d))
+  .handler(
+    async ({ data }): Promise<
+      | {
+          ok: true;
+          details: AxisTitleDetails;
+          seasons: AxisSeasonsResponse | null;
+          moreLikeThis: AxisSubject[];
+        }
+      | { ok: false; error: string; status: number }
+    > => {
+      try {
+        const axis = await import("./yocinema-axis.server");
+        const details = await axis.getAxisDetails(data.detailPath);
+        const isTv = details.type === "tv";
+        const firstGenre = details.genre
+          .split(",")
+          .map((g) => g.trim())
+          .find(Boolean);
+        const isNigeria = details.country.trim().toLowerCase() === "nigeria";
+
+        const [seasons, relatedRes] = await Promise.all([
+          isTv ? axis.getAxisSeasons(data.detailPath).catch(() => null) : Promise.resolve(null),
+          axis
+            .browseAxis({
+              ...(details.country ? { country: details.country } : {}),
+              ...(firstGenre ? { genre: firstGenre } : {}),
+              sort: "Hottest",
+              limit: 20,
+              feedMode: isNigeria ? "nigeria" : "non-translated",
+            })
+            .catch(() => null),
+        ]);
+
+        const moreLikeThis = (relatedRes?.results ?? [])
+          .filter((item) => item.detailPath !== details.detailPath)
+          .slice(0, 15);
+
+        return { ok: true, details, seasons, moreLikeThis };
+      } catch (err) {
+        const e = toSafeError(err);
+        return { ok: false, error: e.message, status: e.status };
+      }
+    },
+  );
+
+const playbackInput = z
+  .object({
+    detailPath: detailPathSchema,
+    type: z.enum(["movie", "tv"]),
+    season: z.number().int().min(1).max(100).optional(),
+    episode: z.number().int().min(1).max(1000).optional(),
+    forceRefresh: z.boolean().optional(),
+  })
+  .strict();
+
+export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => playbackInput.parse(d))
+  .handler(async ({ data, context }): Promise<AxisPlaybackResult> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
+
+    const [verification, rawPreviewRemaining] = await Promise.all([
+      verifyActiveSubscription(supabaseAdmin, context.userId),
+      getRemainingPreviewSeconds(supabaseAdmin, context.userId),
+    ]);
+
+    const isPremium = verification.hasUnlimitedAccess;
+    const previewRemaining = isPremium ? null : rawPreviewRemaining;
+
+    if (!isPremium && verification.reason === "promo-expired") {
+      return {
+        ok: false,
+        reason: "promo-expired",
+        message: "Your promotional access has ended. Subscribe to keep watching.",
+      };
+    }
+
+    if (!isPremium && (previewRemaining ?? 0) <= 0) {
+      return {
+        ok: false,
+        reason: "preview-used",
+        message: "Your free preview has ended. Subscribe for unlimited streaming.",
+      };
+    }
+
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const stream = await axis.getAxisStream({
+        detailPath: data.detailPath,
+        type: data.type,
+        season: data.season,
+        episode: data.episode,
+        forceRefresh: data.forceRefresh,
+      });
+
+      const { qualities, best } = axis.pickPlayableQualities(stream);
+      if (!best || !best.url) {
+        return {
+          ok: false,
+          reason: "not-available",
+          message: "No playable source is available for this title right now.",
+        };
+      }
+
+      return {
+        ok: true,
+        title: stream.title,
+        detailPath: stream.detailPath,
+        type: data.type,
+        ...(stream.season != null ? { season: stream.season } : {}),
+        ...(stream.episode != null ? { episode: stream.episode } : {}),
+        ...(stream.available_seasons ? { availableSeasons: stream.available_seasons } : {}),
+        qualities: qualities.map((q) => ({
+          resolution: q.resolution,
+          label: q.resolution > 0 ? `${q.resolution}p${q.resolution >= 720 ? " HD" : ""}` : "Standard",
+          sizeMb: q.size_mb,
+          durationSec: q.duration_sec,
+          codec: q.codec,
+          url: q.url,
+          // Downloads are offered only to subscribers
+          downloadUrl: isPremium ? q.downloadUrl ?? q.url : null,
+        })),
+        url: best.url,
+        previewRemaining,
+        isPremium,
+      };
+    } catch (err) {
+      const e = toSafeError(err);
+      return {
+        ok: false,
+        reason: e.status === 429 ? "rate-limited" : e.status === 404 ? "not-available" : "provider-error",
+        message: e.message,
+        status: e.status,
+      };
+    }
+  });
+
+const captionsInput = z
+  .object({
+    detailPath: detailPathSchema,
+    season: z.number().int().min(1).max(100).optional(),
+    episode: z.number().int().min(1).max(1000).optional(),
+  })
+  .strict();
+
+export const getAxisCaptionsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => captionsInput.parse(d))
+  .handler(async ({ data }): Promise<{ ok: true; captions: AxisClientCaption[] }> => {
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const res = await axis.getAxisCaptions(data);
+      return {
+        ok: true,
+        captions: res.captions.map((c) => ({
+          id: c.id,
+          lan: c.lan,
+          lanName: c.lanName,
+          vttUrl: `/api/yocinema-axis/subtitle?url=${encodeURIComponent(c.url)}`,
+          delay: c.delay,
+          isDefault: c.isDefault,
+        })),
+      };
+    } catch {
+      // Never block playback on captions
+      return { ok: true, captions: [] };
+    }
+  });
+
+// ============================================================================
+// Sports Server Functions
+// ============================================================================
+
+const sportsFeedInput = z
+  .object({
+    leagueId: z.string().trim().max(80).optional(),
+    days: z.number().int().min(1).max(14).optional(),
+  })
+  .strict();
+
+export const fetchAxisSportsFeedFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => sportsFeedInput.parse(d ?? {}))
+  .handler(
+    async ({ data }): Promise<AxisSportsFeedResult | { ok: false; error: string; status: number }> => {
+      try {
+        const axis = await import("./yocinema-axis.server");
+        const [leaguesRes, liveRes, scheduleRes, mediaRes] = await Promise.allSettled([
+          axis.getAxisSportsLeagues(),
+          axis.getAxisSportsLiveAll(data.leagueId || undefined),
+          axis.getAxisSportsSchedule({ leagueId: data.leagueId || undefined, limit: 60 }),
+          axis.getAxisSportsMedia({ days: data.days ?? 3, limit: 40 }),
+        ]);
+
+        // If every single call failed, surface the error
+        if (
+          leaguesRes.status === "rejected" &&
+          liveRes.status === "rejected" &&
+          scheduleRes.status === "rejected" &&
+          mediaRes.status === "rejected"
+        ) {
+          const e = toSafeError(liveRes.reason);
+          return { ok: false, error: e.message, status: e.status };
+        }
+
+        const leagues = leaguesRes.status === "fulfilled" ? leaguesRes.value : [];
+        const live = liveRes.status === "fulfilled" ? liveRes.value : [];
+        const schedule = scheduleRes.status === "fulfilled" ? scheduleRes.value : [];
+        const media = mediaRes.status === "fulfilled" ? mediaRes.value : [];
+
+        // Official app rules:
+        // Fixtures: only status == scheduled, sorted by kickoff
+        const fixtures = schedule
+          .filter((m) => m.status === "scheduled")
+          .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
+
+        // Filter media by leagueId if selected
+        const filteredMedia = data.leagueId
+          ? media.filter((m) => m.leagueId === data.leagueId)
+          : media;
+
+        // Replays: finished with a replay; Highlights: has highlights, excluded if already shown under Replays
+        const replays = filteredMedia.filter((m) => m.status === "finished" && m.replay.length > 0);
+        const replayIds = new Set(replays.map((m) => m.id));
+        const highlights = filteredMedia.filter(
+          (m) => m.highlights.length > 0 && !replayIds.has(m.id),
+        );
+
+        return {
+          ok: true,
+          leagues,
+          live,
+          fixtures,
+          replays,
+          highlights,
+          fetchedAt: new Date().toISOString(),
+        };
+      } catch (err) {
+        const e = toSafeError(err);
+        return { ok: false, error: e.message, status: e.status };
+      }
+    },
+  );
+
+const sportsEventInput = z
+  .object({
+    matchId: matchIdSchema,
+    forceRefresh: z.boolean().optional(),
+  })
+  .strict();
+
+/** Public match details (strips liveStream.url so live video playback always requires auth/entitlement). */
+export const fetchAxisSportsEventPublicFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => sportsEventInput.parse(d))
+  .handler(
+    async ({ data }): Promise<
+      { ok: true; match: AxisSportsMatch } | { ok: false; error: string; status: number }
+    > => {
+      try {
+        const axis = await import("./yocinema-axis.server");
+        const match = await axis.getAxisSportsEvent(data.matchId);
+        if (!match) {
+          return { ok: false, error: "Match not found.", status: 404 };
+        }
+        return {
+          ok: true,
+          match: {
+            ...match,
+            liveStream: {
+              ...match.liveStream,
+              url: null,
+            },
+          },
+        };
+      } catch (err) {
+        const e = toSafeError(err);
+        return { ok: false, error: e.message, status: e.status };
+      }
+    },
+  );
+
+/** Authenticated live sports stream resolver (polled every 30s while match is live). */
+export const getAxisSportsLivePlaybackFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => sportsEventInput.parse(d))
+  .handler(async ({ data, context }): Promise<AxisSportsLivePlaybackResult> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
+
+    const [verification, rawPreviewRemaining] = await Promise.all([
+      verifyActiveSubscription(supabaseAdmin, context.userId),
+      getRemainingPreviewSeconds(supabaseAdmin, context.userId),
+    ]);
+
+    const isPremium = verification.hasUnlimitedAccess;
+    const previewRemaining = isPremium ? null : rawPreviewRemaining;
+
+    if (!isPremium && verification.reason === "promo-expired") {
+      return {
+        ok: false,
+        reason: "promo-expired",
+        message: "Your promotional access has ended. Subscribe to watch live sports.",
+      };
+    }
+
+    if (!isPremium && (previewRemaining ?? 0) <= 0) {
+      return {
+        ok: false,
+        reason: "preview-used",
+        message: "Your free preview has ended. Subscribe to watch live sports.",
+      };
+    }
+
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const match = await axis.getAxisSportsEvent(data.matchId, {
+        forceRefresh: data.forceRefresh,
+      });
+      if (!match) {
+        return { ok: false, reason: "not-found", message: "Match not found.", status: 404 };
+      }
+      return {
+        ok: true,
+        match,
+        liveUrl: match.status === "live" ? match.liveStream.url ?? null : null,
+        previewRemaining,
+        isPremium,
+      };
+    } catch (err) {
+      const e = toSafeError(err);
+      return {
+        ok: false,
+        reason: e.status === 429 ? "rate-limited" : e.status === 404 ? "not-found" : "provider-error",
+        message: e.message,
+        status: e.status,
+      };
+    }
+  });

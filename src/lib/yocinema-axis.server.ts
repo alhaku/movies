@@ -1,0 +1,1356 @@
+// Server-only YoCinema Non-Translated, Nigerian & Sports API client (https://axis.yocinema.dpdns.org).
+// SECURITY: Never import this file in browser bundles. API key stays strictly on the server.
+import { ServerSwrCache } from "./cache.server";
+import { getServerEnv } from "./env.server";
+
+const DEFAULT_AXIS_BASE_URL = "https://axis.yocinema.dpdns.org";
+
+export const AXIS_ALLOWED_MEDIA_SUFFIXES = [
+  ".yocinema.dpdns.org",
+  ".jeliostarrdev.qzz.io",
+] as const;
+
+export const AXIS_CACHE_TTLS = {
+  homeMs: 5 * 60_000,
+  browseMs: 5 * 60_000,
+  trendingMs: 5 * 60_000,
+  searchMs: 5 * 60_000,
+  filtersMs: 30 * 60_000,
+  detailsMs: 30 * 60_000,
+  seasonsMs: 60 * 60_000,
+  captionsMs: 30 * 60_000,
+  streamMs: 60_000,
+  sportsLeaguesMs: 60 * 60_000,
+  sportsLiveMs: 20_000,
+  sportsScheduleMs: 3 * 60_000,
+  sportsMediaMs: 10 * 60_000,
+  sportsEventMs: 30_000,
+} as const;
+
+export type AxisSubject = {
+  title: string;
+  subjectId: string;
+  subjectType: number;
+  type: "movie" | "tv" | "animation" | string;
+  detailPath: string;
+  genre: string;
+  imdbRating: string;
+  country: string;
+  description: string;
+  releaseDate: string;
+  duration: number;
+  cover: string;
+  bannerImage?: string;
+  hasResource: boolean;
+};
+
+export type AxisCategoryChip = {
+  title: string;
+  query: string;
+  image?: string;
+};
+
+export type AxisHomeSection = {
+  type: "subjects" | "categories" | "appointment" | "sport_live" | string;
+  title: string;
+  position?: number;
+  count?: number;
+  items: AxisSubject[];
+  rankingId?: string;
+  categories?: AxisCategoryChip[];
+  route?: string;
+};
+
+export type AxisHomeResponse = {
+  bannerCount: number;
+  banners: AxisSubject[];
+  sections: AxisHomeSection[];
+  hasSportLive: boolean;
+};
+
+export type AxisBrowseFilters = {
+  genres: string[];
+  countries: string[];
+  years: string[];
+  sortOptions: string[];
+};
+
+export type AxisBrowseResponse = {
+  type?: string;
+  genre?: string;
+  country?: string;
+  year?: string;
+  sort?: string;
+  query?: string;
+  rankingId?: string;
+  title?: string;
+  page: number;
+  count: number;
+  hasMore: boolean;
+  nextPage?: number;
+  results: AxisSubject[];
+};
+
+export type AxisSearchSuggestion = {
+  word: string;
+  type?: string;
+};
+
+export type AxisCastMember = {
+  name: string;
+  role: string;
+  character?: string;
+  avatarUrl?: string;
+};
+
+export type AxisDubOption = {
+  lanName: string;
+  lanCode: string;
+  type: number;
+  kind?: string;
+  detailPath: string;
+};
+
+export type AxisTitleDetails = {
+  detailPath: string;
+  subjectId?: string;
+  type: "movie" | "tv" | string;
+  title: string;
+  description: string;
+  genre: string;
+  releaseDate: string;
+  duration: number;
+  durationText?: string;
+  imdbRating: string;
+  country: string;
+  subtitles?: string;
+  cover: string;
+  hasResource: boolean;
+  trailer?: { url?: string; cover?: string } | null;
+  cast: AxisCastMember[];
+  dubs: AxisDubOption[];
+};
+
+export type AxisSeasonInfo = {
+  season: number;
+  maxEp: number;
+  availableResolutions: number[];
+};
+
+export type AxisSeasonsResponse = {
+  seasonCount: number;
+  totalEpisodes: number;
+  globalResolutions: number[];
+  seasons: AxisSeasonInfo[];
+};
+
+export type AxisQuality = {
+  resolution: number;
+  size_mb: number | null;
+  duration_sec: number | null;
+  codec: string | null;
+  vipLocked: boolean;
+  url: string;
+  downloadUrl: string | null;
+};
+
+export type AxisStreamResponse = {
+  title: string;
+  detailPath: string;
+  season?: number;
+  episode?: number;
+  available_seasons?: number[];
+  qualities: AxisQuality[];
+  best_free: AxisQuality | null;
+};
+
+export type AxisCaptionTrack = {
+  id: string;
+  lan: string;
+  lanName: string;
+  url: string;
+  downloadUrl: string | null;
+  size: number | null;
+  delay: number;
+  isDefault: boolean;
+};
+
+export type AxisCaptionsResponse = {
+  detailPath: string;
+  title?: string;
+  season?: number;
+  episode?: number;
+  captionCount: number;
+  captions: AxisCaptionTrack[];
+};
+
+export type AxisSportsLeague = {
+  id: string;
+  name: string;
+  localName?: string;
+};
+
+export type AxisSportsTeam = {
+  id?: string;
+  name: string;
+  abbreviation?: string;
+  score: number | null;
+  logo?: string;
+};
+
+export type AxisSportsClip = {
+  id: string;
+  title: string;
+  url: string;
+  cover?: string;
+  durationSeconds?: number;
+  createdAt?: string;
+};
+
+export type AxisSportsMatch = {
+  id: string;
+  sport: string;
+  league: string;
+  leagueId?: string;
+  leagueLogo?: string;
+  round?: string;
+  season?: string;
+  teams: {
+    home: AxisSportsTeam;
+    away: AxisSportsTeam;
+  };
+  status: "scheduled" | "live" | "finished" | "postponed" | "cancelled" | "unknown";
+  timeDesc?: string;
+  startTime: string;
+  endTime: string | null;
+  liveStream: {
+    available: boolean;
+    format?: string;
+    url?: string | null;
+    authorized?: boolean;
+  };
+  replay: AxisSportsClip[];
+  highlights: AxisSportsClip[];
+};
+
+export type AxisSportsListResponse = {
+  items: AxisSportsMatch[];
+  count: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+};
+
+export class YocinemaAxisError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code?: string,
+    public readonly retryAfterSec?: number,
+  ) {
+    super(message);
+    this.name = "YocinemaAxisError";
+  }
+}
+
+const axisCatalogCache = new ServerSwrCache({
+  maxEntries: 400,
+  maxBytes: 24 * 1024 * 1024,
+  namespace: "axis:catalog",
+  allowDistributed: false,
+});
+
+const axisStreamCache = new ServerSwrCache({
+  maxEntries: 250,
+  maxBytes: 8 * 1024 * 1024,
+  namespace: "axis:stream",
+  allowDistributed: false,
+});
+
+export function yocinemaAxisBaseUrl(): string {
+  const raw = getServerEnv("YOCINEMA_AXIS_API_BASE_URL") || "";
+  const match = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  const candidate = (match ? match[0] : raw || DEFAULT_AXIS_BASE_URL).replace(/\/+$/, "");
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:") return DEFAULT_AXIS_BASE_URL;
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_AXIS_BASE_URL;
+  }
+}
+
+export function getYocinemaAxisApiKey(): string | null {
+  const raw =
+    getServerEnv("YOCINEMA_AXIS_API_KEY") ||
+    getServerEnv("YOCINEMA_API_KEY") ||
+    "";
+  const cleaned = raw.replace(/^copy\s+/i, "").trim();
+  return cleaned || null;
+}
+
+export function isYocinemaAxisConfigured(): boolean {
+  return Boolean(getYocinemaAxisApiKey());
+}
+
+/** Validates HTTPS URLs safe for rendering in img/video/link elements (blocks javascript:/data:/private hosts). */
+export function sanitizeAxisHttpUrl(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return "";
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".local") ||
+      host.startsWith("169.254.") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return "";
+    }
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+/** Strict host allowlist for server-side subtitle fetching to prevent SSRF. */
+export function isAllowedAxisMediaUrl(raw: string): boolean {
+  const safe = sanitizeAxisHttpUrl(raw);
+  if (!safe) return false;
+  try {
+    const host = new URL(safe).hostname.toLowerCase();
+    return AXIS_ALLOWED_MEDIA_SUFFIXES.some(
+      (suffix) => host === suffix.slice(1) || host.endsWith(suffix),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Converts SubRip (.srt) text into browser-compatible WebVTT (.vtt). */
+export function srtToVtt(srt: string): string {
+  const clean = srt
+    .replace(/^\uFEFF/, "")
+    .replace(/\r+/g, "")
+    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
+    .trim();
+  return `WEBVTT\n\n${clean}\n`;
+}
+
+export function parseAxisErrorPayload(
+  body: unknown,
+  status: number,
+): { message: string; code?: string } {
+  if (body && typeof body === "object") {
+    const b = body as Record<string, unknown>;
+    const nested =
+      b["data"] && typeof b["data"] === "object"
+        ? (b["data"] as Record<string, unknown>)
+        : null;
+    const rawMsg =
+      b["error"] ??
+      b["message"] ??
+      nested?.["error"] ??
+      nested?.["message"];
+    const rawCode = b["code"] ?? nested?.["code"];
+    if (typeof rawMsg === "string" && rawMsg.trim()) {
+      return {
+        message: rawMsg.trim(),
+        ...(typeof rawCode === "string" && rawCode.trim() ? { code: rawCode.trim() } : {}),
+      };
+    }
+  }
+  return { message: `YoCinema API error (HTTP ${status})` };
+}
+
+export function friendlyAxisErrorMessage(status: number, rawMessage: string): string {
+  const lower = rawMessage.toLowerCase();
+  if (status === 401) {
+    return lower.includes("required")
+      ? "YoCinema API key is missing on the server."
+      : "YoCinema API key was not recognized. Check your key in server secrets.";
+  }
+  if (status === 403) {
+    if (lower.includes("movies-demo")) {
+      return "This YoCinema API key is not yet enabled for the Non-Translated / Sports catalog.";
+    }
+    if (lower.includes("revoked") || lower.includes("deleted")) {
+      return "YoCinema API key has been revoked. Generate a new key in the dashboard.";
+    }
+    if (lower.includes("paused") || lower.includes("suspended")) {
+      return "YoCinema API key is paused or suspended.";
+    }
+    if (lower.includes("expired")) {
+      return "YoCinema API key or plan has expired.";
+    }
+    if (lower.includes("inactive")) {
+      return "YoCinema API account is inactive.";
+    }
+    return rawMessage || "Access denied by YoCinema API.";
+  }
+  if (status === 410) {
+    return "Media link expired. Refreshing a new link…";
+  }
+  if (status === 429) {
+    return "Daily YoCinema API request limit reached. Please try again later.";
+  }
+  if (status === 503) {
+    return "YoCinema verification service is temporarily busy. Please try again shortly.";
+  }
+  if (status === 404) {
+    return "This title or stream is not available.";
+  }
+  if (status === 502 || status === 504 || status >= 500) {
+    return "YoCinema catalog service is temporarily unreachable. Please retry in a moment.";
+  }
+  return rawMessage || "Unable to reach YoCinema catalog.";
+}
+
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+
+async function axisFetchJson<T>(
+  path: string,
+  options: { retries?: number; timeoutMs?: number } = {},
+): Promise<T> {
+  const apiKey = getYocinemaAxisApiKey();
+  if (!apiKey) {
+    throw new YocinemaAxisError(
+      "YOCINEMA_API_KEY is not configured in server environment secrets.",
+      401,
+      "KEY_REQUIRED",
+    );
+  }
+
+  const { retries = 2, timeoutMs = 25_000 } = options;
+  const url = `${yocinemaAxisBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
+
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    let res: Response;
+    let body: unknown = null;
+    try {
+      const init: RequestInit = {
+        method: "GET",
+        headers: {
+          "X-API-Key": apiKey,
+          Accept: "application/json",
+        },
+      };
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        init.signal = AbortSignal.timeout(timeoutMs);
+      }
+      res = await fetch(url, init);
+      const rawText = await res.text();
+      if (rawText) {
+        try {
+          body = JSON.parse(rawText);
+        } catch {
+          body = null;
+        }
+      }
+    } catch (err) {
+      if (attempt <= retries) {
+        const backoff = Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+        await new Promise((r) => setTimeout(r, backoff));
+        continue;
+      }
+      const msg =
+        err instanceof Error ? err.message : "Network error reaching YoCinema API";
+      throw new YocinemaAxisError(msg, 504, "NETWORK_TIMEOUT");
+    }
+
+    if (res.ok) {
+      return body as T;
+    }
+
+    const parsedErr = parseAxisErrorPayload(body, res.status);
+    const retryAfterHeader = Number(res.headers.get("Retry-After") ?? "0");
+    const retryAfterSec =
+      Number.isFinite(retryAfterHeader) && retryAfterHeader > 0 ? retryAfterHeader : undefined;
+
+    if (RETRYABLE_STATUSES.has(res.status) && attempt <= retries) {
+      const delayMs =
+        res.status === 503 && retryAfterSec
+          ? Math.min(5_000, retryAfterSec * 1_000)
+          : Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+      await new Promise((r) => setTimeout(r, delayMs));
+      continue;
+    }
+
+    throw new YocinemaAxisError(
+      friendlyAxisErrorMessage(res.status, parsedErr.message),
+      res.status,
+      parsedErr.code,
+      retryAfterSec,
+    );
+  }
+}
+
+function asString(val: unknown): string {
+  return typeof val === "string" ? val.trim() : val != null && typeof val === "number" ? String(val) : "";
+}
+
+function asNumber(val: unknown, fallback = 0): number {
+  const n = typeof val === "number" ? val : Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function normalizeAxisSubject(raw: unknown): AxisSubject | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const detailPath = asString(r["detailPath"]);
+  const title = asString(r["title"]);
+  if (!detailPath || !title) return null;
+
+  const subjectType = asNumber(r["subjectType"], 0);
+  const rawType = asString(r["type"]).toLowerCase();
+  const type =
+    rawType || (subjectType === 2 ? "tv" : subjectType === 1 ? "movie" : "movie");
+
+  const cover = sanitizeAxisHttpUrl(r["cover"] ?? r["poster"] ?? r["image"]);
+  const bannerImage = sanitizeAxisHttpUrl(r["bannerImage"]);
+
+  return {
+    title,
+    subjectId: asString(r["subjectId"] ?? r["id"] ?? detailPath),
+    subjectType: subjectType || (type === "tv" ? 2 : 1),
+    type,
+    detailPath,
+    genre: asString(r["genre"]),
+    imdbRating: asString(r["imdbRating"] ?? r["imdbRatingValue"]),
+    country: asString(r["country"] ?? r["countryName"]),
+    description: asString(r["description"]),
+    releaseDate: asString(r["releaseDate"]),
+    duration: asNumber(r["duration"], 0),
+    cover,
+    ...(bannerImage ? { bannerImage } : {}),
+    hasResource: r["hasResource"] !== false,
+  };
+}
+
+export function isNigerianSubject(subject: { country?: string; countryName?: string }): boolean {
+  return (subject.country ?? subject.countryName ?? "").trim().toLowerCase() === "nigeria";
+}
+
+export function isPlayableSubject(subject: { type?: string; hasResource?: boolean }): boolean {
+  const t = (subject.type ?? "").toLowerCase();
+  return (t === "movie" || t === "tv") && subject.hasResource !== false;
+}
+
+/**
+ * Splits Non-Translated and Nigerian feeds client/server-side per the official YOCINEMA app rules:
+ * - `countryFilter === null`: playable titles that are NOT Nigerian.
+ * - `countryFilter === "Nigeria"` (or any country): playable titles matching that country.
+ */
+export function cleanAxisFeed<T extends { type?: string; hasResource?: boolean; country?: string; countryName?: string }>(
+  items: T[],
+  countryFilter: string | null = null,
+): T[] {
+  const targetCountry = countryFilter?.trim().toLowerCase() || null;
+  return items.filter((item) => {
+    if (!isPlayableSubject(item)) return false;
+    if (targetCountry === null) {
+      return !isNigerianSubject(item);
+    }
+    return (item.country ?? item.countryName ?? "").trim().toLowerCase() === targetCountry;
+  });
+}
+
+function extractRawList(raw: unknown): unknown[] {
+  if (!raw || typeof raw !== "object") return [];
+  const obj = raw as Record<string, unknown>;
+  if (Array.isArray(obj["results"])) return obj["results"];
+  if (Array.isArray(obj["items"])) return obj["items"];
+  return [];
+}
+
+function normalizeQuality(raw: unknown): AxisQuality | null {
+  if (!raw || typeof raw !== "object") return null;
+  const q = raw as Record<string, unknown>;
+  const url = sanitizeAxisHttpUrl(q["url"]);
+  const downloadUrl = sanitizeAxisHttpUrl(q["downloadUrl"]) || null;
+  return {
+    resolution: asNumber(q["resolution"], 0),
+    size_mb: q["size_mb"] != null ? asNumber(q["size_mb"], 0) : null,
+    duration_sec: q["duration_sec"] != null ? asNumber(q["duration_sec"], 0) : null,
+    codec: asString(q["codec"]) || null,
+    vipLocked: q["vipLocked"] === true,
+    url,
+    downloadUrl,
+  };
+}
+
+/**
+ * Filters out VIP-locked and empty qualities, sorts by resolution descending,
+ * and falls back to `best_free` if the free list is empty.
+ */
+export function pickPlayableQualities(stream: AxisStreamResponse): {
+  qualities: AxisQuality[];
+  best: AxisQuality | null;
+} {
+  const free = (stream.qualities ?? [])
+    .filter((q) => !q.vipLocked && Boolean(q.url))
+    .sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
+
+  if (free.length > 0) {
+    return { qualities: free, best: free[0]! };
+  }
+
+  const bf = stream.best_free;
+  if (bf && !bf.vipLocked && bf.url) {
+    return { qualities: [bf], best: bf };
+  }
+
+  return { qualities: [], best: null };
+}
+
+function normalizeSportsClip(raw: unknown): AxisSportsClip | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  const url = sanitizeAxisHttpUrl(c["url"]);
+  if (!url) return null;
+  const cover = sanitizeAxisHttpUrl(c["cover"]);
+  return {
+    id: asString(c["id"] ?? url),
+    title: asString(c["title"]) || "Clip",
+    url,
+    ...(cover ? { cover } : {}),
+    ...(c["durationSeconds"] != null ? { durationSeconds: asNumber(c["durationSeconds"], 0) } : {}),
+    ...(asString(c["createdAt"]) ? { createdAt: asString(c["createdAt"]) } : {}),
+  };
+}
+
+function normalizeSportsTeam(raw: unknown, fallbackName: string): AxisSportsTeam {
+  const t = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const logo = sanitizeAxisHttpUrl(t["logo"]);
+  const rawScore = t["score"];
+  const score =
+    rawScore === null || rawScore === undefined || rawScore === ""
+      ? null
+      : Number.isFinite(Number(rawScore))
+        ? Number(rawScore)
+        : null;
+  return {
+    ...(asString(t["id"]) ? { id: asString(t["id"]) } : {}),
+    name: asString(t["name"]) || fallbackName,
+    ...(asString(t["abbreviation"]) ? { abbreviation: asString(t["abbreviation"]) } : {}),
+    score,
+    ...(logo ? { logo } : {}),
+  };
+}
+
+const VALID_MATCH_STATUSES = new Set([
+  "scheduled",
+  "live",
+  "finished",
+  "postponed",
+  "cancelled",
+]);
+
+export function normalizeSportsMatch(raw: unknown): AxisSportsMatch | null {
+  if (!raw || typeof raw !== "object") return null;
+  const m = raw as Record<string, unknown>;
+  const id = asString(m["id"]);
+  if (!id) return null;
+
+  const teamsObj =
+    m["teams"] && typeof m["teams"] === "object"
+      ? (m["teams"] as Record<string, unknown>)
+      : {};
+  const rawStatus = asString(m["status"]).toLowerCase();
+  const status = (
+    VALID_MATCH_STATUSES.has(rawStatus) ? rawStatus : "unknown"
+  ) as AxisSportsMatch["status"];
+
+  const lsRaw =
+    m["liveStream"] && typeof m["liveStream"] === "object"
+      ? (m["liveStream"] as Record<string, unknown>)
+      : {};
+  const liveUrl = sanitizeAxisHttpUrl(lsRaw["url"]) || null;
+  const leagueLogo = sanitizeAxisHttpUrl(m["leagueLogo"]);
+
+  const replay = Array.isArray(m["replay"])
+    ? m["replay"].map(normalizeSportsClip).filter((x): x is AxisSportsClip => Boolean(x))
+    : [];
+  const highlights = Array.isArray(m["highlights"])
+    ? m["highlights"].map(normalizeSportsClip).filter((x): x is AxisSportsClip => Boolean(x))
+    : [];
+
+  return {
+    id,
+    sport: asString(m["sport"]) || "football",
+    league: asString(m["league"]) || "Sports",
+    ...(asString(m["leagueId"]) ? { leagueId: asString(m["leagueId"]) } : {}),
+    ...(leagueLogo ? { leagueLogo } : {}),
+    ...(asString(m["round"]) ? { round: asString(m["round"]) } : {}),
+    ...(asString(m["season"]) ? { season: asString(m["season"]) } : {}),
+    teams: {
+      home: normalizeSportsTeam(teamsObj["home"], "Home"),
+      away: normalizeSportsTeam(teamsObj["away"], "Away"),
+    },
+    status,
+    ...(asString(m["timeDesc"]) ? { timeDesc: asString(m["timeDesc"]) } : {}),
+    startTime: asString(m["startTime"]),
+    endTime: asString(m["endTime"]) || null,
+    liveStream: {
+      available: lsRaw["available"] === true,
+      ...(asString(lsRaw["format"]) ? { format: asString(lsRaw["format"]) } : {}),
+      url: liveUrl,
+      ...(typeof lsRaw["authorized"] === "boolean" ? { authorized: lsRaw["authorized"] } : {}),
+    },
+    replay,
+    highlights,
+  };
+}
+
+// ============================================================================
+// Public cached API methods (strictly following official YOCINEMA TTLs)
+// ============================================================================
+
+export async function getAxisHome(): Promise<AxisHomeResponse> {
+  return axisCatalogCache.getOrLoad(
+    "home:v1",
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>("/api/home");
+      const rawBanners = Array.isArray(raw["banners"]) ? raw["banners"] : [];
+      const banners = cleanAxisFeed(
+        rawBanners.map(normalizeAxisSubject).filter((x): x is AxisSubject => Boolean(x)),
+        null,
+      ).slice(0, 8);
+
+      const rawSections = Array.isArray(raw["sections"]) ? raw["sections"] : [];
+      let hasSportLive = false;
+      const sections: AxisHomeSection[] = [];
+
+      for (const s of rawSections) {
+        if (!s || typeof s !== "object") continue;
+        const sec = s as Record<string, unknown>;
+        const secType = asString(sec["type"]);
+        const title = asString(sec["title"]);
+
+        if (secType === "sport_live") {
+          hasSportLive = true;
+          continue;
+        }
+        // Official app hides appointment sections and any section containing "nollywood" on non-translated home
+        if (secType === "appointment" || title.toLowerCase().includes("nollywood")) {
+          continue;
+        }
+
+        if (secType === "categories") {
+          const catsRaw = Array.isArray(sec["categories"]) ? sec["categories"] : [];
+          const categories: AxisCategoryChip[] = [];
+          for (const c of catsRaw) {
+            if (!c || typeof c !== "object") continue;
+            const co = c as Record<string, unknown>;
+            const cTitle = asString(co["title"]);
+            const cQuery = asString(co["query"]);
+            if (!cTitle || !cQuery) continue;
+            const img = sanitizeAxisHttpUrl(co["image"]);
+            categories.push({ title: cTitle, query: cQuery, ...(img ? { image: img } : {}) });
+          }
+          if (categories.length > 0) {
+            sections.push({
+              type: "categories",
+              title: title || "Categories",
+              position: asNumber(sec["position"], sections.length),
+              items: [],
+              categories,
+            });
+          }
+          continue;
+        }
+
+        const items = cleanAxisFeed(
+          (Array.isArray(sec["items"]) ? sec["items"] : [])
+            .map(normalizeAxisSubject)
+            .filter((x): x is AxisSubject => Boolean(x)),
+          null,
+        );
+        if (items.length > 0) {
+          sections.push({
+            type: "subjects",
+            title: title || "Featured",
+            position: asNumber(sec["position"], sections.length),
+            count: items.length,
+            items,
+            ...(asString(sec["rankingId"]) ? { rankingId: asString(sec["rankingId"]) } : {}),
+          });
+        }
+      }
+
+      // If no banners came back, build hero from first items of subjects sections
+      const resolvedBanners =
+        banners.length > 0
+          ? banners
+          : sections
+              .filter((s) => s.type === "subjects")
+              .flatMap((s) => s.items.slice(0, 2))
+              .slice(0, 8);
+
+      return {
+        bannerCount: resolvedBanners.length,
+        banners: resolvedBanners,
+        sections,
+        hasSportLive,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.homeMs, staleTtlMs: 30 * 60_000 },
+  );
+}
+
+export async function getAxisFilters(): Promise<AxisBrowseFilters> {
+  return axisCatalogCache.getOrLoad(
+    "filters:v1",
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>("/api/browse?filters=true");
+      const toStrList = (v: unknown) =>
+        Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+      return {
+        genres: toStrList(raw["genres"]),
+        countries: toStrList(raw["countries"]),
+        years: toStrList(raw["years"]),
+        sortOptions: toStrList(raw["sortOptions"]),
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.filtersMs, staleTtlMs: 2 * 60 * 60_000 },
+  );
+}
+
+export async function getAxisTrending(
+  limit = 30,
+  countryFilter: string | null = null,
+): Promise<AxisSubject[]> {
+  const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+  const items = await axisCatalogCache.getOrLoad(
+    `trending:v1:${safeLimit}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(
+        `/api/trending?limit=${safeLimit}`,
+      );
+      return extractRawList(raw)
+        .map(normalizeAxisSubject)
+        .filter((x): x is AxisSubject => Boolean(x));
+    },
+    { ttlMs: AXIS_CACHE_TTLS.trendingMs, staleTtlMs: 30 * 60_000 },
+  );
+  return cleanAxisFeed(items, countryFilter);
+}
+
+export async function browseAxis(params: {
+  type?: "movie" | "tv" | "animation" | "all" | undefined;
+  genre?: string | undefined;
+  country?: string | undefined;
+  year?: string | undefined;
+  sort?: string | undefined;
+  query?: string | undefined;
+  rankingId?: string | undefined;
+  page?: number | undefined;
+  limit?: number | undefined;
+  /** Feed filter: null = Non-Translated (excludes Nigeria), "Nigeria" = Nigerian feed, "any" = no country split */
+  feedMode?: "non-translated" | "nigeria" | "any" | undefined;
+}): Promise<AxisBrowseResponse> {
+  const page = Math.max(1, Math.floor(params.page ?? 1));
+  const limit = Math.min(50, Math.max(1, Math.floor(params.limit ?? 24)));
+  const qs = new URLSearchParams();
+  if (params.rankingId) {
+    qs.set("rankingId", params.rankingId);
+  } else if (params.query) {
+    qs.set("query", params.query);
+  } else {
+    if (params.type && params.type !== "all") qs.set("type", params.type);
+    if (params.genre) qs.set("genre", params.genre);
+    if (params.country) qs.set("country", params.country);
+    if (params.year) qs.set("year", params.year);
+    if (params.sort) qs.set("sort", params.sort);
+  }
+  qs.set("page", String(page));
+  qs.set("limit", String(limit));
+
+  const queryStr = qs.toString();
+  const rawResult = await axisCatalogCache.getOrLoad(
+    `browse:v1:${queryStr}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/browse?${queryStr}`);
+      const items = extractRawList(raw)
+        .map(normalizeAxisSubject)
+        .filter((x): x is AxisSubject => Boolean(x));
+      const rawHasMore =
+        typeof raw["hasMore"] === "boolean"
+          ? raw["hasMore"]
+          : items.length >= limit;
+      const nextPage =
+        typeof raw["nextPage"] === "number"
+          ? raw["nextPage"]
+          : rawHasMore
+            ? page + 1
+            : undefined;
+      return {
+        ...(asString(raw["title"]) ? { title: asString(raw["title"]) } : {}),
+        ...(asString(raw["rankingId"]) ? { rankingId: asString(raw["rankingId"]) } : {}),
+        page: asNumber(raw["page"], page),
+        rawCount: items.length,
+        hasMore: rawHasMore,
+        ...(nextPage !== undefined ? { nextPage } : {}),
+        items,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.browseMs, staleTtlMs: 30 * 60_000 },
+  );
+
+  const feedMode = params.feedMode ?? "non-translated";
+  const filtered =
+    feedMode === "any"
+      ? rawResult.items.filter(isPlayableSubject)
+      : cleanAxisFeed(rawResult.items, feedMode === "nigeria" ? "Nigeria" : null);
+
+  return {
+    ...(params.type ? { type: params.type } : {}),
+    ...(params.genre ? { genre: params.genre } : {}),
+    ...(params.country ? { country: params.country } : {}),
+    ...(params.year ? { year: params.year } : {}),
+    ...(params.sort ? { sort: params.sort } : {}),
+    ...(params.query ? { query: params.query } : {}),
+    ...(rawResult.rankingId ? { rankingId: rawResult.rankingId } : {}),
+    ...(rawResult.title ? { title: rawResult.title } : {}),
+    page: rawResult.page,
+    count: filtered.length,
+    hasMore: rawResult.hasMore,
+    ...(rawResult.nextPage !== undefined ? { nextPage: rawResult.nextPage } : {}),
+    results: filtered,
+  };
+}
+
+export async function searchAxis(params: {
+  q: string;
+  limit?: number | undefined;
+  feedMode?: "non-translated" | "nigeria" | "any" | undefined;
+}): Promise<{ query: string; count: number; total: number; results: AxisSubject[] }> {
+  const q = params.q.trim();
+  if (!q) return { query: "", count: 0, total: 0, results: [] };
+  const limit = Math.min(50, Math.max(1, Math.floor(params.limit ?? 30)));
+  const qs = new URLSearchParams({ q, limit: String(limit) }).toString();
+
+  const rawRes = await axisCatalogCache.getOrLoad(
+    `search:v1:${qs}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
+      const items = extractRawList(raw)
+        .map(normalizeAxisSubject)
+        .filter((x): x is AxisSubject => Boolean(x));
+      return {
+        query: asString(raw["query"]) || q,
+        total: asNumber(raw["total"], items.length),
+        items,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.searchMs, staleTtlMs: 15 * 60_000 },
+  );
+
+  const feedMode = params.feedMode ?? "non-translated";
+  const filtered =
+    feedMode === "any"
+      ? rawRes.items.filter(isPlayableSubject)
+      : cleanAxisFeed(rawRes.items, feedMode === "nigeria" ? "Nigeria" : null);
+
+  return {
+    query: rawRes.query,
+    count: filtered.length,
+    total: rawRes.total,
+    results: filtered,
+  };
+}
+
+export async function suggestAxis(q: string, limit = 10): Promise<AxisSearchSuggestion[]> {
+  const clean = q.trim();
+  if (!clean) return [];
+  const safeLimit = Math.min(25, Math.max(1, Math.floor(limit)));
+  const qs = new URLSearchParams({ q: clean, mode: "suggest", limit: String(safeLimit) }).toString();
+
+  return axisCatalogCache.getOrLoad(
+    `suggest:v1:${qs}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
+      const list = Array.isArray(raw["suggestions"]) ? raw["suggestions"] : [];
+      return list
+        .map((item) => {
+          if (!item || typeof item !== "object") return null;
+          const o = item as Record<string, unknown>;
+          const word = asString(o["word"]);
+          if (!word) return null;
+          return { word, ...(asString(o["type"]) ? { type: asString(o["type"]) } : {}) };
+        })
+        .filter((x): x is AxisSearchSuggestion => Boolean(x));
+    },
+    { ttlMs: AXIS_CACHE_TTLS.searchMs, staleTtlMs: 10 * 60_000 },
+  );
+}
+
+export async function getAxisDetails(detailPath: string): Promise<AxisTitleDetails> {
+  const cleanPath = detailPath.trim();
+  return axisCatalogCache.getOrLoad(
+    `details:v1:${cleanPath}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(
+        `/api/details/${encodeURIComponent(cleanPath)}`,
+      );
+      const rawType = asString(raw["type"]).toLowerCase();
+      const subjectType = asNumber(raw["subjectType"], 0);
+      const type = rawType || (subjectType === 2 ? "tv" : "movie");
+
+      const trailerObj =
+        raw["trailer"] && typeof raw["trailer"] === "object"
+          ? (raw["trailer"] as Record<string, unknown>)
+          : null;
+      const trailerUrl = trailerObj ? sanitizeAxisHttpUrl(trailerObj["url"]) : "";
+      const trailerCover = trailerObj ? sanitizeAxisHttpUrl(trailerObj["cover"]) : "";
+
+      const castRaw = Array.isArray(raw["cast"]) ? raw["cast"] : [];
+      const cast: AxisCastMember[] = [];
+      for (const c of castRaw) {
+        if (!c || typeof c !== "object") continue;
+        const co = c as Record<string, unknown>;
+        const name = asString(co["name"]);
+        if (!name) continue;
+        const avatarUrl = sanitizeAxisHttpUrl(co["avatarUrl"]);
+        cast.push({
+          name,
+          role: asString(co["role"]) || "Cast",
+          ...(asString(co["character"]) ? { character: asString(co["character"]) } : {}),
+          ...(avatarUrl ? { avatarUrl } : {}),
+        });
+      }
+
+      const dubsRaw = Array.isArray(raw["dubs"]) ? raw["dubs"] : [];
+      const dubs: AxisDubOption[] = [];
+      for (const d of dubsRaw) {
+        if (!d || typeof d !== "object") continue;
+        const doObj = d as Record<string, unknown>;
+        const dp = asString(doObj["detailPath"]);
+        const lanName = asString(doObj["lanName"]);
+        if (!dp || !lanName) continue;
+        dubs.push({
+          lanName,
+          lanCode: asString(doObj["lanCode"]),
+          type: asNumber(doObj["type"], 0),
+          ...(asString(doObj["kind"]) ? { kind: asString(doObj["kind"]) } : {}),
+          detailPath: dp,
+        });
+      }
+
+      return {
+        detailPath: asString(raw["detailPath"]) || cleanPath,
+        ...(asString(raw["subjectId"]) ? { subjectId: asString(raw["subjectId"]) } : {}),
+        type,
+        title: asString(raw["title"]) || cleanPath,
+        description: asString(raw["description"]),
+        genre: asString(raw["genre"]),
+        releaseDate: asString(raw["releaseDate"]),
+        duration: asNumber(raw["duration"], 0),
+        ...(asString(raw["durationText"]) ? { durationText: asString(raw["durationText"]) } : {}),
+        imdbRating: asString(raw["imdbRatingValue"] ?? raw["imdbRating"]),
+        country: asString(raw["countryName"] ?? raw["country"]),
+        ...(asString(raw["subtitles"]) ? { subtitles: asString(raw["subtitles"]) } : {}),
+        cover: sanitizeAxisHttpUrl(raw["cover"]),
+        hasResource: raw["hasResource"] !== false,
+        trailer: trailerUrl ? { url: trailerUrl, ...(trailerCover ? { cover: trailerCover } : {}) } : null,
+        cast,
+        dubs,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.detailsMs, staleTtlMs: 2 * 60 * 60_000 },
+  );
+}
+
+export async function getAxisSeasons(detailPath: string): Promise<AxisSeasonsResponse> {
+  const cleanPath = detailPath.trim();
+  return axisCatalogCache.getOrLoad(
+    `seasons:v1:${cleanPath}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(
+        `/api/seasons/${encodeURIComponent(cleanPath)}`,
+      );
+      const seasonsRaw = Array.isArray(raw["seasons"]) ? raw["seasons"] : [];
+      const seasons: AxisSeasonInfo[] = seasonsRaw
+        .map((s) => {
+          if (!s || typeof s !== "object") return null;
+          const so = s as Record<string, unknown>;
+          const season = asNumber(so["season"], 0);
+          const maxEp = asNumber(so["maxEp"], 0);
+          if (season <= 0 || maxEp <= 0) return null;
+          const avail = Array.isArray(so["availableResolutions"])
+            ? so["availableResolutions"].map((r) => asNumber(r, 0)).filter((r) => r > 0)
+            : [];
+          return { season, maxEp, availableResolutions: avail };
+        })
+        .filter((x): x is AxisSeasonInfo => Boolean(x))
+        .sort((a, b) => a.season - b.season);
+
+      const globalRes = Array.isArray(raw["globalResolutions"])
+        ? raw["globalResolutions"].map((r) => asNumber(r, 0)).filter((r) => r > 0)
+        : [];
+
+      return {
+        seasonCount: asNumber(raw["seasonCount"], seasons.length),
+        totalEpisodes: asNumber(
+          raw["totalEpisodes"],
+          seasons.reduce((acc, s) => acc + s.maxEp, 0),
+        ),
+        globalResolutions: globalRes,
+        seasons,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.seasonsMs, staleTtlMs: 3 * 60 * 60_000 },
+  );
+}
+
+export async function getAxisStream(params: {
+  detailPath: string;
+  type: "movie" | "tv";
+  season?: number | undefined;
+  episode?: number | undefined;
+  forceRefresh?: boolean | undefined;
+}): Promise<AxisStreamResponse> {
+  const cleanPath = params.detailPath.trim();
+  const season = params.type === "tv" ? Math.max(1, Math.floor(params.season ?? 1)) : undefined;
+  const episode = params.type === "tv" ? Math.max(1, Math.floor(params.episode ?? 1)) : undefined;
+  const cacheKey =
+    params.type === "tv"
+      ? `stream:tv:${cleanPath}:s${season}e${episode}`
+      : `stream:movie:${cleanPath}`;
+
+  if (params.forceRefresh) {
+    axisStreamCache.invalidate(cacheKey);
+  }
+
+  return axisStreamCache.getOrLoad(
+    cacheKey,
+    async () => {
+      const endpoint =
+        params.type === "tv"
+          ? `/api/tv/${encodeURIComponent(cleanPath)}?season=${season}&episode=${episode}`
+          : `/api/movie/${encodeURIComponent(cleanPath)}`;
+      const raw = await axisFetchJson<Record<string, unknown>>(endpoint, { retries: 2 });
+      const qualities = (Array.isArray(raw["qualities"]) ? raw["qualities"] : [])
+        .map(normalizeQuality)
+        .filter((x): x is AxisQuality => Boolean(x));
+      const bestFree = normalizeQuality(raw["best_free"]);
+      const availSeasons = Array.isArray(raw["available_seasons"])
+        ? raw["available_seasons"].map((n) => asNumber(n, 0)).filter((n) => n > 0)
+        : undefined;
+
+      return {
+        title: asString(raw["title"]) || cleanPath,
+        detailPath: asString(raw["detailPath"]) || cleanPath,
+        ...(season !== undefined ? { season: asNumber(raw["season"], season) } : {}),
+        ...(episode !== undefined ? { episode: asNumber(raw["episode"], episode) } : {}),
+        ...(availSeasons ? { available_seasons: availSeasons } : {}),
+        qualities,
+        best_free: bestFree,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.streamMs, staleTtlMs: 0 },
+  );
+}
+
+export async function getAxisCaptions(params: {
+  detailPath: string;
+  season?: number | undefined;
+  episode?: number | undefined;
+}): Promise<AxisCaptionsResponse> {
+  const cleanPath = params.detailPath.trim();
+  const isTv = params.season != null && params.episode != null;
+  const cacheKey = isTv
+    ? `captions:v1:${cleanPath}:s${params.season}e${params.episode}`
+    : `captions:v1:${cleanPath}`;
+
+  return axisCatalogCache.getOrLoad(
+    cacheKey,
+    async () => {
+      const qs = isTv
+        ? `?season=${Math.max(1, Math.floor(params.season!))}&episode=${Math.max(1, Math.floor(params.episode!))}`
+        : "";
+      const raw = await axisFetchJson<Record<string, unknown>>(
+        `/api/captions/${encodeURIComponent(cleanPath)}${qs}`,
+        { retries: 1 },
+      );
+      const list = Array.isArray(raw["captions"]) ? raw["captions"] : [];
+      const captions: AxisCaptionTrack[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || typeof item !== "object") continue;
+        const c = item as Record<string, unknown>;
+        const url = sanitizeAxisHttpUrl(c["url"]);
+        if (!url) continue;
+        const lan = asString(c["lan"]) || asString(c["lanName"]) || "und";
+        const lanName = asString(c["lanName"]) || asString(c["lan"]) || `Subtitle ${i + 1}`;
+        const isDefault =
+          lan.toLowerCase() === "en" || lanName.toLowerCase() === "english";
+        captions.push({
+          id: asString(c["id"]) || `cap-${i}-${lan}`,
+          lan,
+          lanName,
+          url,
+          downloadUrl: sanitizeAxisHttpUrl(c["downloadUrl"]) || null,
+          size: c["size"] != null ? asNumber(c["size"], 0) : null,
+          delay: asNumber(c["delay"], 0),
+          isDefault,
+        });
+      }
+
+      // Ensure at most one default English track
+      let foundDefault = false;
+      for (const cap of captions) {
+        if (cap.isDefault && !foundDefault) {
+          foundDefault = true;
+        } else if (cap.isDefault) {
+          cap.isDefault = false;
+        }
+      }
+
+      return {
+        detailPath: asString(raw["detailPath"]) || cleanPath,
+        ...(asString(raw["title"]) ? { title: asString(raw["title"]) } : {}),
+        ...(isTv ? { season: params.season!, episode: params.episode! } : {}),
+        captionCount: captions.length,
+        captions,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.captionsMs, staleTtlMs: 60 * 60_000 },
+  );
+}
+
+// ============================================================================
+// Sports API endpoints
+// ============================================================================
+
+export async function getAxisSportsLeagues(): Promise<AxisSportsLeague[]> {
+  return axisCatalogCache.getOrLoad(
+    "sports:leagues:v1",
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>("/api/sports/leagues");
+      const items = Array.isArray(raw["items"]) ? raw["items"] : [];
+      return items
+        .map((x) => {
+          if (!x || typeof x !== "object") return null;
+          const o = x as Record<string, unknown>;
+          const id = asString(o["id"]);
+          const name = asString(o["name"]);
+          if (!id || !name) return null;
+          return {
+            id,
+            name,
+            ...(asString(o["localName"]) ? { localName: asString(o["localName"]) } : {}),
+          };
+        })
+        .filter((x): x is AxisSportsLeague => Boolean(x));
+    },
+    { ttlMs: AXIS_CACHE_TTLS.sportsLeaguesMs, staleTtlMs: 3 * 60 * 60_000 },
+  );
+}
+
+export async function getAxisSportsLiveAll(leagueId?: string): Promise<AxisSportsMatch[]> {
+  const key = `sports:live:v1:${leagueId || "all"}`;
+  return axisCatalogCache.getOrLoad(
+    key,
+    async () => {
+      const all: AxisSportsMatch[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+
+      while (pages < 5) {
+        pages++;
+        const qs = new URLSearchParams({ limit: "50" });
+        if (leagueId) qs.set("leagueId", leagueId);
+        if (cursor) qs.set("cursor", cursor);
+        const raw = await axisFetchJson<Record<string, unknown>>(`/api/sports/live?${qs.toString()}`);
+        const batch = (Array.isArray(raw["items"]) ? raw["items"] : [])
+          .map(normalizeSportsMatch)
+          .filter((x): x is AxisSportsMatch => Boolean(x));
+        all.push(...batch);
+        const hasMore = raw["hasMore"] === true;
+        const nextCursor = asString(raw["nextCursor"]) || null;
+        if (!hasMore || !nextCursor) break;
+        cursor = nextCursor;
+      }
+
+      return all.sort(
+        (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime(),
+      );
+    },
+    { ttlMs: AXIS_CACHE_TTLS.sportsLiveMs, staleTtlMs: 3 * 60_000 },
+  );
+}
+
+export async function getAxisSportsSchedule(params: {
+  leagueId?: string | undefined;
+  date?: string | undefined;
+  limit?: number | undefined;
+} = {}): Promise<AxisSportsMatch[]> {
+  const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 60)));
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (params.leagueId) qs.set("leagueId", params.leagueId);
+  if (params.date) qs.set("date", params.date);
+  const queryStr = qs.toString();
+
+  return axisCatalogCache.getOrLoad(
+    `sports:schedule:v1:${queryStr}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/sports/schedule?${queryStr}`);
+      return (Array.isArray(raw["items"]) ? raw["items"] : [])
+        .map(normalizeSportsMatch)
+        .filter((x): x is AxisSportsMatch => Boolean(x));
+    },
+    { ttlMs: AXIS_CACHE_TTLS.sportsScheduleMs, staleTtlMs: 15 * 60_000 },
+  );
+}
+
+export async function getAxisSportsMedia(params: {
+  days?: number;
+  limit?: number;
+} = {}): Promise<AxisSportsMatch[]> {
+  const days = Math.min(14, Math.max(1, Math.floor(params.days ?? 3)));
+  const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 40)));
+  const qs = new URLSearchParams({ days: String(days), limit: String(limit) }).toString();
+
+  return axisCatalogCache.getOrLoad(
+    `sports:media:v1:${qs}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/sports/media?${qs}`);
+      return (Array.isArray(raw["items"]) ? raw["items"] : [])
+        .map(normalizeSportsMatch)
+        .filter((x): x is AxisSportsMatch => Boolean(x));
+    },
+    { ttlMs: AXIS_CACHE_TTLS.sportsMediaMs, staleTtlMs: 30 * 60_000 },
+  );
+}
+
+export async function getAxisSportsEvent(
+  matchId: string,
+  options: { forceRefresh?: boolean | undefined } = {},
+): Promise<AxisSportsMatch | null> {
+  const cleanId = matchId.trim();
+  const key = `sports:event:v1:${cleanId}`;
+  if (options.forceRefresh) {
+    axisStreamCache.invalidate(key);
+  }
+  return axisStreamCache.getOrLoad(
+    key,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(
+        `/api/sports/events/${encodeURIComponent(cleanId)}`,
+        { retries: 2 },
+      );
+      return normalizeSportsMatch(raw["item"] ?? raw);
+    },
+    { ttlMs: AXIS_CACHE_TTLS.sportsEventMs, staleTtlMs: 0 },
+  );
+}

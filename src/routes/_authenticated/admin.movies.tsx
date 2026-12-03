@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -10,6 +10,7 @@ import {
   saveAdminMovieFn,
   toggleAdminMovieFlagFn,
 } from "@/lib/admin.functions";
+import { purgeAndResyncYocinemaCatalog } from "@/lib/yocinema.functions";
 import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer, moviesQuery, type Movie } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
@@ -99,6 +100,7 @@ function AdminMovies() {
   const saveMovieServer = useServerFn(saveAdminMovieFn);
   const deleteMovieServer = useServerFn(deleteAdminMovieFn);
   const toggleFlagServer = useServerFn(toggleAdminMovieFlagFn);
+  const purgeResyncServer = useServerFn(purgeAndResyncYocinemaCatalog);
   const { data: movies = [], isLoading } = useQuery(moviesQuery());
   const { data: genres = [] } = useQuery(genresQuery());
   const { data: categories = [] } = useQuery(categoriesQuery());
@@ -114,6 +116,7 @@ function AdminMovies() {
   });
   const [form, setForm] = useState<Form | null>(null);
   const [del, setDel] = useState<Movie | null>(null);
+  const [confirmPurgeAll, setConfirmPurgeAll] = useState(false);
   const [q, setQ] = useState("");
 
   const sourceByMovie = new Map(mediaSources.map((s) => [s.movie_id, s]));
@@ -254,6 +257,27 @@ function AdminMovies() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const purgeAndResync = useMutation({
+    mutationFn: () => purgeResyncServer({ data: { includeSeries: false } }),
+    onSuccess: (res) => {
+      setConfirmPurgeAll(false);
+      if (!res?.ok) {
+        toast.error(res?.errors?.[0] || "Failed to delete movies and start re-sync.");
+        return;
+      }
+      toast.success(
+        `Removed ${res.deletedMovies} movies. Fresh YOCINEMA sync is now running in the background.`,
+      );
+      void qc.invalidateQueries({ queryKey: ["admin-movie-sources"] });
+      void qc.invalidateQueries({ queryKey: ["admin-yocinema"] });
+      void invalidateCatalogClientAndServer(qc);
+    },
+    onError: (e: Error) => {
+      setConfirmPurgeAll(false);
+      toast.error(e.message);
+    },
+  });
+
   const list = movies.filter((m) => m.title.toLowerCase().includes(q.toLowerCase()));
   const f = form;
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((p) => (p ? { ...p, [k]: v } : p));
@@ -267,6 +291,14 @@ function AdminMovies() {
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <Input placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="w-full bg-surface sm:w-48" />
           <BulkImport genres={genres} categories={categories} />
+          <Button
+            variant="destructive"
+            disabled={purgeAndResync.isPending}
+            onClick={() => setConfirmPurgeAll(true)}
+          >
+            <RefreshCw className={purgeAndResync.isPending ? "animate-spin" : ""} />
+            {purgeAndResync.isPending ? "Resetting…" : "Delete All & Re-Sync"}
+          </Button>
           <Button variant="hero" className="flex-1 sm:flex-initial" onClick={() => setForm({ ...empty, video: { ...empty.video } })}>
             <Plus /> Add movie
           </Button>
@@ -504,6 +536,32 @@ function AdminMovies() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmPurgeAll} onOpenChange={setConfirmPurgeAll}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete all movies and re-sync from YOCINEMA?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This verifies live YOCINEMA API access first, then removes all existing movie records
+              (along with their genre/category links, media sources, watch history, and watchlist
+              entries) and starts a clean full re-sync in the background.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={purgeAndResync.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={purgeAndResync.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                purgeAndResync.mutate();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {purgeAndResync.isPending ? "Deleting & Starting Sync…" : "Delete All & Re-Sync"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

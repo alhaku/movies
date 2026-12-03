@@ -5,7 +5,17 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 interface BackButtonProps {
-  fallbackTo?: "/" | "/movies" | "/series" | "/categories" | "/search" | "/plans" | "/account";
+  fallbackTo?:
+    | "/"
+    | "/movies"
+    | "/series"
+    | "/originals"
+    | "/nollywood"
+    | "/sports"
+    | "/categories"
+    | "/search"
+    | "/plans"
+    | "/account";
   label?: string;
   className?: string;
 }

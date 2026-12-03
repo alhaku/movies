@@ -39,6 +39,16 @@ export type SyncResult = {
   errors: string[];
 };
 
+export type PurgeAndResyncResult = {
+  ok: boolean;
+  status: "started" | "success" | "partial" | "failed";
+  deletedMovies: number;
+  deletedSeries: number;
+  logId: string;
+  syncResult?: SyncResult;
+  errors: string[];
+};
+
 const REQUIRED_SCHEMA_PROBES = [
   { table: "movies", columns: "id, yocinema_id, yocinema_synced_at, updated_at" },
   { table: "series", columns: "id, yocinema_id, yocinema_synced_at, updated_at" },
@@ -56,9 +66,83 @@ const REQUIRED_SCHEMA_PROBES = [
 ] as const;
 
 let activeSync: Promise<SyncResult> | null = null;
+let activePurge = false;
 let schedulerStarted = false;
 
+export function isYocinemaSyncRunning(): boolean {
+  return activeSync !== null || activePurge;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const SYNC_PAGE_CONCURRENCY = 4;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIndex++;
+        if (idx >= items.length) return;
+        await worker(items[idx]!);
+      }
+    }),
+  );
+}
+
+async function fetchAllRowsPaginated<T>(
+  fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  pageSize = 1000,
+): Promise<T[]> {
+  const out: T[] = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await fetchPage(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const batch = data ?? [];
+    out.push(...batch);
+    if (batch.length < pageSize) break;
+    offset += pageSize;
+  }
+  return out;
+}
+
+async function deleteAllTableRowsInBatches(
+  supabaseAdmin: SupabaseClient<Database>,
+  table: "movies" | "series",
+): Promise<number> {
+  let totalDeleted = 0;
+  const selectBatchSize = 500;
+  const deleteChunkSize = 200;
+
+  while (true) {
+    const { data, error } = await supabaseAdmin.from(table).select("id").limit(selectBatchSize);
+    if (error) {
+      throw new Error(`Failed to read ${table} for deletion: ${error.message}`);
+    }
+    const ids = (data ?? []).map((row) => row.id).filter(Boolean);
+    if (ids.length === 0) break;
+
+    for (let i = 0; i < ids.length; i += deleteChunkSize) {
+      const chunk = ids.slice(i, i + deleteChunkSize);
+      const { error: delErr } = await supabaseAdmin.from(table).delete().in("id", chunk);
+      if (delErr) {
+        throw new Error(`Failed to delete ${table} batch: ${delErr.message}`);
+      }
+      totalDeleted += chunk.length;
+    }
+
+    if (ids.length < selectBatchSize) break;
+  }
+
+  return totalDeleted;
+}
 
 function slugify(s: string): string {
   return (
@@ -353,23 +437,29 @@ export async function syncYocinemaCatalog(opts: {
     let newlyAdded = 0;
 
     try {
-      // 1. Pre-load existing genres, categories, movies, and series in parallel (eliminates N+1 lookups)
-      const [existingGenresRes, existingCatsRes, existingMoviesRes, existingSeriesRes] =
+      // 1. Pre-load existing genres, categories, movies, and series in parallel (paginated beyond 1000 rows)
+      const [existingGenresRes, existingCatsRes, existingMoviesList, existingSeriesList] =
         await Promise.all([
           supabaseAdmin.from("genres").select("id, name, slug"),
           supabaseAdmin.from("categories").select("id, slug"),
-          supabaseAdmin
-            .from("movies")
-            .select(
-              "id, slug, title, description, rating, vj_name, view_count, is_featured, yocinema_id, yocinema_synced_at",
-            )
-            .not("yocinema_id", "is", null),
-          supabaseAdmin
-            .from("series")
-            .select(
-              "id, slug, title, description, rating, vj_name, is_featured, yocinema_id, yocinema_synced_at",
-            )
-            .not("yocinema_id", "is", null),
+          fetchAllRowsPaginated((from, to) =>
+            supabaseAdmin
+              .from("movies")
+              .select(
+                "id, slug, title, description, rating, vj_name, view_count, is_featured, yocinema_id, yocinema_synced_at",
+              )
+              .not("yocinema_id", "is", null)
+              .range(from, to),
+          ),
+          fetchAllRowsPaginated((from, to) =>
+            supabaseAdmin
+              .from("series")
+              .select(
+                "id, slug, title, description, rating, vj_name, is_featured, yocinema_id, yocinema_synced_at",
+              )
+              .not("yocinema_id", "is", null)
+              .range(from, to),
+          ),
         ]);
 
       const genreMap = new Map<string, string>();
@@ -379,29 +469,38 @@ export async function syncYocinemaCatalog(opts: {
       for (const c of existingCatsRes.data ?? []) categoryMap.set(c.slug, c.id);
 
       const existingMoviesByYoId = new Map(
-        (existingMoviesRes.data ?? [])
+        existingMoviesList
           .filter((m) => !!m.yocinema_id)
           .map((m) => [m.yocinema_id!, m]),
       );
       const existingSeriesByYoId = new Map(
-        (existingSeriesRes.data ?? [])
+        existingSeriesList
           .filter((s) => !!s.yocinema_id)
           .map((s) => [s.yocinema_id!, s]),
       );
 
+      const pendingGenres = new Map<string, Promise<string | null>>();
       const ensureGenre = async (name: string): Promise<string | null> => {
         const slug = slugify(name);
         if (genreMap.has(slug)) return genreMap.get(slug)!;
-        const { data: inserted } = await supabaseAdmin
-          .from("genres")
-          .upsert({ name, slug }, { onConflict: "slug" })
-          .select("id")
-          .single();
-        if (inserted?.id) {
-          genreMap.set(slug, inserted.id);
-          return inserted.id;
-        }
-        return null;
+        const inflight = pendingGenres.get(slug);
+        if (inflight) return inflight;
+        const promise = (async () => {
+          const { data: inserted } = await supabaseAdmin
+            .from("genres")
+            .upsert({ name, slug }, { onConflict: "slug" })
+            .select("id")
+            .single();
+          if (inserted?.id) {
+            genreMap.set(slug, inserted.id);
+            return inserted.id;
+          }
+          return null;
+        })().finally(() => {
+          pendingGenres.delete(slug);
+        });
+        pendingGenres.set(slug, promise);
+        return promise;
       };
 
       try {
@@ -461,12 +560,13 @@ export async function syncYocinemaCatalog(opts: {
       let consecutiveSkippedPages = 0;
 
       while (page <= totalPages && page <= maxPages) {
-        const list = await listMovies({ page, limit: 100, sort: "latest" });
+        const currentPage = page;
+        const list = await listMovies({ page: currentPage, limit: 100, sort: "latest" });
         const items = list.movies ?? [];
         totalPages = list.pagination?.totalPages ?? 1;
         let updatedOnPage = 0;
 
-        for (const summary of items) {
+        await runWithConcurrency(items, SYNC_PAGE_CONCURRENCY, async (summary) => {
           try {
             const existingPrecheck =
               summary.type === "series"
@@ -474,7 +574,7 @@ export async function syncYocinemaCatalog(opts: {
                 : existingMoviesByYoId.get(summary._id);
 
             if (isUnchangedAndFresh(existingPrecheck, summary)) {
-              continue;
+              return;
             }
             updatedOnPage++;
 
@@ -504,6 +604,7 @@ export async function syncYocinemaCatalog(opts: {
 
             if (!isSeries) {
               const existingMovie = existingMoviesByYoId.get(summary._id) ?? null;
+              const isNewlyInserted = !existingMovie?.id;
 
               const isFeatured =
                 (Number(detail.trendingRank ?? 0) || 0) > 0 ||
@@ -542,7 +643,11 @@ export async function syncYocinemaCatalog(opts: {
 
               let movieId = existingMovie?.id;
               if (movieId) {
-                await supabaseAdmin.from("movies").update(movieFields).eq("id", movieId);
+                const { error: updErr } = await supabaseAdmin
+                  .from("movies")
+                  .update(movieFields)
+                  .eq("id", movieId);
+                if (updErr) throw updErr;
               } else {
                 const slug = `${slugify(movieFields.title)}-${summary._id.slice(-6)}`;
                 const { data: inserted, error: insErr } = await supabaseAdmin
@@ -560,10 +665,12 @@ export async function syncYocinemaCatalog(opts: {
                 const genreIds: string[] = [];
                 for (const gName of genresList) {
                   const gid = await ensureGenre(gName);
-                  if (gid) genreIds.push(gid);
+                  if (gid && !genreIds.includes(gid)) genreIds.push(gid);
                 }
                 if (genreIds.length > 0) {
-                  await supabaseAdmin.from("movie_genres").delete().eq("movie_id", movieId);
+                  if (!isNewlyInserted) {
+                    await supabaseAdmin.from("movie_genres").delete().eq("movie_id", movieId);
+                  }
                   await supabaseAdmin
                     .from("movie_genres")
                     .insert(genreIds.map((genre_id) => ({ movie_id: movieId!, genre_id })));
@@ -590,7 +697,9 @@ export async function syncYocinemaCatalog(opts: {
                   catIds.push(categoryMap.get("staff-picks")!);
                 }
                 if (catIds.length > 0) {
-                  await supabaseAdmin.from("movie_categories").delete().eq("movie_id", movieId);
+                  if (!isNewlyInserted) {
+                    await supabaseAdmin.from("movie_categories").delete().eq("movie_id", movieId);
+                  }
                   await supabaseAdmin
                     .from("movie_categories")
                     .insert(catIds.map((category_id) => ({ movie_id: movieId!, category_id })));
@@ -599,36 +708,37 @@ export async function syncYocinemaCatalog(opts: {
 
               // Sync media_source reference without ever overwriting a configured Bunny Stream source
               if (movieId) {
-                const { data: existingSrc } = await supabaseAdmin
-                  .from("media_sources")
-                  .select("id, bunny_video_id, video_url")
-                  .eq("movie_id", movieId)
-                  .maybeSingle();
-                const hasBunnySource = Boolean(
-                  existingSrc?.bunny_video_id ||
-                    (existingSrc?.video_url &&
-                      /(?:player|iframe)\.mediadelivery\.net\/(?:embed|play)\/|\.b-cdn\.net\//i.test(
-                        existingSrc.video_url,
-                      )),
-                );
-                if (existingSrc) {
-                  if (!hasBunnySource) {
-                    const srcPayload = {
-                      yocinema_movie_id: summary._id,
-                      video_url: detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
-                      updated_at: nowIso,
-                    };
-                    await supabaseAdmin.from("media_sources").update(srcPayload).eq("id", existingSrc.id);
-                  }
+                const srcPayload = {
+                  yocinema_movie_id: summary._id,
+                  video_url:
+                    detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
+                  updated_at: nowIso,
+                };
+                if (isNewlyInserted) {
+                  await supabaseAdmin.from("media_sources").insert({ movie_id: movieId, ...srcPayload });
                 } else {
-                  const srcPayload = {
-                    yocinema_movie_id: summary._id,
-                    video_url: detail.streamUrl ?? `${yocinemaBaseUrl()}/movies/${summary._id}/play?type=translated`,
-                    updated_at: nowIso,
-                  };
-                  await supabaseAdmin
+                  const { data: existingSrc } = await supabaseAdmin
                     .from("media_sources")
-                    .insert({ movie_id: movieId, ...srcPayload });
+                    .select("id, bunny_video_id, video_url")
+                    .eq("movie_id", movieId)
+                    .maybeSingle();
+                  const hasBunnySource = Boolean(
+                    existingSrc?.bunny_video_id ||
+                      (existingSrc?.video_url &&
+                        /(?:player|iframe)\.mediadelivery\.net\/(?:embed|play)\/|\.b-cdn\.net\//i.test(
+                          existingSrc.video_url,
+                        )),
+                  );
+                  if (existingSrc) {
+                    if (!hasBunnySource) {
+                      await supabaseAdmin
+                        .from("media_sources")
+                        .update(srcPayload)
+                        .eq("id", existingSrc.id);
+                    }
+                  } else {
+                    await supabaseAdmin.from("media_sources").insert({ movie_id: movieId, ...srcPayload });
+                  }
                 }
               }
               moviesSynced++;
@@ -805,9 +915,26 @@ export async function syncYocinemaCatalog(opts: {
               syncLogId: logId,
               endpoint: `/movies/${summary._id}`,
               error: itemErr,
-              context: { yocinemaId: summary._id, title: summary.title, page },
+              context: { yocinemaId: summary._id, title: summary.title, page: currentPage },
             });
           }
+        });
+
+        // Flush live progress & invalidate catalog cache after each page with updates
+        if (updatedOnPage > 0) {
+          invalidateCatalogCache();
+          await supabaseAdmin
+            .from("yocinema_sync_logs")
+            .update({
+              movies_synced: moviesSynced,
+              series_synced: seriesSynced,
+              seasons_synced: seasonsSynced,
+              episodes_synced: episodesSynced,
+              newly_added: newlyAdded,
+              errors: errors.slice(0, 50),
+              last_error: errors[0] ?? null,
+            })
+            .eq("id", logId);
         }
 
         if (syncMode === "incremental" && updatedOnPage === 0 && items.length > 0) {
@@ -818,7 +945,7 @@ export async function syncYocinemaCatalog(opts: {
         }
 
         page++;
-        if (page <= totalPages && page <= maxPages) await sleep(200);
+        if (page <= totalPages && page <= maxPages) await sleep(150);
       }
 
       if (moviesSynced + seriesSynced + episodesSynced > 0) {
@@ -898,6 +1025,175 @@ export async function syncYocinemaCatalog(opts: {
 
   activeSync = run;
   return run;
+}
+
+/** Starts a catalogue sync in the background so interactive admin requests never hit HTTP timeouts. */
+export function startYocinemaSyncInBackground(opts: {
+  triggerType?: "manual" | "scheduled";
+  maxPages?: number;
+  mode?: "incremental" | "full";
+  staleAfterHours?: number;
+} = {}): { started: boolean; alreadyRunning: boolean } {
+  if (isYocinemaSyncRunning()) {
+    return { started: false, alreadyRunning: true };
+  }
+  void syncYocinemaCatalog(opts).catch((err) => {
+    console.error("[YOCINEMA Background Sync] failed:", err);
+  });
+  return { started: true, alreadyRunning: false };
+}
+
+/**
+ * Safely deletes all movies (and optionally all series/episodes) from PostgreSQL and immediately
+ * re-syncs the entire catalogue from YOCINEMA.
+ * Always verifies database schema and live YOCINEMA API availability BEFORE deleting any rows.
+ */
+export async function purgeAllMoviesAndResync(opts: {
+  triggerType?: "manual" | "scheduled";
+  includeSeries?: boolean;
+  background?: boolean;
+} = {}): Promise<PurgeAndResyncResult> {
+  if (isYocinemaSyncRunning()) {
+    return {
+      ok: false,
+      status: "failed",
+      deletedMovies: 0,
+      deletedSeries: 0,
+      logId: "",
+      errors: ["A YOCINEMA synchronization or purge is already in progress. Wait for it to finish."],
+    };
+  }
+
+  activePurge = true;
+  try {
+    const triggerType = opts.triggerType ?? "manual";
+    const includeSeries = opts.includeSeries ?? false;
+    const background = opts.background ?? true;
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { invalidateCatalogCache, playUrlCache } = await import("./cache.server");
+
+    const sbConfig = resolveServerSupabaseConfig();
+    if (sbConfig.url && !sbConfig.serviceRoleKey) {
+      return {
+        ok: false,
+        status: "failed",
+        deletedMovies: 0,
+        deletedSeries: 0,
+        logId: "",
+        errors: [
+          "SUPABASE_SERVICE_ROLE_KEY is missing in server environment secrets. Reset aborted.",
+        ],
+      };
+    }
+
+    if (!yocinemaConfigured()) {
+      return {
+        ok: false,
+        status: "failed",
+        deletedMovies: 0,
+        deletedSeries: 0,
+        logId: "",
+        errors: [
+          "YOCINEMA_API_KEY is not configured. Aborted before deleting any movies.",
+        ],
+      };
+    }
+
+    const schema = await verifyYocinemaDatabaseSchema(supabaseAdmin);
+    if (!schema.ready) {
+      return {
+        ok: false,
+        status: "failed",
+        deletedMovies: 0,
+        deletedSeries: 0,
+        logId: "",
+        errors: [
+          schema.credentialError ||
+            `Database schema is not ready (${schema.error}). Aborted before deleting any movies.`,
+        ],
+      };
+    }
+
+    // Preflight live upstream API check BEFORE wiping a single row from PostgreSQL
+    try {
+      const probe = await listMovies({ page: 1, limit: 1, sort: "latest" });
+      if (!Array.isArray(probe.movies) || probe.movies.length === 0) {
+        return {
+          ok: false,
+          status: "failed",
+          deletedMovies: 0,
+          deletedSeries: 0,
+          logId: "",
+          errors: [
+            "YOCINEMA API returned 0 titles during preflight verification. Aborted without deleting existing movies.",
+          ],
+        };
+      }
+    } catch (probeErr) {
+      const msg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+      return {
+        ok: false,
+        status: "failed",
+        deletedMovies: 0,
+        deletedSeries: 0,
+        logId: "",
+        errors: [
+          `YOCINEMA API preflight check failed (${msg}). Aborted without deleting existing movies.`,
+        ],
+      };
+    }
+
+    // Delete all movies (ON DELETE CASCADE cleans movie_genres, movie_categories, movie media_sources, watch_history, watchlist)
+    const deletedMovies = await deleteAllTableRowsInBatches(supabaseAdmin, "movies");
+    let deletedSeries = 0;
+    if (includeSeries) {
+      deletedSeries = await deleteAllTableRowsInBatches(supabaseAdmin, "series");
+    }
+
+    invalidateCatalogCache();
+    playUrlCache.clear();
+
+    // Release purge lock right before handing off to syncYocinemaCatalog
+    activePurge = false;
+
+    if (background) {
+      void syncYocinemaCatalog({ triggerType, mode: "full" }).catch((err) => {
+        console.error("[YOCINEMA Purge+Resync Background] failed:", err);
+      });
+      return {
+        ok: true,
+        status: "started",
+        deletedMovies,
+        deletedSeries,
+        logId: "",
+        errors: [],
+      };
+    }
+
+    const syncResult = await syncYocinemaCatalog({ triggerType, mode: "full" });
+    return {
+      ok: syncResult.status !== "failed",
+      status: syncResult.status,
+      deletedMovies,
+      deletedSeries,
+      logId: syncResult.logId,
+      syncResult,
+      errors: syncResult.errors,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      status: "failed",
+      deletedMovies: 0,
+      deletedSeries: 0,
+      logId: "",
+      errors: [msg],
+    };
+  } finally {
+    activePurge = false;
+  }
 }
 
 /** Starts a lightweight 6-hour background sync timer in long-lived Node runtime when YOCINEMA_API_KEY is configured. */

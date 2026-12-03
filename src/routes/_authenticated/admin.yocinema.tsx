@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -11,13 +12,29 @@ import {
   ListVideo,
   RefreshCw,
   ServerCrash,
+  Trash2,
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { getYocinemaDashboard, triggerYocinemaSync } from "@/lib/yocinema.functions";
+import {
+  getYocinemaDashboard,
+  purgeAndResyncYocinemaCatalog,
+  triggerYocinemaSync,
+} from "@/lib/yocinema.functions";
 import { formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Spinner } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/_authenticated/admin/yocinema")({
@@ -40,15 +57,23 @@ function AdminYocinema() {
   const qc = useQueryClient();
   const fetchDash = useServerFn(getYocinemaDashboard);
   const runSync = useServerFn(triggerYocinemaSync);
+  const runPurgeResync = useServerFn(purgeAndResyncYocinemaCatalog);
+  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
+  const [includeSeriesOnPurge, setIncludeSeriesOnPurge] = useState(false);
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["admin-yocinema"],
     queryFn: () => fetchDash(),
-    refetchInterval: 15000,
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      const latest = Array.isArray(d?.logs) ? (d.logs[0] as { status?: string } | undefined) : undefined;
+      return d?.syncRunning || latest?.status === "running" ? 3000 : 15000;
+    },
   });
 
   const syncMut = useMutation({
-    mutationFn: (maxPages?: number) => runSync({ data: maxPages ? { maxPages } : undefined }),
+    mutationFn: (opts?: { maxPages?: number; mode?: "incremental" | "full" }) =>
+      runSync({ data: opts }),
     onSuccess: (res) => {
       if (!res || typeof res !== "object" || !("status" in res)) {
         toast.error("Unexpected response from synchronization server function.");
@@ -56,6 +81,13 @@ function AdminYocinema() {
       }
       if (res.status === "failed") {
         toast.error(res.errors?.[0] || "Synchronization failed");
+      } else if (res.status === "started") {
+        const alreadyRunning = "alreadyRunning" in res && res.alreadyRunning;
+        toast.success(
+          alreadyRunning
+            ? "A YOCINEMA sync is already running in the background."
+            : "YOCINEMA catalogue sync started in the background. Progress will update live below.",
+        );
       } else {
         toast.success(
           `Synced ${res.moviesSynced} movies, ${res.seriesSynced} series (${res.seasonsSynced} seasons, ${res.episodesSynced} episodes), ${res.newlyAdded} new.`,
@@ -66,6 +98,33 @@ function AdminYocinema() {
       qc.invalidateQueries({ queryKey: ["series"] });
     },
     onError: (e: Error) => toast.error(e.message),
+  });
+
+  const purgeMut = useMutation({
+    mutationFn: (includeSeries: boolean) => runPurgeResync({ data: { includeSeries } }),
+    onSuccess: (res) => {
+      setConfirmPurgeOpen(false);
+      if (!res || typeof res !== "object" || !("ok" in res)) {
+        toast.error("Unexpected response while resetting movies.");
+        return;
+      }
+      if (!res.ok) {
+        toast.error(res.errors?.[0] || "Failed to delete movies and start re-sync.");
+        return;
+      }
+      const seriesNote = res.deletedSeries > 0 ? ` and ${res.deletedSeries} series` : "";
+      toast.success(
+        `Removed ${res.deletedMovies} movies${seriesNote}. Full YOCINEMA re-sync is now running in the background.`,
+      );
+      qc.invalidateQueries({ queryKey: ["admin-yocinema"] });
+      qc.invalidateQueries({ queryKey: ["admin-movie-sources"] });
+      qc.invalidateQueries({ queryKey: ["movies"] });
+      qc.invalidateQueries({ queryKey: ["series"] });
+    },
+    onError: (e: Error) => {
+      setConfirmPurgeOpen(false);
+      toast.error(e.message);
+    },
   });
 
   if (isLoading) return <Spinner />;
@@ -147,6 +206,9 @@ function AdminYocinema() {
       }
     | undefined;
 
+  const isSyncActive =
+    syncMut.isPending || purgeMut.isPending || Boolean(data.syncRunning) || latestLog?.status === "running";
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -162,21 +224,46 @@ function AdminYocinema() {
           </Button>
           <Button
             variant="secondary"
-            disabled={syncMut.isPending || !canSync}
-            onClick={() => syncMut.mutate(1)}
+            disabled={isSyncActive || !canSync}
+            onClick={() => syncMut.mutate({ maxPages: 1, mode: "incremental" })}
           >
             Quick Sync (Page 1)
           </Button>
           <Button
             variant="hero"
-            disabled={syncMut.isPending || !canSync}
-            onClick={() => syncMut.mutate(undefined)}
+            disabled={isSyncActive || !canSync}
+            onClick={() => syncMut.mutate({ mode: "full" })}
           >
-            <RefreshCw className={syncMut.isPending ? "animate-spin" : ""} />
-            {syncMut.isPending ? "Syncing Catalogue…" : "Sync Now"}
+            <RefreshCw className={isSyncActive ? "animate-spin" : ""} />
+            {isSyncActive ? "Syncing Catalogue…" : "Full Sync Now"}
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={isSyncActive || !canSync}
+            onClick={() => {
+              setIncludeSeriesOnPurge(false);
+              setConfirmPurgeOpen(true);
+            }}
+          >
+            <Trash2 />
+            Delete All Movies &amp; Re-Sync
           </Button>
         </div>
       </div>
+
+      {isSyncActive && (
+        <div className="flex items-start gap-3 rounded-2xl border border-primary/40 bg-primary/10 p-4 text-sm">
+          <RefreshCw className="mt-0.5 size-5 shrink-0 animate-spin text-primary" />
+          <div>
+            <p className="font-semibold text-foreground">Catalogue synchronization in progress</p>
+            <p className="mt-1 text-muted-foreground">
+              {latestLog?.status === "running"
+                ? `Synced ${latestLog.movies_synced} movies and ${latestLog.series_synced} series (${latestLog.episodes_synced} episodes) so far. This page refreshes automatically every 3 seconds.`
+                : "Running in the background. Counts and logs will update automatically."}
+            </p>
+          </div>
+        </div>
+      )}
 
       {!connection.configured && (
         <div className="flex items-start gap-3 rounded-2xl border border-warning/40 bg-warning/10 p-4 text-sm">
@@ -258,7 +345,7 @@ function AdminYocinema() {
             <CheckCircle2 className="size-4 text-primary" />
           </div>
           <p className="mt-2 font-display text-3xl capitalize">
-            {!data.schemaReady ? "Migration Required" : syncMut.isPending ? "Syncing" : latestLog?.status ?? "Idle"}
+            {!data.schemaReady ? "Migration Required" : isSyncActive ? "Syncing" : latestLog?.status ?? "Idle"}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
             {latestLog?.finished_at
@@ -445,6 +532,42 @@ function AdminYocinema() {
           </div>
         )}
       </div>
+
+      <AlertDialog open={confirmPurgeOpen} onOpenChange={setConfirmPurgeOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete all movies and re-sync from YOCINEMA?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This first verifies that the YOCINEMA API is live and returning titles. It then removes
+              all {counts.totalMovies} movie records from the database (including any stale or legacy
+              entries, plus their genre/category links, media sources, watch history, and watchlist
+              entries) and starts a clean full re-sync in the background.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-background/60 p-3 text-sm">
+            <Checkbox
+              checked={includeSeriesOnPurge}
+              onCheckedChange={(checked) => setIncludeSeriesOnPurge(checked === true)}
+            />
+            <span>
+              Also delete all {counts.totalSeries} series &amp; episodes before re-syncing
+            </span>
+          </label>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={purgeMut.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={purgeMut.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                purgeMut.mutate(includeSeriesOnPurge);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {purgeMut.isPending ? "Deleting & Starting Sync…" : "Delete All & Re-Sync"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

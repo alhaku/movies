@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type Pointer
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
-  AlertCircle, ArrowLeft, Captions, Maximize, Minimize, Pause, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
+  AlertCircle, ArrowLeft, Captions, Download, Maximize, Minimize, Pause, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
@@ -75,8 +75,43 @@ function fmt(t: number) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 
+export type ExternalSubtitleTrack = {
+  id: string;
+  label: string;
+  srclang: string;
+  src: string;
+  default?: boolean;
+};
+
+export type ExternalQualitySource = {
+  resolution: number;
+  label: string;
+  url: string;
+  downloadUrl?: string | null;
+  sizeMb?: number | null;
+};
+
 export function VideoPlayer({
-  src, fallbackUrl, alternateAudioSources, title, subtitle, poster, startAt = 0, subtitleUrl, subtitleLabel, onProgress, next, preview, backTo = "/", downloadTarget,
+  src,
+  fallbackUrl,
+  alternateAudioSources,
+  qualitySources,
+  subtitleTracks,
+  title,
+  subtitle,
+  poster,
+  startAt = 0,
+  subtitleUrl,
+  subtitleLabel,
+  onProgress,
+  onSourceExpired,
+  next,
+  nextHref,
+  preview,
+  backTo = "/",
+  downloadTarget,
+  directDownload,
+  isLive = false,
 }: {
   /** Free-preview mode: seconds left, and a server heartbeat that returns the authoritative remaining time. */
   preview?: {
@@ -88,6 +123,10 @@ export function VideoPlayer({
   fallbackUrl?: string | null | undefined;
   /** Optional alternate server-authorized audio sources (e.g. Original vs Translated) for audio switching / recovery. */
   alternateAudioSources?: StreamAudioSource[] | undefined;
+  /** Optional direct multi-quality MP4 sources (e.g. 1080p, 720p, 480p) for manual quality switching. */
+  qualitySources?: ExternalQualitySource[] | undefined;
+  /** Optional external WebVTT subtitle tracks (e.g. from /api/yocinema-axis/subtitle). */
+  subtitleTracks?: ExternalSubtitleTrack[] | undefined;
   title: string;
   subtitle?: string | undefined;
   poster?: string | undefined;
@@ -95,9 +134,17 @@ export function VideoPlayer({
   subtitleUrl?: string | null;
   subtitleLabel?: string | null;
   onProgress?: (position: number, duration: number) => void;
+  /** Optional callback invoked when a direct expiring link fails mid-playback so the host route can fetch a fresh URL. */
+  onSourceExpired?: (() => Promise<void> | void) | undefined;
   next?: { label: string; episodeId: string } | undefined;
+  /** Optional arbitrary link for "Up next" (used by YoCinema Axis TV episodes). */
+  nextHref?: { label: string; href: string } | undefined;
   backTo?: string | undefined;
   downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
+  /** Direct self-authorizing download link (no headers needed) for premium users. */
+  directDownload?: { url: string; filename: string } | undefined;
+  /** Live stream mode (hides duration/seek bar and shows a LIVE badge). */
+  isLive?: boolean | undefined;
 }) {
   const router = useRouter();
   const wrap = useRef<HTMLDivElement>(null);
@@ -137,8 +184,12 @@ export function VideoPlayer({
   const [rate, setRate] = useState("1");
   const [levels, setLevels] = useState<Level[]>([]);
   const [quality, setQuality] = useState("-1");
+  const [selectedExternalQualityUrl, setSelectedExternalQualityUrl] = useState<string | null>(null);
   const [subs, setSubs] = useState<{ id: string; label: string }[]>([]);
   const [sub, setSub] = useState("off");
+  const [subDelaySec, setSubDelaySec] = useState(0);
+  const appliedSubDelayRef = useRef<Map<TextTrack, number>>(new Map());
+  const sourceExpiredTriggeredRef = useRef(false);
   const [nativeFull, setNativeFull] = useState(false);
   const [iosVideoFull, setIosVideoFull] = useState(false);
   const [pseudoFull, setPseudoFull] = useState(false);
@@ -159,21 +210,32 @@ export function VideoPlayer({
   const selectedAltSource = activeAltAudioId
     ? alternateAudioSources?.find((a) => a.id === activeAltAudioId) ?? null
     : null;
-  const activeSrc = selectedAltSource?.url ?? (useFallback && fallbackUrl ? fallbackUrl : src);
+  const activeQualitySource =
+    selectedExternalQualityUrl && qualitySources?.some((q) => q.url === selectedExternalQualityUrl)
+      ? selectedExternalQualityUrl
+      : null;
+  const activeSrc =
+    selectedAltSource?.url ??
+    activeQualitySource ??
+    (useFallback && fallbackUrl ? fallbackUrl : src);
 
   useEffect(() => {
     setUseFallback(false);
+    setSelectedExternalQualityUrl(null);
     setActiveAltAudioId(null);
     setSelectedAudioTrack("primary");
     setAudioTracks([]);
     setAudioLostBanner(false);
     setAudioRecovering(false);
     setAutoplayMuted(false);
-    setHasFirstFrame(false);
+    if (!isLive) {
+      setHasFirstFrame(false);
+    }
+    sourceExpiredTriggeredRef.current = false;
     audioRecoveryAttemptsRef.current = 0;
     audioBaselineRef.current = null;
     peakAudioBytesRef.current = 0;
-  }, [src]);
+  }, [src, isLive]);
 
   const full = nativeFull || iosVideoFull || pseudoFull;
   const isFreePreview = previewLeft !== null;
@@ -683,19 +745,68 @@ export function VideoPlayer({
   }, [activeSrc, activeAltAudioId, fallbackUrl, useFallback, clampedStartAt, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks]);
 
   useEffect(() => {
-    if (subtitleUrl) setSubs((prev) => [{ id: "vtt-0", label: subtitleLabel || "Subtitles" }, ...prev.filter((s) => s.id !== "vtt-0")]);
-  }, [subtitleUrl, subtitleLabel]);
+    const externalList = (subtitleTracks ?? []).map((t) => ({ id: `ext-${t.id}`, label: t.label }));
+    const singleList = subtitleUrl ? [{ id: "vtt-0", label: subtitleLabel || "Subtitles" }] : [];
+    setSubs((prev) => [
+      ...singleList,
+      ...externalList,
+      ...prev.filter((s) => s.id.startsWith("hls-")),
+    ]);
 
-  // Apply subtitle selection
+    // Auto-select English default track when external tracks arrive (if user hasn't picked one yet)
+    if (subtitleTracks && subtitleTracks.length > 0) {
+      const def = subtitleTracks.find((t) => t.default);
+      if (def) {
+        setSub((curr) => (curr === "off" ? `ext-${def.id}` : curr));
+      }
+    }
+  }, [subtitleUrl, subtitleLabel, subtitleTracks]);
+
+  // Apply subtitle selection + manual subtitle delay (0–15s)
   useEffect(() => {
     const v = video.current;
     if (!v) return;
-    for (const t of Array.from(v.textTracks)) if (t.kind !== "metadata") t.mode = sub === "vtt-0" && t.label === (subtitleLabel || "Subtitles") ? "showing" : "disabled";
+    const extTrackMap = new Map((subtitleTracks ?? []).map((t) => [`ext-${t.id}`, t]));
+    const activeExt = extTrackMap.get(sub);
+
+    const applyDelayToTrack = (track: TextTrack) => {
+      if (!track.cues || track.cues.length === 0) return;
+      const prevDelay = appliedSubDelayRef.current.get(track) ?? 0;
+      const delta = subDelaySec - prevDelay;
+      if (Math.abs(delta) < 0.01) return;
+      for (let i = 0; i < track.cues.length; i++) {
+        const cue = track.cues[i];
+        if (!cue) continue;
+        cue.startTime = Math.max(0, cue.startTime + delta);
+        cue.endTime = Math.max(cue.startTime + 0.1, cue.endTime + delta);
+      }
+      appliedSubDelayRef.current.set(track, subDelaySec);
+    };
+
+    const tracks = Array.from(v.textTracks);
+    const cleanups: Array<() => void> = [];
+    for (const t of tracks) {
+      if (t.kind === "metadata") continue;
+      const isSingleMatch = sub === "vtt-0" && t.label === (subtitleLabel || "Subtitles");
+      const isExtMatch = Boolean(activeExt && t.label === activeExt.label && (!activeExt.srclang || t.language === activeExt.srclang || !t.language));
+      if (isSingleMatch || isExtMatch) {
+        t.mode = "showing";
+        applyDelayToTrack(t);
+        const onCueChange = () => applyDelayToTrack(t);
+        t.addEventListener("cuechange", onCueChange);
+        cleanups.push(() => t.removeEventListener("cuechange", onCueChange));
+      } else {
+        t.mode = "disabled";
+      }
+    }
     if (hlsRef.current) {
       hlsRef.current.subtitleTrack = sub.startsWith("hls-") ? Number(sub.slice(4)) : -1;
       hlsRef.current.subtitleDisplay = sub.startsWith("hls-");
     }
-  }, [sub, subtitleLabel]);
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
+  }, [sub, subtitleLabel, subtitleTracks, subDelaySec]);
 
   useEffect(() => { if (hlsRef.current) hlsRef.current.currentLevel = Number(quality); }, [quality]);
   // Prevent free-preview speed-running (>1x playback rate)
@@ -1296,6 +1407,17 @@ export function VideoPlayer({
             }, 900 * mp4RetryCountRef.current);
             return;
           }
+          if (onSourceExpired && !sourceExpiredTriggeredRef.current) {
+            sourceExpiredTriggeredRef.current = true;
+            setRetrying(true);
+            setLoading(true);
+            void Promise.resolve(onSourceExpired()).catch(() => {
+              setLoading(false);
+              setRetrying(false);
+              setError("This video couldn't be loaded right now. Check your connection and retry.");
+            });
+            return;
+          }
           setLoading(false);
           setRetrying(false);
           setError("This video couldn't be loaded right now. Check your connection and retry.");
@@ -1344,6 +1466,16 @@ export function VideoPlayer({
         }}
       >
         {subtitleUrl && <track kind="subtitles" src={subtitleUrl} label={subtitleLabel || "Subtitles"} srcLang="en" />}
+        {subtitleTracks?.map((tr) => (
+          <track
+            key={tr.id}
+            kind="subtitles"
+            src={tr.src}
+            label={tr.label}
+            srcLang={tr.srclang}
+            default={tr.default}
+          />
+        ))}
       </video>
 
       {/* Initial loading skeleton screen (before first frame renders) & mid-playback buffering overlay */}
@@ -1568,13 +1700,19 @@ export function VideoPlayer({
         </div>
       )}
 
-      {ended && next && !locked && (
+      {ended && (next || nextHref) && !locked && (
         <div className="absolute bottom-24 left-3 right-3 z-20 animate-fade-up rounded-xl bg-surface/95 p-4 shadow-card sm:bottom-28 sm:left-auto sm:right-6 sm:max-w-xs">
           <p className="text-xs text-muted-foreground">Up next</p>
-          <p className="mb-3 truncate font-display text-xl sm:text-2xl">{next.label}</p>
-          <Link to="/watch/episode/$id" params={{ id: next.episodeId }} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto">
-            <SkipForward className="size-4" /> Play next episode
-          </Link>
+          <p className="mb-3 truncate font-display text-xl sm:text-2xl">{next?.label ?? nextHref?.label}</p>
+          {next ? (
+            <Link to="/watch/episode/$id" params={{ id: next.episodeId }} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto">
+              <SkipForward className="size-4" /> Play next episode
+            </Link>
+          ) : nextHref ? (
+            <Link to={nextHref.href} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto">
+              <SkipForward className="size-4" /> Play next episode
+            </Link>
+          ) : null}
         </div>
       )}
 
@@ -1594,11 +1732,30 @@ export function VideoPlayer({
           <ArrowLeft className="size-5 sm:size-6" />
         </button>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-xl leading-none text-white sm:text-2xl md:text-3xl">{title}</p>
+          <div className="flex items-center gap-2">
+            {isLive && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-white uppercase">
+                <span className="size-1.5 animate-pulse rounded-full bg-white" />
+                LIVE
+              </span>
+            )}
+            <p className="truncate font-display text-xl leading-none text-white sm:text-2xl md:text-3xl">{title}</p>
+          </div>
           {subtitle && <p className="truncate text-xs text-white/75 sm:text-sm">{subtitle}</p>}
         </div>
         {downloadTarget && !preview && (
           <DownloadButton {...downloadTarget} compact />
+        )}
+        {directDownload && !preview && (
+          <a
+            href={directDownload.url}
+            download={directDownload.filename}
+            rel="noopener noreferrer"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-white/20"
+          >
+            <Download className="size-4" />
+            <span className="hidden sm:inline">Download</span>
+          </a>
         )}
       </div>
 
@@ -1694,7 +1851,7 @@ export function VideoPlayer({
             </div>
           </div>
           <span className="ml-1 min-w-0 truncate text-xs tabular-nums text-white/80 md:text-sm">
-            {fmt(time)} / {fmt(duration)}
+            {isLive ? "LIVE" : `${fmt(time)} / ${fmt(duration)}`}
           </span>
 
           <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
@@ -1702,6 +1859,15 @@ export function VideoPlayer({
               <Link
                 to="/watch/episode/$id"
                 params={{ id: next.episodeId }}
+                aria-label="Next episode"
+                className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9"
+              >
+                <SkipForward className="size-5" />
+              </Link>
+            )}
+            {!next && nextHref && !isFreePreview && (
+              <Link
+                to={nextHref.href}
                 aria-label="Next episode"
                 className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9"
               >
@@ -1716,12 +1882,50 @@ export function VideoPlayer({
                 >
                   <Captions className="size-5" />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent container={wrap.current} align="end">
+                <DropdownMenuContent container={wrap.current} align="end" className="max-h-72 w-56 overflow-y-auto">
                   <DropdownMenuLabel>Subtitles</DropdownMenuLabel>
                   <DropdownMenuRadioGroup value={sub} onValueChange={setSub}>
                     <DropdownMenuRadioItem value="off">Off</DropdownMenuRadioItem>
                     {subs.map((s) => <DropdownMenuRadioItem key={s.id} value={s.id}>{s.label}</DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
+                  {sub !== "off" && (subtitleTracks?.length ?? 0) > 0 && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>Subtitle Delay ({subDelaySec}s)</DropdownMenuLabel>
+                      <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setSubDelaySec((d) => Math.max(0, Number((d - 0.5).toFixed(1))));
+                          }}
+                          className="rounded border border-border px-2 py-0.5 text-xs hover:bg-accent"
+                        >
+                          -0.5s
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setSubDelaySec(0);
+                          }}
+                          className="text-xs text-muted-foreground hover:text-foreground"
+                        >
+                          Reset
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setSubDelaySec((d) => Math.min(15, Number((d + 0.5).toFixed(1))));
+                          }}
+                          className="rounded border border-border px-2 py-0.5 text-xs hover:bg-accent"
+                        >
+                          +0.5s
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -1734,14 +1938,40 @@ export function VideoPlayer({
               </DropdownMenuTrigger>
               <DropdownMenuContent container={wrap.current} align="end" className="w-52">
                 <DropdownMenuLabel>Quality</DropdownMenuLabel>
-                <DropdownMenuRadioGroup value={quality} onValueChange={setQuality}>
-                  <DropdownMenuRadioItem value="-1">Auto</DropdownMenuRadioItem>
-                  {levels.map((l) => (
-                    <DropdownMenuRadioItem key={l.index} value={String(l.index)}>
-                      {l.height}p {l.height >= 720 ? "HD" : ""}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
+                {qualitySources && qualitySources.length > 0 && levels.length === 0 ? (
+                  <DropdownMenuRadioGroup
+                    value={activeQualitySource ?? qualitySources[0]!.url}
+                    onValueChange={(nextUrl) => {
+                      const v = video.current;
+                      if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
+                        lastKnownTimeRef.current = v.currentTime;
+                      }
+                      setSelectedExternalQualityUrl(nextUrl);
+                    }}
+                  >
+                    {qualitySources.map((q) => (
+                      <DropdownMenuRadioItem key={`${q.resolution}-${q.url}`} value={q.url}>
+                        <span className="flex w-full items-center justify-between gap-2">
+                          <span>{q.label}</span>
+                          {q.sizeMb ? (
+                            <span className="text-[10px] text-muted-foreground">
+                              {q.sizeMb >= 1024 ? `${(q.sizeMb / 1024).toFixed(1)} GB` : `${Math.round(q.sizeMb)} MB`}
+                            </span>
+                          ) : null}
+                        </span>
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                ) : (
+                  <DropdownMenuRadioGroup value={quality} onValueChange={setQuality}>
+                    <DropdownMenuRadioItem value="-1">Auto</DropdownMenuRadioItem>
+                    {levels.map((l) => (
+                      <DropdownMenuRadioItem key={l.index} value={String(l.index)}>
+                        {l.height}p {l.height >= 720 ? "HD" : ""}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                )}
                 {(audioTracks.length > 1 || (alternateAudioSources && alternateAudioSources.length > 0)) && (
                   <>
                     <DropdownMenuSeparator />

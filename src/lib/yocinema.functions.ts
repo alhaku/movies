@@ -18,7 +18,7 @@ export const getYocinemaDashboard = createServerFn({ method: "POST" })
     const { checkYocinemaConnection, getYocinemaTelemetry, yocinemaBaseUrl } = await import(
       "./yocinema.server"
     );
-    const { ensureYocinemaScheduler, verifyYocinemaDatabaseSchema } = await import(
+    const { ensureYocinemaScheduler, isYocinemaSyncRunning, verifyYocinemaDatabaseSchema } = await import(
       "./yocinema-sync.server"
     );
     const { diagnoseSupabaseConnection } = await import("./supabase-diagnostics.server");
@@ -62,6 +62,7 @@ export const getYocinemaDashboard = createServerFn({ method: "POST" })
         schemaReady: false,
         schemaError: schemaCheck.error,
         schemaCheck,
+        syncRunning: isYocinemaSyncRunning(),
         counts: {
           totalMovies: 0,
           importedMovies: 0,
@@ -97,29 +98,51 @@ export const getYocinemaDashboard = createServerFn({ method: "POST" })
       }
     }
 
-    const [moviesRes, seriesRes, seasonsRes, episodesRes, logsRes, errorLogsRes, configRes] =
-      await Promise.all([
-        supabaseAdmin.from("movies").select("id, yocinema_id"),
-        supabaseAdmin.from("series").select("id, yocinema_id"),
-        supabaseAdmin.from("seasons").select("id, yocinema_season_id"),
-        supabaseAdmin.from("episodes").select("id, yocinema_episode_id"),
-        supabaseAdmin
-          .from("yocinema_sync_logs")
-          .select("*")
-          .order("started_at", { ascending: false })
-          .limit(20),
-        supabaseAdmin
-          .from("yocinema_error_logs")
-          .select("*")
-          .order("occurred_at", { ascending: false })
-          .limit(30),
-        supabaseAdmin.from("yocinema_api_config").select("*").eq("id", "default").maybeSingle(),
-      ]);
-
-    const importedMovies = (moviesRes.data ?? []).filter((m) => !!m.yocinema_id).length;
-    const importedSeries = (seriesRes.data ?? []).filter((s) => !!s.yocinema_id).length;
-    const importedSeasons = (seasonsRes.data ?? []).filter((s) => !!s.yocinema_season_id).length;
-    const importedEpisodes = (episodesRes.data ?? []).filter((e) => !!e.yocinema_episode_id).length;
+    const [
+      totalMoviesRes,
+      importedMoviesRes,
+      totalSeriesRes,
+      importedSeriesRes,
+      importedSeasonsRes,
+      importedEpisodesRes,
+      logsRes,
+      errorLogsRes,
+      configRes,
+    ] = await Promise.all([
+      supabaseAdmin.from("movies").select("id", { count: "exact", head: true }),
+      supabaseAdmin
+        .from("movies")
+        .select("id", { count: "exact", head: true })
+        .not("yocinema_id", "is", null)
+        .neq("yocinema_id", ""),
+      supabaseAdmin.from("series").select("id", { count: "exact", head: true }),
+      supabaseAdmin
+        .from("series")
+        .select("id", { count: "exact", head: true })
+        .not("yocinema_id", "is", null)
+        .neq("yocinema_id", ""),
+      supabaseAdmin
+        .from("seasons")
+        .select("id", { count: "exact", head: true })
+        .not("yocinema_season_id", "is", null)
+        .neq("yocinema_season_id", ""),
+      supabaseAdmin
+        .from("episodes")
+        .select("id", { count: "exact", head: true })
+        .not("yocinema_episode_id", "is", null)
+        .neq("yocinema_episode_id", ""),
+      supabaseAdmin
+        .from("yocinema_sync_logs")
+        .select("*")
+        .order("started_at", { ascending: false })
+        .limit(20),
+      supabaseAdmin
+        .from("yocinema_error_logs")
+        .select("*")
+        .order("occurred_at", { ascending: false })
+        .limit(30),
+      supabaseAdmin.from("yocinema_api_config").select("*").eq("id", "default").maybeSingle(),
+    ]);
 
     return {
       connection,
@@ -129,13 +152,14 @@ export const getYocinemaDashboard = createServerFn({ method: "POST" })
       schemaReady: true,
       schemaError: null,
       schemaCheck,
+      syncRunning: isYocinemaSyncRunning(),
       counts: {
-        totalMovies: moviesRes.data?.length ?? 0,
-        importedMovies,
-        totalSeries: seriesRes.data?.length ?? 0,
-        importedSeries,
-        importedSeasons,
-        importedEpisodes,
+        totalMovies: totalMoviesRes.count ?? 0,
+        importedMovies: importedMoviesRes.count ?? 0,
+        totalSeries: totalSeriesRes.count ?? 0,
+        importedSeries: importedSeriesRes.count ?? 0,
+        importedSeasons: importedSeasonsRes.count ?? 0,
+        importedEpisodes: importedEpisodesRes.count ?? 0,
       },
       apiConfig: configRes.data ?? null,
       logs: logsRes.data ?? [],
@@ -143,18 +167,65 @@ export const getYocinemaDashboard = createServerFn({ method: "POST" })
     };
   });
 
-/** Admin: manually trigger a YOCINEMA catalogue synchronization (strictly verified against schema first). */
+/** Admin: manually trigger a YOCINEMA catalogue synchronization (runs multi-page syncs in background to avoid HTTP timeouts). */
 export const triggerYocinemaSync = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
-    z.object({ maxPages: z.number().int().min(1).max(100).optional() }).optional().parse(d),
+    z
+      .object({
+        maxPages: z.number().int().min(1).max(100).optional(),
+        mode: z.enum(["incremental", "full"]).optional(),
+        background: z.boolean().optional(),
+      })
+      .optional()
+      .parse(d),
   )
   .handler(async ({ data, context }) => {
     await assertAdmin(context);
-    const { syncYocinemaCatalog } = await import("./yocinema-sync.server");
-    return syncYocinemaCatalog({
-      triggerType: "manual",
+    const { startYocinemaSyncInBackground, syncYocinemaCatalog } = await import(
+      "./yocinema-sync.server"
+    );
+    const opts = {
+      triggerType: "manual" as const,
       ...(data?.maxPages !== undefined ? { maxPages: data.maxPages } : {}),
+      ...(data?.mode !== undefined ? { mode: data.mode } : {}),
+    };
+    const runInBackground = data?.background ?? data?.maxPages !== 1;
+    if (runInBackground) {
+      const started = startYocinemaSyncInBackground(opts);
+      return {
+        logId: "",
+        status: started.started || started.alreadyRunning ? ("started" as const) : ("failed" as const),
+        alreadyRunning: started.alreadyRunning,
+        moviesSynced: 0,
+        seriesSynced: 0,
+        seasonsSynced: 0,
+        episodesSynced: 0,
+        newlyAdded: 0,
+        errors: [] as string[],
+      };
+    }
+    return syncYocinemaCatalog(opts);
+  });
+
+/** Admin: verify live YOCINEMA API availability, delete all existing movies (and optionally series), and start a fresh full re-sync. */
+export const purgeAndResyncYocinemaCatalog = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        includeSeries: z.boolean().optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { purgeAllMoviesAndResync } = await import("./yocinema-sync.server");
+    return purgeAllMoviesAndResync({
+      triggerType: "manual",
+      includeSeries: data?.includeSeries ?? false,
+      background: true,
     });
   });
 

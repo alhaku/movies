@@ -2,19 +2,19 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
   Clapperboard,
-  FolderTree,
+  Film,
   Gift,
+  Globe,
   Home,
   LayoutDashboard,
   ListVideo,
   LogOut,
   Menu,
   MonitorSmartphone,
-  Radio,
   Search,
   Shield,
-  Smartphone,
   Tags,
+  Trophy,
   User,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -41,12 +41,12 @@ import { cn } from "@/lib/utils";
 
 const NAV = [
   { to: "/", label: "Home", icon: Home },
+  { to: "/originals", label: "Originals", icon: Globe },
+  { to: "/nollywood", label: "Nollywood", icon: Film },
+  { to: "/sports", label: "Sports", icon: Trophy },
   { to: "/movies", label: "Movies", icon: Clapperboard },
   { to: "/series", label: "Series", icon: ListVideo },
-  { to: "/categories", label: "Categories", icon: FolderTree },
-  { to: "/munowatch", label: "VJs & Stats", icon: Radio },
   { to: "/plans", label: "Plans", icon: Tags },
-  { to: "/app", label: "Android App", icon: Smartphone },
 ] as const;
 
 export function SiteHeader() {
