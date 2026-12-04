@@ -8,6 +8,7 @@ import {
   markCloudflareImageResizingFailed,
 } from "@/lib/cdn";
 import { formatDuration } from "@/lib/format";
+import { warmMovieStream } from "@/lib/stream-warm";
 import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { cn } from "@/lib/utils";
 
@@ -28,6 +29,23 @@ export const MovieCard = memo(function MovieCard({
 }) {
   const imgRef = useRef<HTMLImageElement>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const warmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleWarm = useCallback(() => {
+    if (!movie.yocinema_id && !movie.id) return;
+    if (warmTimerRef.current) clearTimeout(warmTimerRef.current);
+    warmTimerRef.current = setTimeout(() => {
+      warmTimerRef.current = null;
+      warmMovieStream(movie.id);
+    }, 180);
+  }, [movie.id, movie.yocinema_id]);
+
+  const cancelWarm = useCallback(() => {
+    if (warmTimerRef.current) {
+      clearTimeout(warmTimerRef.current);
+      warmTimerRef.current = null;
+    }
+  }, []);
 
   const candidates = useMemo(() => {
     const coverProxy = movie.yocinema_id
@@ -57,6 +75,7 @@ export const MovieCard = memo(function MovieCard({
   useEffect(() => {
     return () => {
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (warmTimerRef.current) clearTimeout(warmTimerRef.current);
     };
   }, []);
 
@@ -130,9 +149,21 @@ export const MovieCard = memo(function MovieCard({
       ref={cardRef}
       to="/movie/$slug"
       params={{ slug: movie.slug }}
-      onPointerEnter={() => rememberMoviePreview(movie)}
-      onPointerDown={() => rememberMoviePreview(movie)}
-      onFocus={() => rememberMoviePreview(movie)}
+      onPointerEnter={() => {
+        rememberMoviePreview(movie);
+        scheduleWarm();
+      }}
+      onPointerLeave={cancelWarm}
+      onPointerDown={() => {
+        rememberMoviePreview(movie);
+        cancelWarm();
+        warmMovieStream(movie.id);
+      }}
+      onFocus={() => {
+        rememberMoviePreview(movie);
+        scheduleWarm();
+      }}
+      onBlur={cancelWarm}
       className={cn(
         "group relative block aspect-[2/3] overflow-hidden rounded-xl bg-muted shadow-md outline-none ring-primary transition-transform duration-200 active:scale-[0.98] sm:hover:z-10 sm:hover:scale-[1.04] focus-visible:ring-2",
         className,

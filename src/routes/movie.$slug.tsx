@@ -80,11 +80,11 @@ function MovieDetails() {
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
 
-  // Pre-warm the server CDN redirect & browser TLS preconnect for signed-in users viewing this page
-  // (read-only; never exposes stream URLs or starts the 2-minute free-preview timer).
+  // Pre-warm the server CDN redirect & browser TLS preconnect as soon as the detail page mounts
+  // (read-only public warm endpoint; never exposes stream URLs or starts the 2-minute free-preview timer).
   useEffect(() => {
-    if (isAuthenticated && movie?.id) warmMovieStream(movie.id);
-  }, [isAuthenticated, movie?.id]);
+    if (movie?.id) warmMovieStream(movie.id);
+  }, [movie?.id]);
 
   if (isLoading && !movie) return <Spinner />;
   if (!movie) {

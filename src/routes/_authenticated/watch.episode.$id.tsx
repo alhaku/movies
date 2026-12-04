@@ -103,7 +103,7 @@ function WatchEpisode() {
     );
   }
 
-  if (ep.isLoading || stream.isLoading) {
+  if ((!ep.data && ep.isLoading) || stream.isLoading) {
     return (
       <PlayerLoading
         backdrop={ep.data?.thumbnail_url || ep.data?.series?.backdrop_url || ep.data?.series?.poster_url}

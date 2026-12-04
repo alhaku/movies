@@ -86,7 +86,7 @@ function WatchMovie() {
     );
   }
 
-  if (isLoading || stream.isLoading) {
+  if ((!movie && isLoading) || stream.isLoading) {
     return (
       <PlayerLoading
         backdrop={movie?.backdrop_url || movie?.poster_url}

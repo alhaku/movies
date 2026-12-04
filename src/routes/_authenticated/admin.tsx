@@ -7,6 +7,7 @@ import {
   FolderTree,
   Gauge,
   Gift,
+  Globe,
   Home,
   ListVideo,
   Menu,
@@ -73,7 +74,8 @@ const NAV = [
   { to: "/admin/referrals", label: "Referral Management", icon: Gift },
   { to: "/admin/devices", label: "Device Management", icon: MonitorSmartphone },
   { to: "/admin/munowatch", label: "Munowatch Auto-Sync", icon: Radio },
-  { to: "/admin/yocinema", label: "YOCINEMA API", icon: RefreshCw },
+  { to: "/admin/yocinema", label: "YOCINEMA (Translated)", icon: RefreshCw },
+  { to: "/admin/non-translated", label: "Non-Translated API", icon: Globe },
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 

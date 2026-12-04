@@ -727,9 +727,9 @@ export function extractSafePreconnectOrigin(rawUrl: string | null | undefined): 
 }
 
 /**
- * Resolves and caches the YoCinema Hop-1 video CDN redirect (`https://cdn.../m/...`) for 4 minutes.
+ * Resolves and caches the YoCinema Hop-1 video CDN redirect (`https://cdn.../m/...`) for 12 minutes.
  * Eliminates repeated 1.5–9s YoCinema API round-trips on every browser/ExoPlayer HTTP Range request.
- * Automatically falls back from `"translated"` to `"original"` (or vice versa) if the primary track is unavailable.
+ * Automatically falls back from `"translated"` to `"original"` (or vice versa) when the primary track is missing.
  */
 export async function resolveYocinemaPlayRedirect(params: {
   yocinemaId: string;
@@ -754,7 +754,8 @@ export async function resolveYocinemaPlayRedirect(params: {
     key,
     async () => {
       const apiKey = getApiKey();
-      for (const audio of candidateAudios) {
+      for (let i = 0; i < candidateAudios.length; i++) {
+        const audio = candidateAudios[i]!;
         const targetUrl =
           params.season != null && params.episode != null
             ? buildEpisodePlayUrl(params.yocinemaId, params.season, params.episode, audio)
@@ -774,7 +775,9 @@ export async function resolveYocinemaPlayRedirect(params: {
             },
             redirect: "manual",
           };
-          const attemptSignal = combineTimeoutSignal(undefined, 6_500);
+          // Give primary track 10s so cold Render.com responses finish on the first try instead of
+          // aborting early and forcing a second cold round-trip via the proxy fallback.
+          const attemptSignal = combineTimeoutSignal(undefined, i === 0 ? 10_000 : 6_000);
           if (attemptSignal) init.signal = attemptSignal;
 
           const res = await fetch(targetUrl, init);
@@ -795,15 +798,23 @@ export async function resolveYocinemaPlayRedirect(params: {
             // Upstream serves video directly without redirect
             return { cdnUrl: null, audioType: audio };
           }
+
+          // Only try the fallback audio track when the primary track is explicitly absent (400/404/410).
+          // On transient 5xx/429 server overload, hitting the same upstream again only doubles wait time.
+          if (res.status !== 400 && res.status !== 404 && res.status !== 410) {
+            break;
+          }
         } catch {
-          // Try fallback audio track
+          // Do not burn another full timeout on the exact same unreachable/slow host
+          break;
         }
       }
       return null;
     },
     {
-      // Signed CDN tokens stay valid for minutes; keep TTL conservative (4m) with no stale serving
-      ttlMs: 1000 * 60 * 4,
+      // Signed CDN tokens stay valid for minutes; /api/yocinema/play auto-invalidates on 401/403/404/410
+      // and VideoPlayer fails over seamlessly to the proxy if a cached URL ever expires early.
+      ttlMs: 1000 * 60 * 12,
       staleTtlMs: 0,
       estimateBytes: (val) => {
         const item = val as ResolvedYocinemaPlayTarget | null;

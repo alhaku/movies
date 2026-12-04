@@ -155,4 +155,78 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     );
     expect(friendlyAxisErrorMessage(429, "Rate limit")).toContain("Daily YoCinema API request limit");
   });
+
+  it("probes Non-Translated API endpoints for admin diagnostics and clears caches cleanly", async () => {
+    const { clearAxisCaches, getAxisAdminDashboard } = await import("./yocinema-axis.server");
+    const origFetch = globalThis.fetch;
+    const origKey = process.env["YOCINEMA_AXIS_API_KEY"];
+    process.env["YOCINEMA_AXIS_API_KEY"] = "axis-test-key";
+
+    try {
+      globalThis.fetch = (async (url: RequestInfo | URL) => {
+        const u = String(url);
+        if (u.endsWith("/api/home")) {
+          return new Response(
+            JSON.stringify({
+              banners: [{ title: "Hero", subjectId: "1", subjectType: 1, detailPath: "hero-1", hasResource: true }],
+              sections: [{ title: "Trending", type: "subjects", items: [{ title: "Film A", subjectId: "2", subjectType: 1, detailPath: "film-a", hasResource: true }] }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/browse?filters=true")) {
+          return new Response(
+            JSON.stringify({ genres: ["Action", "Drama"], countries: ["United States", "Nigeria"], years: ["2025"], sortOptions: ["Latest"] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/browse?") && u.includes("country=Nigeria")) {
+          return new Response(
+            JSON.stringify({
+              page: 1,
+              count: 2,
+              hasMore: true,
+              results: [
+                { title: "Naija 1", subjectId: "n1", subjectType: 1, detailPath: "naija-1", country: "Nigeria", hasResource: true },
+                { title: "Naija 2", subjectId: "n2", subjectType: 1, detailPath: "naija-2", country: "Nigeria", hasResource: true },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.endsWith("/api/sports/leagues")) {
+          return new Response(
+            JSON.stringify({ items: [{ id: "epl", name: "Premier League" }] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/sports/live")) {
+          return new Response(
+            JSON.stringify({ items: [], hasMore: false, nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const dash = await getAxisAdminDashboard({ freshProbe: true });
+      expect(dash.connection.configured).toBe(true);
+      expect(dash.connection.authenticated).toBe(true);
+      expect(dash.connection.keySource).toBe("YOCINEMA_AXIS_API_KEY");
+      expect(dash.endpoints).toHaveLength(5);
+      expect(dash.endpoints.every((e) => e.ok)).toBe(true);
+      expect(dash.counts.originalsItems).toBe(1);
+      expect(dash.counts.nollywoodItems).toBe(2);
+      expect(dash.counts.sportsLeagues).toBe(1);
+      expect(dash.cache.catalog.entries).toBeGreaterThan(0);
+
+      const afterClear = clearAxisCaches();
+      expect(afterClear.catalog.entries).toBe(0);
+      expect(afterClear.stream.entries).toBe(0);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
+      else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
+    }
+  });
 });

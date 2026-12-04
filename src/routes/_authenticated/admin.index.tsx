@@ -12,10 +12,11 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Clapperboard, DollarSign, Radio, RefreshCw, Shield, ShieldAlert, UserCheck, UserX, Users } from "lucide-react";
+import { Clapperboard, DollarSign, Globe, Radio, RefreshCw, Shield, ShieldAlert, UserCheck, UserX, Users } from "lucide-react";
 import { getAdminOverviewFn } from "@/lib/admin.functions";
 import { getMunowatchAdminDashboard } from "@/lib/munowatch.functions";
 import { getYocinemaDashboard } from "@/lib/yocinema.functions";
+import { getAxisAdminDashboardFn } from "@/lib/yocinema-axis.functions";
 import { formatDateTime, formatUGX } from "@/lib/format";
 import { Spinner } from "@/components/ms/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -45,8 +46,15 @@ function Stat({
 function Overview() {
   const fetchOverview = useServerFn(getAdminOverviewFn);
   const fetchYo = useServerFn(getYocinemaDashboard);
+  const fetchAxis = useServerFn(getAxisAdminDashboardFn);
   const fetchMuno = useServerFn(getMunowatchAdminDashboard);
   const yo = useQuery({ queryKey: ["admin-yocinema"], queryFn: () => fetchYo() });
+  const axis = useQuery({
+    queryKey: ["admin-non-translated"],
+    queryFn: () => fetchAxis(),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
   const muno = useQuery({ queryKey: ["admin-munowatch"], queryFn: () => fetchMuno() });
   const { data, isLoading } = useQuery({
     queryKey: ["admin-stats"],
@@ -97,13 +105,30 @@ function Overview() {
                 className={`size-2.5 shrink-0 rounded-full ${yo.data.connection.authenticated ? "bg-success" : "bg-warning"}`}
               />
               <span className="min-w-0 flex-1 break-words">
-                YOCINEMA: {yo.data.connection.authenticated ? "Connected" : "Key needed"} ·{" "}
+                Translated API: {yo.data.connection.authenticated ? "Connected" : "Key needed"} ·{" "}
                 {yo.data.counts.importedMovies} movies, {yo.data.counts.importedSeries} series
                 {lastLog?.finished_at ? ` · Last sync ${formatDateTime(lastLog.finished_at)}` : ""}
               </span>
               <Button asChild size="sm" variant="secondary" className="shrink-0">
                 <Link to="/admin/yocinema">
                   <RefreshCw className="size-3.5" /> Manage
+                </Link>
+              </Button>
+            </div>
+          )}
+          {axis.data?.connection && (
+            <div className="flex w-full flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs sm:w-auto sm:gap-3 sm:px-4 sm:text-sm">
+              <span
+                className={`size-2.5 shrink-0 rounded-full ${axis.data.connection.authenticated ? "bg-success" : "bg-warning"}`}
+              />
+              <span className="min-w-0 flex-1 break-words">
+                Non-Translated API: {axis.data.connection.authenticated ? "Connected" : "Check key"} ·{" "}
+                {axis.data.counts.originalsItems} originals, {axis.data.counts.nollywoodItems} Nollywood,{" "}
+                {axis.data.counts.sportsLiveMatches} live sports
+              </span>
+              <Button asChild size="sm" variant="secondary" className="shrink-0">
+                <Link to="/admin/non-translated">
+                  <Globe className="size-3.5" /> Manage
                 </Link>
               </Button>
             </div>

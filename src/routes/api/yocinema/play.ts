@@ -47,6 +47,32 @@ async function verifyCachedPaidEntitlement(userId: string): Promise<boolean> {
   return access.hasUnlimitedAccess;
 }
 
+// Short 5s cache for allowed free-preview Range probes (browsers issue 3–5 Range requests
+// in the first second to parse MP4 headers). Never caches denials, and bypasses caching
+// once <15s remain so the 2-minute cutoff stays strictly enforced.
+const previewEntitlementCache = new Map<string, { expiresAtMs: number }>();
+
+async function verifyCachedFreePreviewAllowed(userId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = previewEntitlementCache.get(userId);
+  if (cached && cached.expiresAtMs > now) return true;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const gate = await checkFreePreviewPlaybackAllowed(supabaseAdmin, userId);
+  if (!gate.allowed) {
+    previewEntitlementCache.delete(userId);
+    return false;
+  }
+  if (gate.remaining >= 15) {
+    if (previewEntitlementCache.size > 2000) {
+      previewEntitlementCache.clear();
+    }
+    previewEntitlementCache.set(userId, { expiresAtMs: now + 5_000 });
+  } else {
+    previewEntitlementCache.delete(userId);
+  }
+  return true;
+}
+
 export type PlaybackTicketPayload = {
   yocinemaId: string;
   season?: number | null;
@@ -170,9 +196,8 @@ async function handlePlay(request: Request): Promise<Response> {
   }
 
   if (payload.isFreePreview) {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const gate = await checkFreePreviewPlaybackAllowed(supabaseAdmin, payload.userId);
-    if (!gate.allowed) {
+    const allowed = await verifyCachedFreePreviewAllowed(payload.userId);
+    if (!allowed) {
       logSecurityEvent({
         event: "video.entitlement_denied",
         severity: "info",

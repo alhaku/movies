@@ -552,15 +552,16 @@ export function VideoPlayer({
       }
     };
 
-    // If a direct CDN URL stalls without even returning metadata for 4.5s, fail over seamlessly
+    // If a direct CDN URL stalls without even returning metadata for 8s, fail over seamlessly
     // to our signed server proxy URL (which automatically refreshes the CDN redirect).
+    // (Real HTTP 403/404/network errors still fail over instantaneously via onError.)
     if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
       stallTimer.current = window.setTimeout(() => {
         if (!cancelled && video.current && video.current.readyState < 1) {
           setRetrying(true);
           setUseFallback(true);
         }
-      }, 4_500);
+      }, 8_000);
     }
 
     if (isHls && !nativeHlsSupported) {
@@ -1322,8 +1323,8 @@ export function VideoPlayer({
         poster={poster}
         preload="auto"
         playsInline
-        // Legacy iOS Safari inline playback attribute
-        {...({ "webkit-playsinline": "true" } as Record<string, string>)}
+        // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
+        {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}
         crossOrigin={subtitleUrl ? "anonymous" : undefined}
         className="h-full w-full object-contain"
         onPointerDown={handleVideoPointerDown}

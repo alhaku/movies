@@ -2,6 +2,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type {
+  AxisAdminCacheStats,
+  AxisAdminDashboardData,
   AxisBrowseFilters,
   AxisBrowseResponse,
   AxisHomeResponse,
@@ -16,6 +18,8 @@ import type {
 } from "./yocinema-axis.server";
 
 export type {
+  AxisAdminCacheStats,
+  AxisAdminDashboardData,
   AxisBrowseFilters,
   AxisBrowseResponse,
   AxisHomeResponse,
@@ -586,4 +590,36 @@ export const getAxisSportsLivePlaybackFn = createServerFn({ method: "POST" })
         status: e.status,
       };
     }
+  });
+
+// ============================================================================
+// Admin Panel Server Functions (Non-Translated / Axis API)
+// ============================================================================
+
+export const getAxisAdminDashboardFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<AxisAdminDashboardData> => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const axis = await import("./yocinema-axis.server");
+    return axis.getAxisAdminDashboard({ freshProbe: false });
+  });
+
+export const testAxisAdminEndpointsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<AxisAdminDashboardData> => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const axis = await import("./yocinema-axis.server");
+    return axis.getAxisAdminDashboard({ freshProbe: true });
+  });
+
+export const clearAxisAdminCacheFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<{ ok: true; cache: AxisAdminCacheStats }> => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const axis = await import("./yocinema-axis.server");
+    const cache = axis.clearAxisCaches();
+    return { ok: true, cache };
   });

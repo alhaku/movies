@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -9,6 +9,7 @@ import {
   Clock,
   Database,
   Film,
+  Globe,
   ListVideo,
   RefreshCw,
   ServerCrash,
@@ -212,13 +213,21 @@ function AdminYocinema() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-3xl sm:text-5xl">YOCINEMA Integration</h1>
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-3xl sm:text-5xl">YOCINEMA (Translated API)</h1>
+            <Badge className="bg-primary/15 text-primary">VJ Catalogue</Badge>
+          </div>
           <p className="text-sm text-muted-foreground">
-            Manage catalogue synchronization, database schema verification, API health, rate limits, and error diagnostics.
+            Manage Translated (VJ) catalogue synchronization, database schema verification, API health, rate limits, and error diagnostics.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" asChild>
+            <Link to="/admin/non-translated">
+              <Globe className="size-3.5" /> Non-Translated API
+            </Link>
+          </Button>
           <Button variant="secondary" disabled={isFetching} onClick={() => refetch()}>
             <RefreshCw className={isFetching ? "animate-spin" : ""} /> Check Status
           </Button>

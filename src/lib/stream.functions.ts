@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import type { Database } from "@/integrations/supabase/types";
 import { HIDE_MUNOWATCH_CATALOG, isVisiblePublicCatalogRecord } from "./catalog";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
@@ -279,7 +280,7 @@ export const getStream = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
 
-    // Resolve slug or ID & published state in parallel with subscription & preview checks
+    // Resolve slug or ID & published state in parallel with subscription, preview, media_sources, and watch_history checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
     let moviePublished: boolean | null = null;
     let movieSlugFallback: string | null = "movieSlug" in data ? data.movieSlug : null;
@@ -291,45 +292,119 @@ export const getStream = createServerFn({ method: "POST" })
     const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
     const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
 
-    if ("movieSlug" in data || resolvedMovieId) {
-      const { data: movieMeta } = await supabaseAdmin
-        .from("movies")
-        .select("*")
-        .eq("movieSlug" in data ? "slug" : "id", "movieSlug" in data ? data.movieSlug : resolvedMovieId!)
-        .maybeSingle();
+    type SlimMovieMeta = {
+      id: string;
+      published: boolean | null;
+      slug: string | null;
+      yocinema_id: string | null;
+      munowatch_id?: string | null;
+      munowatch_series_code?: string | null;
+    };
+
+    type SlimEpisodeMeta = {
+      id: string;
+      season_number: number | null;
+      episode_number: number | null;
+      series: {
+        published?: boolean | null;
+        yocinema_id?: string | null;
+        munowatch_series_code?: string | null;
+      } | null;
+    };
+
+    const movieSelectCols = "id, published, slug, yocinema_id";
+    let movieMeta: SlimMovieMeta | null = null;
+    let epMeta: SlimEpisodeMeta | null = null;
+    type MediaSourceRow = Database["public"]["Tables"]["media_sources"]["Row"] & {
+      munowatch_movie_id?: string | null;
+      munowatch_series_code?: string | null;
+    };
+    let srcRes: { data: MediaSourceRow | null };
+    let historyRes: { data: { position_seconds?: number | null; duration_seconds?: number | null } | null };
+    let verification: Awaited<typeof accessPromise>;
+    let rawPreviewRemaining: number;
+
+    if (resolvedMovieId) {
+      // Fast path: movieId is already known — fire all 5 DB queries in a single parallel round-trip!
+      const [acc, prev, movieRes, mediaRes, histRes] = await Promise.all([
+        accessPromise,
+        previewPromise,
+        supabaseAdmin.from("movies").select(movieSelectCols).eq("id", resolvedMovieId).maybeSingle(),
+        supabaseAdmin.from("media_sources").select("*").eq("movie_id", resolvedMovieId).maybeSingle(),
+        supabaseAdmin
+          .from("watch_history")
+          .select("position_seconds, duration_seconds")
+          .eq("user_id", context.userId)
+          .eq("movie_id", resolvedMovieId)
+          .maybeSingle(),
+      ]);
+      verification = acc;
+      rawPreviewRemaining = prev;
+      movieMeta = (movieRes.data as SlimMovieMeta | null) ?? null;
+      srcRes = mediaRes;
+      historyRes = histRes;
       if (!movieMeta) {
         return { ok: false, reason: "not-found" };
       }
+    } else if ("movieSlug" in data) {
+      const { data: slugMovie } = await supabaseAdmin
+        .from("movies")
+        .select(movieSelectCols)
+        .eq("slug", data.movieSlug)
+        .maybeSingle();
+      if (!slugMovie) {
+        return { ok: false, reason: "not-found" };
+      }
+      movieMeta = slugMovie as SlimMovieMeta;
+      resolvedMovieId = movieMeta.id;
+      const [acc, prev, mediaRes, histRes] = await Promise.all([
+        accessPromise,
+        previewPromise,
+        supabaseAdmin.from("media_sources").select("*").eq("movie_id", resolvedMovieId).maybeSingle(),
+        supabaseAdmin
+          .from("watch_history")
+          .select("position_seconds, duration_seconds")
+          .eq("user_id", context.userId)
+          .eq("movie_id", resolvedMovieId)
+          .maybeSingle(),
+      ]);
+      verification = acc;
+      rawPreviewRemaining = prev;
+      srcRes = mediaRes;
+      historyRes = histRes;
+    } else {
+      // Episode path: load episode + parent series metadata in parallel with access, media_sources, and watch_history
+      const [acc, prev, epRes, mediaRes, histRes] = await Promise.all([
+        accessPromise,
+        previewPromise,
+        supabaseAdmin
+          .from("episodes")
+          .select("id, season_number, episode_number, series(published, yocinema_id)")
+          .eq("id", episodeId!)
+          .maybeSingle(),
+        supabaseAdmin.from("media_sources").select("*").eq("episode_id", episodeId!).maybeSingle(),
+        supabaseAdmin
+          .from("watch_history")
+          .select("position_seconds, duration_seconds")
+          .eq("user_id", context.userId)
+          .eq("episode_id", episodeId!)
+          .maybeSingle(),
+      ]);
+      verification = acc;
+      rawPreviewRemaining = prev;
+      epMeta = (epRes.data as SlimEpisodeMeta | null) ?? null;
+      srcRes = mediaRes;
+      historyRes = histRes;
+    }
+
+    if (movieMeta) {
       resolvedMovieId = movieMeta.id;
       moviePublished = movieMeta.published;
       movieSlugFallback = movieMeta.slug ?? movieSlugFallback;
       movieYocinemaFallback = movieMeta.yocinema_id ?? null;
-      const munoMeta = movieMeta as {
-        munowatch_id?: string | null;
-        munowatch_series_code?: string | null;
-      };
-      movieMunowatchFallback = munoMeta.munowatch_id ?? null;
-      movieMunowatchSeriesFallback = munoMeta.munowatch_series_code ?? null;
+      movieMunowatchFallback = movieMeta.munowatch_id ?? null;
+      movieMunowatchSeriesFallback = movieMeta.munowatch_series_code ?? null;
     }
-
-    const srcQuery = supabaseAdmin.from("media_sources").select("*");
-    const historyQuery = supabaseAdmin
-      .from("watch_history")
-      .select("position_seconds, duration_seconds")
-      .eq("user_id", context.userId);
-
-    const [verification, rawPreviewRemaining, srcRes, historyRes] = await Promise.all([
-      accessPromise,
-      previewPromise,
-      (resolvedMovieId
-        ? srcQuery.eq("movie_id", resolvedMovieId)
-        : srcQuery.eq("episode_id", episodeId!)
-      ).maybeSingle(),
-      (resolvedMovieId
-        ? historyQuery.eq("movie_id", resolvedMovieId)
-        : historyQuery.eq("episode_id", episodeId!)
-      ).maybeSingle(),
-    ]);
 
     const premium = verification.hasUnlimitedAccess;
     const isAdmin = verification.reason === "admin";
@@ -359,16 +434,11 @@ export const getStream = createServerFn({ method: "POST" })
         return { ok: false, reason: "not-found" };
       }
       if (episodeId) {
-        const { data: epPub } = await supabaseAdmin
-          .from("episodes")
-          .select("id, series(published, yocinema_id)")
-          .eq("id", episodeId)
-          .maybeSingle();
-        const seriesPub = epPub?.series as
-          | { published?: boolean; yocinema_id?: string | null }
+        const seriesPub = epMeta?.series as
+          | { published?: boolean | null; yocinema_id?: string | null }
           | null
           | undefined;
-        if (!epPub || seriesPub?.published === false || !isVisiblePublicCatalogRecord(seriesPub)) {
+        if (!epMeta || seriesPub?.published === false || !isVisiblePublicCatalogRecord(seriesPub)) {
           const { logSecurityEvent } = await import("./security-log.server");
           logSecurityEvent({
             event: "video.entitlement_denied",
@@ -460,26 +530,12 @@ export const getStream = createServerFn({ method: "POST" })
 
     if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId && !yocinemaMovieId) {
       yocinemaMovieId = movieYocinemaFallback ?? null;
-      if (!yocinemaMovieId && resolvedMovieId) {
-        const { data: movieRow } = await supabaseAdmin
-          .from("movies")
-          .select("yocinema_id")
-          .eq("id", resolvedMovieId)
-          .maybeSingle();
-        if (movieRow?.yocinema_id) {
-          yocinemaMovieId = movieRow.yocinema_id;
-        }
-      } else if (!yocinemaMovieId && episodeId) {
-        const { data: epRow } = await supabaseAdmin
-          .from("episodes")
-          .select("season_number, episode_number, series(yocinema_id)")
-          .eq("id", episodeId)
-          .maybeSingle();
-        const seriesMeta = epRow?.series as { yocinema_id?: string | null } | null | undefined;
+      if (!yocinemaMovieId && episodeId) {
+        const seriesMeta = epMeta?.series as { yocinema_id?: string | null } | null | undefined;
         if (seriesMeta?.yocinema_id) {
           yocinemaMovieId = seriesMeta.yocinema_id;
-          yocinemaSeason = epRow?.season_number ?? 1;
-          yocinemaEpisode = epRow?.episode_number ?? 1;
+          yocinemaSeason = epMeta?.season_number ?? 1;
+          yocinemaEpisode = epMeta?.episode_number ?? 1;
         }
       }
     }
@@ -527,7 +583,8 @@ export const getStream = createServerFn({ method: "POST" })
       fallbackUrl = signedHls ? embedUrl : null;
     } else if (hasBunnyCdnFallback && src?.bunny_video_id && bunnyCfg.cdnHostname) {
       provider = "bunny";
-      bunnyVideoId = src.bunny_video_id.trim();
+      const trimmedBunnyId = src.bunny_video_id.trim();
+      bunnyVideoId = trimmedBunnyId;
       const ttlSeconds = premium
         ? PAID_SIGNED_URL_TTL_SECONDS
         : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
@@ -535,11 +592,11 @@ export const getStream = createServerFn({ method: "POST" })
       url =
         buildBunnySignedCdnUrl({
           cdnHostname: bunnyCfg.cdnHostname,
-          videoId: bunnyVideoId,
+          videoId: trimmedBunnyId,
           fileName: "playlist.m3u8",
           tokenAuthKey: bunnyCfg.tokenAuthKey,
           expiresUnixSec,
-        }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
+        }) ?? `https://${bunnyCfg.cdnHostname}/${trimmedBunnyId}/playlist.m3u8`;
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
       const ticketTtl = premium

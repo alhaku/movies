@@ -19,7 +19,7 @@ export const AXIS_CACHE_TTLS = {
   detailsMs: 30 * 60_000,
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
-  streamMs: 60_000,
+  streamMs: 5 * 60_000,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
@@ -266,6 +266,55 @@ const axisStreamCache = new ServerSwrCache({
   allowDistributed: false,
 });
 
+export type AxisErrorLogEntry = {
+  timestamp: string;
+  endpoint: string;
+  status: number;
+  message: string;
+  code?: string;
+};
+
+export type AxisTelemetrySnapshot = {
+  totalRequests: number;
+  failedRequests: number;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+  lastLatencyMs: number | null;
+  recentErrors: AxisErrorLogEntry[];
+};
+
+const axisTelemetry: AxisTelemetrySnapshot = {
+  totalRequests: 0,
+  failedRequests: 0,
+  lastSuccessAt: null,
+  lastErrorAt: null,
+  lastLatencyMs: null,
+  recentErrors: [],
+};
+
+function recordAxisSuccess(latencyMs: number) {
+  axisTelemetry.totalRequests++;
+  axisTelemetry.lastSuccessAt = new Date().toISOString();
+  axisTelemetry.lastLatencyMs = Math.max(0, Math.round(latencyMs));
+}
+
+function recordAxisError(endpoint: string, status: number, message: string, code?: string) {
+  axisTelemetry.totalRequests++;
+  axisTelemetry.failedRequests++;
+  const timestamp = new Date().toISOString();
+  axisTelemetry.lastErrorAt = timestamp;
+  axisTelemetry.recentErrors.unshift({
+    timestamp,
+    endpoint,
+    status,
+    message,
+    ...(code ? { code } : {}),
+  });
+  if (axisTelemetry.recentErrors.length > 30) {
+    axisTelemetry.recentErrors.length = 30;
+  }
+}
+
 export function yocinemaAxisBaseUrl(): string {
   const raw = getServerEnv("YOCINEMA_AXIS_API_BASE_URL") || "";
   const match = raw.match(/https?:\/\/[^\s"'<>]+/i);
@@ -436,6 +485,7 @@ async function axisFetchJson<T>(
     attempt++;
     let res: Response;
     let body: unknown = null;
+    const startedAt = Date.now();
     try {
       const init: RequestInit = {
         method: "GET",
@@ -464,10 +514,12 @@ async function axisFetchJson<T>(
       }
       const msg =
         err instanceof Error ? err.message : "Network error reaching YoCinema API";
+      recordAxisError(path, 504, msg, "NETWORK_TIMEOUT");
       throw new YocinemaAxisError(msg, 504, "NETWORK_TIMEOUT");
     }
 
     if (res.ok) {
+      recordAxisSuccess(Date.now() - startedAt);
       return body as T;
     }
 
@@ -485,8 +537,10 @@ async function axisFetchJson<T>(
       continue;
     }
 
+    const friendly = friendlyAxisErrorMessage(res.status, parsedErr.message);
+    recordAxisError(path, res.status, friendly, parsedErr.code);
     throw new YocinemaAxisError(
-      friendlyAxisErrorMessage(res.status, parsedErr.message),
+      friendly,
       res.status,
       parsedErr.code,
       retryAfterSec,
@@ -1353,4 +1407,304 @@ export async function getAxisSportsEvent(
     },
     { ttlMs: AXIS_CACHE_TTLS.sportsEventMs, staleTtlMs: 0 },
   );
+}
+
+// ============================================================================
+// Admin Diagnostics, Live Endpoint Probes & Cache Controls
+// ============================================================================
+
+export type AxisEndpointProbeResult = {
+  id: string;
+  label: string;
+  endpoint: string;
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  summary: string;
+  error?: string;
+};
+
+export type AxisAdminCacheStats = {
+  catalog: ReturnType<ServerSwrCache["getStats"]>;
+  stream: ReturnType<ServerSwrCache["getStats"]>;
+  ttls: typeof AXIS_CACHE_TTLS;
+};
+
+export type AxisAdminDashboardData = {
+  connection: {
+    configured: boolean;
+    reachable: boolean;
+    authenticated: boolean;
+    baseUrl: string;
+    keySource: "YOCINEMA_AXIS_API_KEY" | "YOCINEMA_API_KEY" | "none";
+    message: string;
+    checkedAt: string;
+    latencyMs: number | null;
+  };
+  counts: {
+    originalsBanners: number;
+    originalsSections: number;
+    originalsItems: number;
+    nollywoodBanners: number;
+    nollywoodSections: number;
+    nollywoodItems: number;
+    sportsLeagues: number;
+    sportsLiveMatches: number;
+    genres: number;
+    countries: number;
+  };
+  endpoints: AxisEndpointProbeResult[];
+  cache: AxisAdminCacheStats;
+  telemetry: AxisTelemetrySnapshot;
+  allowedMediaHosts: string[];
+};
+
+export function getAxisCacheStats(): AxisAdminCacheStats {
+  return {
+    catalog: axisCatalogCache.getStats(),
+    stream: axisStreamCache.getStats(),
+    ttls: AXIS_CACHE_TTLS,
+  };
+}
+
+export function getAxisTelemetrySnapshot(): AxisTelemetrySnapshot {
+  return {
+    ...axisTelemetry,
+    recentErrors: [...axisTelemetry.recentErrors],
+  };
+}
+
+export function clearAxisCaches(): AxisAdminCacheStats {
+  axisCatalogCache.clear();
+  axisStreamCache.clear();
+  return getAxisCacheStats();
+}
+
+async function runSingleAxisProbe<T>(
+  id: string,
+  label: string,
+  endpoint: string,
+  loader: () => Promise<T>,
+  summarize: (data: T) => string,
+): Promise<{ probe: AxisEndpointProbeResult; data: T | null }> {
+  const startedAt = Date.now();
+  try {
+    const data = await loader();
+    return {
+      data,
+      probe: {
+        id,
+        label,
+        endpoint,
+        ok: true,
+        status: 200,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        summary: summarize(data),
+      },
+    };
+  } catch (err) {
+    const status =
+      err instanceof YocinemaAxisError
+        ? err.status
+        : err && typeof err === "object" && "status" in err
+          ? Number((err as { status: unknown }).status) || 500
+          : 500;
+    const message = err instanceof Error ? err.message : "Request failed";
+    return {
+      data: null,
+      probe: {
+        id,
+        label,
+        endpoint,
+        ok: false,
+        status,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        summary: "Unavailable",
+        error: message,
+      },
+    };
+  }
+}
+
+export async function getAxisAdminDashboard(
+  options: { freshProbe?: boolean } = {},
+): Promise<AxisAdminDashboardData> {
+  const baseUrl = yocinemaAxisBaseUrl();
+  const hasDedicatedKey = Boolean(getServerEnv("YOCINEMA_AXIS_API_KEY")?.trim());
+  const hasSharedKey = Boolean(getServerEnv("YOCINEMA_API_KEY")?.trim());
+  const keySource: AxisAdminDashboardData["connection"]["keySource"] = hasDedicatedKey
+    ? "YOCINEMA_AXIS_API_KEY"
+    : hasSharedKey
+      ? "YOCINEMA_API_KEY"
+      : "none";
+  const configured = isYocinemaAxisConfigured();
+  const checkedAt = new Date().toISOString();
+
+  if (!configured) {
+    return {
+      connection: {
+        configured: false,
+        reachable: false,
+        authenticated: false,
+        baseUrl,
+        keySource,
+        message: "YOCINEMA_AXIS_API_KEY (or shared YOCINEMA_API_KEY) is not configured in server secrets.",
+        checkedAt,
+        latencyMs: null,
+      },
+      counts: {
+        originalsBanners: 0,
+        originalsSections: 0,
+        originalsItems: 0,
+        nollywoodBanners: 0,
+        nollywoodSections: 0,
+        nollywoodItems: 0,
+        sportsLeagues: 0,
+        sportsLiveMatches: 0,
+        genres: 0,
+        countries: 0,
+      },
+      endpoints: [],
+      cache: getAxisCacheStats(),
+      telemetry: getAxisTelemetrySnapshot(),
+      allowedMediaHosts: [...AXIS_ALLOWED_MEDIA_SUFFIXES],
+    };
+  }
+
+  const fresh = Boolean(options.freshProbe);
+
+  const [homeProbe, nigeriaProbe, filtersProbe, leaguesProbe, sportsLiveProbe] = await Promise.all([
+    runSingleAxisProbe(
+      "originals-home",
+      "Originals / Non-Translated Home",
+      "/api/home",
+      async () => {
+        if (fresh) {
+          axisCatalogCache.invalidate("home:v1");
+        }
+        return getAxisHome();
+      },
+      (d) => `${d.banners.length} banners · ${d.sections.length} sections`,
+    ),
+    runSingleAxisProbe(
+      "nollywood-browse",
+      "Nollywood / Nigerian Cinema Feed",
+      "/api/browse?country=Nigeria&sort=Hottest",
+      async () => {
+        if (fresh) {
+          axisCatalogCache.invalidatePrefix("browse:v1:nigeria:");
+        }
+        const res = await browseAxis({
+          country: "Nigeria",
+          sort: "Hottest",
+          page: 1,
+          limit: 20,
+          feedMode: "nigeria",
+        });
+        return {
+          banners: res.results.filter((r) => Boolean(r.bannerImage || r.cover)).length,
+          sections: 1,
+          items: res.results.length,
+        };
+      },
+      (d) => `${d.items} playable Nigerian titles on page 1`,
+    ),
+    runSingleAxisProbe(
+      "browse-filters",
+      "Browse Filters (Genres & Countries)",
+      "/api/browse?filters=true",
+      async () => {
+        if (fresh) {
+          axisCatalogCache.invalidate("filters:v1");
+        }
+        return getAxisFilters();
+      },
+      (d) => `${d.genres.length} genres · ${d.countries.length} countries`,
+    ),
+    runSingleAxisProbe(
+      "sports-leagues",
+      "Sports Leagues",
+      "/api/sports/leagues",
+      async () => {
+        if (fresh) {
+          axisCatalogCache.invalidate("sports:leagues:v1");
+        }
+        return getAxisSportsLeagues();
+      },
+      (d) => `${d.length} leagues`,
+    ),
+    runSingleAxisProbe(
+      "sports-live",
+      "Live Sports Feed",
+      "/api/sports/live",
+      async () => {
+        if (fresh) {
+          axisCatalogCache.invalidate("sports:live:v1:all");
+        }
+        return getAxisSportsLiveAll();
+      },
+      (d) => `${d.length} live matches`,
+    ),
+  ]);
+
+  const endpoints = [
+    homeProbe.probe,
+    nigeriaProbe.probe,
+    filtersProbe.probe,
+    leaguesProbe.probe,
+    sportsLiveProbe.probe,
+  ];
+  const succeeded = endpoints.filter((e) => e.ok);
+  const authFailure = endpoints.find((e) => e.status === 401 || e.status === 403);
+  const rateLimited = endpoints.find((e) => e.status === 429);
+  const reachable = succeeded.length > 0 || Boolean(authFailure || rateLimited);
+  const authenticated = succeeded.length > 0 && !authFailure;
+
+  const avgLatency =
+    succeeded.length > 0
+      ? Math.round(succeeded.reduce((acc, e) => acc + e.latencyMs, 0) / succeeded.length)
+      : null;
+
+  let message = `Connected — ${succeeded.length}/${endpoints.length} endpoints healthy`;
+  if (authFailure) {
+    message = authFailure.error || `Authentication failed (HTTP ${authFailure.status})`;
+  } else if (rateLimited) {
+    message = rateLimited.error || "Daily API rate limit reached (HTTP 429)";
+  } else if (succeeded.length === 0) {
+    message = endpoints[0]?.error || "Unable to reach YoCinema Non-Translated API.";
+  }
+
+  const originalsItems = (homeProbe.data?.sections ?? []).reduce(
+    (sum, s) => sum + (Array.isArray(s.items) ? s.items.length : 0),
+    0,
+  );
+
+  return {
+    connection: {
+      configured,
+      reachable,
+      authenticated,
+      baseUrl,
+      keySource,
+      message,
+      checkedAt,
+      latencyMs: avgLatency,
+    },
+    counts: {
+      originalsBanners: homeProbe.data?.banners.length ?? 0,
+      originalsSections: homeProbe.data?.sections.length ?? 0,
+      originalsItems,
+      nollywoodBanners: nigeriaProbe.data?.banners ?? 0,
+      nollywoodSections: nigeriaProbe.data?.sections ?? 0,
+      nollywoodItems: nigeriaProbe.data?.items ?? 0,
+      sportsLeagues: leaguesProbe.data?.length ?? 0,
+      sportsLiveMatches: sportsLiveProbe.data?.length ?? 0,
+      genres: filtersProbe.data?.genres.length ?? 0,
+      countries: filtersProbe.data?.countries.length ?? 0,
+    },
+    endpoints,
+    cache: getAxisCacheStats(),
+    telemetry: getAxisTelemetrySnapshot(),
+    allowedMediaHosts: [...AXIS_ALLOWED_MEDIA_SUFFIXES],
+  };
 }

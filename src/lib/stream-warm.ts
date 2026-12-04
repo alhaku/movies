@@ -7,7 +7,7 @@
 import type Hls from "hls.js";
 import { warmStreamSource } from "./stream.functions";
 
-const WARM_TTL_MS = 1000 * 60 * 10; // 10 min (safely within 15m server playUrlCache TTL)
+const WARM_TTL_MS = 1000 * 60 * 8; // 8 min (strictly within 12m server playUrlCache TTL)
 const MAX_WARMED_KEYS = 100;
 
 const warmedTargets = new Map<string, number>();
