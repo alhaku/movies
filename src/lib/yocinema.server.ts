@@ -812,10 +812,10 @@ export async function resolveYocinemaPlayRedirect(params: {
       return null;
     },
     {
-      // Signed CDN tokens stay valid for minutes; /api/yocinema/play auto-invalidates on 401/403/404/410
-      // and VideoPlayer fails over seamlessly to the proxy if a cached URL ever expires early.
-      ttlMs: 1000 * 60 * 12,
-      staleTtlMs: 0,
+      // Signed CDN links stay valid for hours; 30m fresh + 60m background SWR eliminates repeated 4-7s
+      // Hop-1 stalls while /api/yocinema/play + VideoPlayer auto-refresh on 401/403/404/410 expiry.
+      ttlMs: 1000 * 60 * 30,
+      staleTtlMs: 1000 * 60 * 60,
       estimateBytes: (val) => {
         const item = val as ResolvedYocinemaPlayTarget | null;
         return item?.cdnUrl ? item.cdnUrl.length * 2 + 128 : 128;
@@ -828,6 +828,50 @@ export async function resolveYocinemaPlayRedirect(params: {
     playUrlCache.invalidate(key);
   }
   return resolved;
+}
+
+const YOCINEMA_WARMUP_INTERVAL_MS = 1000 * 60 * 6; // 6 min — keeps Render.com upstream awake & top movies hot
+let lastYocinemaWarmupAt = 0;
+let yocinemaWarmupInFlight = false;
+
+/**
+ * Non-blocking server background keep-alive & Hop-1 CDN redirect pre-warmer for featured/trending movies.
+ * Prevents Render.com cold-start stalls (20–100s) and ensures top movies resolve in <1ms on Watch click.
+ */
+export function scheduleYocinemaWarmup(yocinemaIds: string[]): void {
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (isWorkersRuntime || process.env["VITEST"] || !yocinemaConfigured()) return;
+
+  const now = Date.now();
+  if (yocinemaWarmupInFlight || now - lastYocinemaWarmupAt < YOCINEMA_WARMUP_INTERVAL_MS) return;
+
+  const uniqueIds = Array.from(
+    new Set(yocinemaIds.map((id) => id.trim()).filter(Boolean)),
+  ).slice(0, 8);
+  if (uniqueIds.length === 0) return;
+
+  lastYocinemaWarmupAt = now;
+  yocinemaWarmupInFlight = true;
+
+  void (async () => {
+    try {
+      // Bounded concurrency = 2 so we populate playUrlCache quickly without spiking upstream rate limits
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < uniqueIds.length) {
+          const id = uniqueIds[cursor++]!;
+          await resolveYocinemaPlayRedirect({
+            yocinemaId: id,
+            audioType: "translated",
+          }).catch(() => null);
+        }
+      };
+      await Promise.all([worker(), worker()]);
+    } finally {
+      yocinemaWarmupInFlight = false;
+    }
+  })();
 }
 
 /** Fetches a protected YOCINEMA asset (image/media), attaching X-API-Key on the first hop and following 302/307 redirects cleanly. */

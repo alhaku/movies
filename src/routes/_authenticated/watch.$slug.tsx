@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { getMoviePreview, movieQuery } from "@/lib/catalog";
 import { toCdnAssetUrl } from "@/lib/cdn";
+import { preconnectKnownVideoCdn } from "@/lib/stream-warm";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import {
   buildAuthRedirectSearch,
@@ -33,6 +34,9 @@ function WatchMovie() {
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
   const authRedirectedRef = useRef(false);
+  useEffect(() => {
+    preconnectKnownVideoCdn();
+  }, []);
   const { data: movie, isLoading } = useQuery({
     ...movieQuery(slug),
     placeholderData: () => getMoviePreview(slug),

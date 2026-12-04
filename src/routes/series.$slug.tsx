@@ -87,8 +87,8 @@ function SeriesDetails() {
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
 
   useEffect(() => {
-    if (isAuthenticated && primaryEpisode?.id) warmEpisodeStream(primaryEpisode.id);
-  }, [isAuthenticated, primaryEpisode?.id]);
+    if (primaryEpisode?.id) warmEpisodeStream(primaryEpisode.id);
+  }, [primaryEpisode?.id]);
 
   if (isLoading && !s) return <Spinner />;
   if (!s) {

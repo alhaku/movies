@@ -6,9 +6,11 @@
 // Never starts the 2-minute free-preview timer and never receives or exposes playable URLs before auth.
 import type Hls from "hls.js";
 import { warmStreamSource } from "./stream.functions";
+import { warmAxisStreamFn } from "./yocinema-axis.functions";
 
-const WARM_TTL_MS = 1000 * 60 * 8; // 8 min (strictly within 12m server playUrlCache TTL)
+const WARM_TTL_MS = 1000 * 60 * 20; // 20 min (strictly within 30m fresh / 90m SWR server playUrlCache TTL)
 const MAX_WARMED_KEYS = 100;
+const KNOWN_VIDEO_CDN_ORIGIN = "https://cdn.jeliostarrdev.qzz.io";
 
 const warmedTargets = new Map<string, number>();
 const preconnectedOrigins = new Set<string>();
@@ -67,6 +69,11 @@ export function preconnectMediaOrigin(
   }
 }
 
+/** Pre-opens DNS + TCP + TLS to the primary YoCinema video CDN before stream resolution completes. */
+export function preconnectKnownVideoCdn(): void {
+  preconnectMediaOrigin(KNOWN_VIDEO_CDN_ORIGIN);
+}
+
 function shouldWarm(key: string): boolean {
   const now = Date.now();
   const expiresAt = warmedTargets.get(key);
@@ -84,6 +91,7 @@ function runWarm(
   payload: { movieId: string } | { episodeId: string },
 ): void {
   if (typeof window === "undefined") return;
+  preconnectKnownVideoCdn();
   if (!shouldWarm(key)) return;
 
   void warmStreamSource({ data: payload })
@@ -111,6 +119,42 @@ export function warmMovieStream(movieId: string | null | undefined): void {
 export function warmEpisodeStream(episodeId: string | null | undefined): void {
   if (!episodeId || !UUID_RE.test(episodeId)) return;
   runWarm(`episode:${episodeId}`, { episodeId });
+}
+
+/** Pre-warms a Non-Translated / Nollywood (Axis) stream on detail view so clicking Watch starts immediately. */
+export function warmAxisStream(params: {
+  detailPath: string | null | undefined;
+  type: "movie" | "tv";
+  season?: number | undefined;
+  episode?: number | undefined;
+}): void {
+  if (typeof window === "undefined") return;
+  const cleanPath = params.detailPath?.trim();
+  if (!cleanPath) return;
+  preconnectKnownVideoCdn();
+  const key =
+    params.type === "tv"
+      ? `axis:tv:${cleanPath}:s${params.season ?? 1}e${params.episode ?? 1}`
+      : `axis:movie:${cleanPath}`;
+  if (!shouldWarm(key)) return;
+
+  void warmAxisStreamFn({
+    data: {
+      detailPath: cleanPath,
+      type: params.type,
+      ...(params.type === "tv"
+        ? { season: params.season ?? 1, episode: params.episode ?? 1 }
+        : {}),
+    },
+  })
+    .then((res) => {
+      if (res?.preconnectOrigin) {
+        preconnectMediaOrigin(res.preconnectOrigin);
+      }
+    })
+    .catch(() => {
+      warmedTargets.delete(key);
+    });
 }
 
 /** Exposed for unit tests to reset in-memory client warm tracking cleanly. */

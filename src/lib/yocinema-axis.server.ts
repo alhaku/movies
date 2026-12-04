@@ -19,7 +19,7 @@ export const AXIS_CACHE_TTLS = {
   detailsMs: 30 * 60_000,
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
-  streamMs: 5 * 60_000,
+  streamMs: 15 * 60_000,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
@@ -1211,7 +1211,7 @@ export async function getAxisStream(params: {
         best_free: bestFree,
       };
     },
-    { ttlMs: AXIS_CACHE_TTLS.streamMs, staleTtlMs: 0 },
+    { ttlMs: AXIS_CACHE_TTLS.streamMs, staleTtlMs: 15 * 60_000 },
   );
 }
 

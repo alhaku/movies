@@ -125,6 +125,21 @@ function buildTargetUrl(payload: PlaybackTicketPayload, audioType: "translated" 
     : buildPlayUrl(payload.yocinemaId, audioType);
 }
 
+// Cap open-ended browser Range probes (e.g. `bytes=0-` on a 2.3GB MP4 whose moov atom is at EOF)
+// so Node.js streams fast 2MB/6MB 206 chunks (~160ms) instead of buffering and aborting multi-GB transfers.
+const INITIAL_RANGE_CAP_BYTES = 2 * 1024 * 1024; // 2 MB for initial probe at byte 0
+const STREAM_RANGE_CAP_BYTES = 6 * 1024 * 1024; // 6 MB for subsequent open-ended playback slices
+
+function capOpenEndedRangeHeader(range: string | null): { header: string | null; capped: boolean } {
+  if (!range) return { header: null, capped: false };
+  const match = /^bytes=(\d+)-$/i.exec(range.trim());
+  if (!match?.[1]) return { header: range, capped: false };
+  const start = Number(match[1]);
+  if (!Number.isFinite(start) || start < 0) return { header: range, capped: false };
+  const span = start === 0 ? INITIAL_RANGE_CAP_BYTES : STREAM_RANGE_CAP_BYTES;
+  return { header: `bytes=${start}-${start + span - 1}`, capped: true };
+}
+
 async function fetchDirectCdnVideo(
   cdnUrl: string,
   extraHeaders: Record<string, string>,
@@ -235,10 +250,12 @@ async function handlePlay(request: Request): Promise<Response> {
     }
   }
 
-  const extraHeaders: Record<string, string> = {};
-  const range = request.headers.get("range");
-  if (range) extraHeaders["Range"] = range;
+  const rawRange = request.headers.get("range");
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
+  const rangeDecision =
+    reqMethod === "GET" ? capOpenEndedRangeHeader(rawRange) : { header: rawRange, capped: false };
+  const extraHeaders: Record<string, string> = {};
+  if (rangeDecision.header) extraHeaders["Range"] = rangeDecision.header;
 
   try {
     let upstream: Response | null = null;
@@ -246,7 +263,14 @@ async function handlePlay(request: Request): Promise<Response> {
 
     // Fast path: stream directly from the cached Hop-1 CDN URL (~160-260ms, zero YoCinema API hop!)
     if (resolvedTarget?.cdnUrl) {
-      let res = await fetchDirectCdnVideo(resolvedTarget.cdnUrl, extraHeaders, request.signal, reqMethod);
+      let activeCdnUrl = resolvedTarget.cdnUrl;
+      let res = await fetchDirectCdnVideo(activeCdnUrl, extraHeaders, request.signal, reqMethod);
+      // If a small file/playlist rejects the capped end byte with 416, retry once with original Range
+      if (res.status === 416 && rangeDecision.capped) {
+        await res.body?.cancel().catch(() => {});
+        const uncappedHeaders: Record<string, string> = rawRange ? { Range: rawRange } : {};
+        res = await fetchDirectCdnVideo(activeCdnUrl, uncappedHeaders, request.signal, reqMethod);
+      }
       // If cached signed CDN token expired (401/403/404/410), invalidate and refresh Hop-1 once
       if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
         await res.body?.cancel().catch(() => {});
@@ -265,7 +289,8 @@ async function handlePlay(request: Request): Promise<Response> {
           forceRefresh: true,
         });
         if (refreshed?.cdnUrl) {
-          res = await fetchDirectCdnVideo(refreshed.cdnUrl, extraHeaders, request.signal, reqMethod);
+          activeCdnUrl = refreshed.cdnUrl;
+          res = await fetchDirectCdnVideo(activeCdnUrl, extraHeaders, request.signal, reqMethod);
         }
       }
       if ((res.ok || res.status === 206) && isPlayableVideoContentType(res.headers.get("content-type"))) {

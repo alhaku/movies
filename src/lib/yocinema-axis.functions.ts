@@ -298,6 +298,49 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
     },
   );
 
+const warmAxisInput = z
+  .object({
+    detailPath: detailPathSchema,
+    type: z.enum(["movie", "tv"]),
+    season: z.number().int().min(1).max(100).optional(),
+    episode: z.number().int().min(1).max(1000).optional(),
+  })
+  .strict();
+
+/**
+ * Public, read-only stream pre-warmer for Non-Translated / Nollywood detail pages.
+ * Populates the server-side Axis stream cache and returns ONLY a safe HTTPS preconnect origin
+ * (never exposes playable URLs or starts free-preview timers).
+ */
+export const warmAxisStreamFn = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => warmAxisInput.parse(d))
+  .handler(async ({ data }): Promise<{ ok: boolean; preconnectOrigin: string | null }> => {
+    try {
+      const axis = await import("./yocinema-axis.server");
+      const stream = await axis.getAxisStream({
+        detailPath: data.detailPath,
+        type: data.type,
+        season: data.season,
+        episode: data.episode,
+      });
+      const { best } = axis.pickPlayableQualities(stream);
+      let preconnectOrigin: string | null = null;
+      if (best?.url) {
+        try {
+          const parsed = new URL(best.url);
+          if (parsed.protocol === "https:") {
+            preconnectOrigin = parsed.origin;
+          }
+        } catch {
+          preconnectOrigin = null;
+        }
+      }
+      return { ok: Boolean(best?.url), preconnectOrigin };
+    } catch {
+      return { ok: false, preconnectOrigin: null };
+    }
+  });
+
 const playbackInput = z
   .object({
     detailPath: detailPathSchema,

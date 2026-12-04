@@ -407,7 +407,7 @@ function buildFacetsFromItems(items: SearchableFields[]): {
 export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomepageCatalog> => {
     const { catalogCache } = await import("./cache.server");
-    return catalogCache.getOrLoad(
+    const payload = await catalogCache.getOrLoad(
       `catalog:homepage:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
@@ -473,6 +473,18 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
       },
       { ttlMs: 60_000, staleTtlMs: 300_000 },
     );
+
+    // Fire-and-forget server keep-alive & Hop-1 pre-warm for featured/trending movies (throttled every 6m)
+    const warmIds = [...(payload.featuredList ?? []), ...(payload.trending ?? []).slice(0, 4)]
+      .map((m) => m?.yocinema_id)
+      .filter((id): id is string => Boolean(id));
+    if (warmIds.length > 0) {
+      void import("./yocinema.server")
+        .then((yo) => yo.scheduleYocinemaWarmup(warmIds))
+        .catch(() => {});
+    }
+
+    return payload;
   },
 );
 

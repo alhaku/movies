@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -23,6 +23,7 @@ import {
   formatAxisDuration,
 } from "@/components/ms/AxisCatalog";
 import { fetchAxisTitleDetailsFn } from "@/lib/yocinema-axis.functions";
+import { warmAxisStream } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/title/$detailPath")({
@@ -46,6 +47,26 @@ function AxisTitleDetailPage() {
     refetchOnWindowFocus: false,
     queryFn: () => fetchDetails({ data: { detailPath } }),
   });
+
+  // Pre-warm the Axis stream URL & CDN TLS handshake while user views title details
+  // (read-only server cache warmup; never exposes playable URLs or starts free-preview timer).
+  const loadedDetails = detailsQuery.data?.ok ? detailsQuery.data.details : null;
+  const loadedSeasons = detailsQuery.data?.ok ? detailsQuery.data.seasons : null;
+  const loadedPlayPath = selectedDubPath || loadedDetails?.detailPath || null;
+  const loadedIsTv = loadedDetails?.type === "tv";
+  const loadedSeasonNum =
+    loadedSeasons?.seasons.find((s) => s.season === selectedSeason)?.season ??
+    loadedSeasons?.seasons[0]?.season ??
+    1;
+
+  useEffect(() => {
+    if (!loadedPlayPath || !loadedDetails?.hasResource) return;
+    warmAxisStream({
+      detailPath: loadedPlayPath,
+      type: loadedIsTv ? "tv" : "movie",
+      ...(loadedIsTv ? { season: loadedSeasonNum, episode: 1 } : {}),
+    });
+  }, [loadedPlayPath, loadedDetails?.hasResource, loadedIsTv, loadedSeasonNum]);
 
   if (detailsQuery.isLoading) {
     return (
