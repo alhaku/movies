@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { getMoviePreview, movieQuery } from "@/lib/catalog";
 import { toCdnAssetUrl } from "@/lib/cdn";
-import { preconnectKnownVideoCdn } from "@/lib/stream-warm";
+import { reportPlaybackMetric } from "@/lib/playback-metrics";
+import { consumePlayClickStart, preconnectKnownVideoCdn } from "@/lib/stream-warm";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import {
   buildAuthRedirectSearch,
@@ -21,7 +22,18 @@ import { useSaveProgress } from "@/hooks/use-progress";
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
   loader: ({ context, params }) => {
+    preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(movieQuery(params.slug));
+    const cachedMovie = getMoviePreview(params.slug);
+    void context.queryClient.prefetchQuery({
+      queryKey: ["stream", params.slug, 0],
+      staleTime: 10_000,
+      gcTime: 15_000,
+      queryFn: () =>
+        getStream({
+          data: cachedMovie?.id ? { movieId: cachedMovie.id } : { movieSlug: params.slug },
+        }),
+    });
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
   component: WatchMovie,
@@ -34,26 +46,65 @@ function WatchMovie() {
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
   const authRedirectedRef = useRef(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const clickStartedAtRef = useRef<number | undefined>(undefined);
+  const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
+
   useEffect(() => {
     preconnectKnownVideoCdn();
-  }, []);
+    clickStartedAtRef.current = consumePlayClickStart();
+  }, [slug]);
+
   const { data: movie, isLoading } = useQuery({
     ...movieQuery(slug),
     placeholderData: () => getMoviePreview(slug),
   });
   const stream = useQuery({
-    queryKey: ["stream", slug],
-    staleTime: 0,
-    gcTime: 0,
+    queryKey: ["stream", slug, refreshNonce],
+    staleTime: 10_000,
+    gcTime: 15_000,
     retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: async () =>
-      fetchStream({
-        data: movie?.id ? { movieId: movie.id } : { movieSlug: slug },
-      }),
+    queryFn: async () => {
+      const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+      try {
+        const res = await fetchStream({
+          data: movie?.id
+            ? { movieId: movie.id, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) }
+            : { movieSlug: slug, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) },
+        });
+        const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
+        setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
+        if (!res.ok && res.reason === "provider-error") {
+          reportPlaybackMetric({
+            kind: "stream-fail",
+            provider: "yocinema",
+            format: "unknown",
+            streamFetchMs: elapsed,
+            errorCode: "provider_error",
+          });
+        }
+        return res;
+      } catch (err) {
+        if (!isUnauthorizedAuthError(err)) {
+          reportPlaybackMetric({
+            kind: "stream-fail",
+            provider: "yocinema",
+            format: "unknown",
+            streamFetchMs: Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)),
+            errorCode: "stream_fetch_error",
+          });
+        }
+        throw err;
+      }
+    },
   });
   const save = useSaveProgress(userId, { movieId: movie?.id });
+
+  const handleSourceExpired = useCallback(() => {
+    setRefreshNonce((n) => n + 1);
+  }, []);
 
   const isAuthErr = isUnauthorizedAuthError(stream.error);
 
@@ -77,6 +128,24 @@ function WatchMovie() {
       replace: true,
     });
   }, [isAuthErr, slug, movie?.id, movie?.title, navigate]);
+
+  const telemetryContext = useMemo(
+    () => ({
+      provider:
+        stream.data?.ok && stream.data.provider === "yocinema"
+          ? ("yocinema" as const)
+          : stream.data?.ok && stream.data.provider === "bunny"
+            ? ("bunny" as const)
+            : stream.data?.ok && stream.data.provider === "storage"
+              ? ("storage" as const)
+              : ("direct" as const),
+      mediaType: "movie" as const,
+      streamFetchMs:
+        clientStreamFetchMs ?? (stream.data?.ok ? stream.data.resolveMs : undefined),
+      clickStartedAt: clickStartedAtRef.current,
+    }),
+    [clientStreamFetchMs, stream.data],
+  );
 
   if (isAuthErr) {
     return (
@@ -114,7 +183,7 @@ function WatchMovie() {
           <Button
             variant="hero"
             disabled={stream.isFetching}
-            onClick={() => void stream.refetch()}
+            onClick={() => setRefreshNonce((n) => n + 1)}
           >
             <RefreshCw className={`size-4 ${stream.isFetching ? "animate-spin" : ""}`} />
             {stream.isFetching ? "Retrying…" : "Try again"}
@@ -177,9 +246,11 @@ function WatchMovie() {
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
+      onSourceExpired={handleSourceExpired}
       backTo={`/movie/${movie.slug}`}
       downloadTarget={{ movieId: movie.id }}
       preview={previewConfig}
+      telemetryContext={telemetryContext}
     />
   );
 }

@@ -9,8 +9,10 @@ import {
   buildEpisodeDownloadUrl,
   buildEpisodePlayUrl,
   buildPlayUrl,
+  extractSafePreconnectOrigin,
   fetchYocinemaAsset,
   getYocinemaApiKeyForServer,
+  PLAY_URL_CACHE_TTLS,
   yocinemaConfigured,
 } from "./yocinema.server";
 
@@ -170,6 +172,76 @@ function buildYocinemaCandidateUrl(
     : buildPlayUrl(yocinemaId, audioType);
 }
 
+const DOWNLOAD_REDIRECT_CACHE_PREFIX = "dl:v1:";
+
+export function isSafePublicDownloadRedirectUrl(rawUrl: string | null | undefined): boolean {
+  return Boolean(rawUrl && extractSafePreconnectOrigin(rawUrl));
+}
+
+/**
+ * Resolves and caches a YOCINEMA Hop-1 download redirect (`302`/`307` -> Cloudflare CDN edge)
+ * without reading any video body. Strips `X-API-Key` before returning the edge CDN URL so
+ * clients (browsers, Range resumers, Android WorkManager) can download and resume directly
+ * from the edge POP without round-tripping through our app server.
+ */
+export async function resolveYocinemaDownloadRedirect(
+  candidateUrl: string,
+  options: { forceRefresh?: boolean | undefined; signal?: AbortSignal | undefined } = {},
+): Promise<string | null> {
+  const { playUrlCache } = await import("./cache.server");
+  const key = `${DOWNLOAD_REDIRECT_CACHE_PREFIX}${candidateUrl}`;
+  if (options.forceRefresh) {
+    playUrlCache.invalidate(key);
+  }
+
+  const resolved = await playUrlCache.getOrLoad<string | null>(
+    key,
+    async () => {
+      const apiKey = getYocinemaApiKeyForServer();
+      const headers: Record<string, string> = { Range: "bytes=0-0" };
+      if (apiKey) headers["X-API-Key"] = apiKey;
+
+      const timeoutSignal = AbortSignal.timeout(10_000);
+      const combinedSignal = options.signal
+        ? AbortSignal.any([options.signal, timeoutSignal])
+        : timeoutSignal;
+
+      const first = await fetch(candidateUrl, {
+        method: "GET",
+        headers,
+        redirect: "manual",
+        signal: combinedSignal,
+      });
+
+      if (first.status >= 300 && first.status < 400) {
+        const loc = first.headers.get("location");
+        await first.body?.cancel().catch(() => {});
+        if (!loc) return null;
+        const resolvedUrl = new URL(loc, candidateUrl).toString();
+        return isSafePublicDownloadRedirectUrl(resolvedUrl) ? resolvedUrl : null;
+      }
+
+      await first.body?.cancel().catch(() => {});
+      return null;
+    },
+    {
+      ttlMs: PLAY_URL_CACHE_TTLS.freshMs,
+      staleTtlMs: PLAY_URL_CACHE_TTLS.staleMs,
+      estimateBytes: (val) => (typeof val === "string" ? val.length * 2 + 64 : 64),
+    },
+  );
+
+  if (!resolved) {
+    playUrlCache.invalidate(key);
+  }
+  return resolved;
+}
+
+export async function invalidateYocinemaDownloadRedirect(candidateUrl: string): Promise<void> {
+  const { playUrlCache } = await import("./cache.server");
+  playUrlCache.invalidate(`${DOWNLOAD_REDIRECT_CACHE_PREFIX}${candidateUrl}`);
+}
+
 /**
  * Probes a YOCINEMA download/play URL without downloading the body, verifying that
  * the full video file is available and reading its full byte length.
@@ -203,6 +275,17 @@ async function probeYocinemaCandidate(
       return { ok: false, sizeBytes: null, contentType: "video/mp4" };
     }
     const resolved = new URL(loc, candidateUrl).toString();
+    // Warm the download redirect cache immediately so the client's first GET/Range hits cache in 0ms
+    if (isSafePublicDownloadRedirectUrl(resolved)) {
+      const { playUrlCache } = await import("./cache.server");
+      const cacheKey = `${DOWNLOAD_REDIRECT_CACHE_PREFIX}${candidateUrl}`;
+      playUrlCache.invalidate(cacheKey);
+      await playUrlCache.getOrLoad(cacheKey, async () => resolved, {
+        ttlMs: PLAY_URL_CACHE_TTLS.freshMs,
+        staleTtlMs: PLAY_URL_CACHE_TTLS.staleMs,
+        estimateBytes: () => resolved.length * 2 + 64,
+      });
+    }
 
     // Prefer HEAD on CDN to read full Content-Length without transferring video bytes;
     // fall back to Range: bytes=0-0 if CDN rejects HEAD.
@@ -581,9 +664,38 @@ export async function resolveDownloadSource(
   return { ok: false, reason: "not-available" };
 }
 
+const TRANSIENT_DOWNLOAD_STATUSES = new Set([502, 503, 504]);
+
+async function fetchDirectDownloadWithRetry(
+  url: string,
+  extraHeaders: Record<string, string>,
+  signal: AbortSignal,
+  reqMethod: "GET" | "HEAD",
+): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    const res = await fetch(url, {
+      method: reqMethod,
+      headers: extraHeaders,
+      redirect: "follow",
+      signal,
+    });
+    if (TRANSIENT_DOWNLOAD_STATUSES.has(res.status) && attempt < 2 && !signal.aborted) {
+      await res.body?.cancel().catch(() => {});
+      await new Promise((r) => setTimeout(r, 250));
+      continue;
+    }
+    return res;
+  }
+}
+
 /**
- * Streams the full movie or episode directly from the verified upstream source
- * to the client with Content-Disposition: attachment, full Content-Length, and Range resume support.
+ * Authorizes a premium movie/episode download and either:
+ * 1. Forwards an HTTP 302 redirect straight to the provider's Cloudflare CDN edge (default fast path
+ *    for full Range resume, ETag validation, and zero serverless transfer timeouts), OR
+ * 2. Streams bytes with full Range / If-Range / ETag / Last-Modified / 416 support when `?proxy=1`
+ *    is requested or the upstream serves bytes directly without a redirect.
  */
 export async function serveDownloadRequest(
   request: Request,
@@ -596,8 +708,11 @@ export async function serveDownloadRequest(
     preferredEndpoint?: YocinemaDownloadEndpoint;
   } = {},
 ): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const forceProxy = reqUrl.searchParams.get("proxy") === "1";
+
   // When ticket already validated the winning audioType/endpoint, skip redundant upstream probing
-  // and go straight to streaming the full file!
+  // and go straight to redirecting or streaming the file!
   const skipProbe = Boolean(options.preferredAudioType && options.preferredEndpoint);
 
   const resolved = await resolveDownloadSource(admin, userId, target, {
@@ -626,25 +741,70 @@ export async function serveDownloadRequest(
 
   const extraHeaders: Record<string, string> = {};
   const range = request.headers.get("range");
+  const ifRange = request.headers.get("if-range");
   if (range) extraHeaders["Range"] = range;
+  if (ifRange) extraHeaders["If-Range"] = ifRange;
+
+  const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
 
   try {
-    // Full-file stream:
-    // For YOCINEMA, fetchYocinemaAsset attaches X-API-Key to
-    //   /movies/{id}/download.mp4?type=translated (or /episodes/{s}/{e}/download.mp4?type=translated),
-    // strips X-API-Key on the 307 CDN redirect, and streams the full MP4 body without RAM buffering.
-    const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
-    let upstream = resolved.requiresYocinemaKey
-      ? await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod)
-      : await fetch(resolved.upstreamUrl, {
-          method: reqMethod,
-          headers: extraHeaders,
-          redirect: "follow",
-          signal: request.signal,
-        });
+    // Resolve cached Hop-1 CDN edge URL for YOCINEMA without reading a body from the 302/307 redirect.
+    let directEdgeUrl: string | null = null;
+    if (resolved.requiresYocinemaKey) {
+      directEdgeUrl = await resolveYocinemaDownloadRedirect(resolved.upstreamUrl, {
+        signal: request.signal,
+      }).catch(() => null);
+    } else if (resolved.provider !== "munowatch" && isSafePublicDownloadRedirectUrl(resolved.upstreamUrl)) {
+      // Bunny, Supabase signed storage, and direct HTTPS URLs can redirect straight to edge storage.
+      // (Munowatch requires server-side Referer-free proxying so it stays on the proxy path.)
+      directEdgeUrl = resolved.upstreamUrl;
+    }
 
-    // If a skipped-probe direct fetch failed, fall back cleanly through probe candidates once.
-    if (skipProbe && (!upstream.ok && upstream.status !== 206)) {
+    // Default fast path: forward HTTP 302 redirect directly to the Cloudflare/CDN edge!
+    // Every browser, fetch() Range downloader, and Android DownloadManager/WorkManager follows 302
+    // automatically and downloads/resumes directly from the nearest edge POP without serverless timeouts.
+    if (!forceProxy && directEdgeUrl && isSafePublicDownloadRedirectUrl(directEdgeUrl)) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: directEdgeUrl,
+          "Cache-Control": "private, no-store, no-cache, must-revalidate",
+          "CDN-Cache-Control": "no-store",
+          "Accept-Ranges": "bytes",
+          "X-Download-Resumable": "1",
+          "X-Download-Filename": encodeURIComponent(filename),
+          Vary: "Range",
+        },
+      });
+    }
+
+    // Proxy path (`?proxy=1`, Munowatch, or non-redirecting origin): preserve full Range & ETag resume.
+    let upstream: Response;
+    if (directEdgeUrl) {
+      upstream = await fetchDirectDownloadWithRetry(directEdgeUrl, extraHeaders, request.signal, reqMethod);
+      // If cached signed CDN link expired, refresh Hop-1 once transparently
+      if (
+        resolved.requiresYocinemaKey &&
+        (upstream.status === 401 || upstream.status === 403 || upstream.status === 404 || upstream.status === 410)
+      ) {
+        await upstream.body?.cancel().catch(() => {});
+        await invalidateYocinemaDownloadRedirect(resolved.upstreamUrl);
+        const refreshedUrl = await resolveYocinemaDownloadRedirect(resolved.upstreamUrl, {
+          forceRefresh: true,
+          signal: request.signal,
+        }).catch(() => null);
+        if (refreshedUrl) {
+          upstream = await fetchDirectDownloadWithRetry(refreshedUrl, extraHeaders, request.signal, reqMethod);
+        }
+      }
+    } else {
+      upstream = resolved.requiresYocinemaKey
+        ? await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod)
+        : await fetchDirectDownloadWithRetry(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod);
+    }
+
+    // If a skipped-probe direct fetch failed with a non-416 error, fall back through probe candidates once.
+    if (skipProbe && !upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
       await upstream.body?.cancel().catch(() => {});
       const fallback = await resolveDownloadSource(admin, userId, target, {
         probeUpstream: true,
@@ -653,27 +813,42 @@ export async function serveDownloadRequest(
       if (!fallback.ok) {
         return new Response(
           JSON.stringify({ error: fallback.message || "Download source not found" }),
-          { status: fallback.reason === "premium-required" ? 403 : 404, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+          {
+            status: fallback.reason === "premium-required" ? 403 : 404,
+            headers: { "content-type": "application/json", "cache-control": "no-store" },
+          },
         );
       }
       upstream = fallback.requiresYocinemaKey
         ? await fetchYocinemaAsset(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod)
-        : await fetch(fallback.upstreamUrl, {
-            method: reqMethod,
-            headers: extraHeaders,
-            redirect: "follow",
-            signal: request.signal,
-          });
+        : await fetchDirectDownloadWithRetry(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod);
+    }
+
+    // Preserve 416 Range Not Satisfiable with Content-Range so resuming clients learn exact total size
+    if (upstream.status === 416) {
+      const h416 = new Headers({ "cache-control": "no-store", "accept-ranges": "bytes" });
+      const cr = upstream.headers.get("content-range");
+      if (cr) h416.set("Content-Range", cr);
+      await upstream.body?.cancel().catch(() => {});
+      return new Response(null, { status: 416, headers: h416 });
     }
 
     const upstreamCt = upstream.headers.get("content-type");
     if ((!upstream.ok && upstream.status !== 206) || !isVideoLikeContentType(upstreamCt)) {
       await upstream.body?.cancel().catch(() => {});
+      const isTransient = upstream.status === 429 || upstream.status >= 500 || upstream.status === 408;
       return new Response(
-        JSON.stringify({ error: `Upstream download unavailable (${upstream.status})` }),
+        JSON.stringify({
+          error: isTransient ? "temporary_network_error" : `Upstream download unavailable (${upstream.status})`,
+          retryable: isTransient,
+        }),
         {
-          status: upstream.status >= 400 ? upstream.status : 502,
-          headers: { "content-type": "application/json", "cache-control": "no-store" },
+          status: isTransient ? 503 : upstream.status >= 400 ? upstream.status : 502,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            ...(isTransient ? { "retry-after": "3" } : {}),
+          },
         },
       );
     }
@@ -686,8 +861,8 @@ export async function serveDownloadRequest(
     headers.set("Content-Type", resolvedCt);
     headers.set("Content-Disposition", buildContentDisposition(filename));
     headers.set("Accept-Ranges", "bytes");
-    headers.set("Cache-Control", "no-store");
-    for (const key of ["content-length", "content-range"]) {
+    headers.set("Cache-Control", "private, no-store");
+    for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
@@ -706,9 +881,20 @@ export async function serveDownloadRequest(
       return new Response(null, { status: 499 });
     }
     console.error("[Download] stream error:", err);
-    return new Response(JSON.stringify({ error: "Download connection interrupted" }), {
-      status: 502,
-      headers: { "content-type": "application/json", "cache-control": "no-store" },
-    });
+    return new Response(
+      JSON.stringify({
+        error: "temporary_network_error",
+        retryable: true,
+        message: "Download connection interrupted — resume with Range header.",
+      }),
+      {
+        status: 503,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "retry-after": "3",
+        },
+      },
+    );
   }
 }

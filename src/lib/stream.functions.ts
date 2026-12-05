@@ -30,6 +30,8 @@ export type StreamResult =
       /** Server-fetched resume position in seconds so the watch route avoids an extra client DB round-trip. */
       resumePosition?: number;
       provider?: "yocinema" | "munowatch" | "bunny" | "storage" | "direct";
+      /** Server-side time taken to resolve stream URL and verify entitlement (ms). */
+      resolveMs?: number;
     }
   | { ok: false; reason: "preview-used" | "promo-expired" | "not-found" | "provider-error"; message?: string };
 
@@ -58,7 +60,7 @@ const target = z.union([
 ]);
 
 const streamTarget = z.union([
-  z.object({ movieId: z.string().uuid() }).strict(),
+  z.object({ movieId: z.string().uuid(), forceRefresh: z.boolean().optional() }).strict(),
   z
     .object({
       movieSlug: z
@@ -67,9 +69,10 @@ const streamTarget = z.union([
         .min(1)
         .max(160)
         .regex(/^[a-zA-Z0-9_-]+$/),
+      forceRefresh: z.boolean().optional(),
     })
     .strict(),
-  z.object({ episodeId: z.string().uuid() }).strict(),
+  z.object({ episodeId: z.string().uuid(), forceRefresh: z.boolean().optional() }).strict(),
 ]);
 
 const beatInput = z
@@ -277,6 +280,7 @@ export const getStream = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => streamTarget.parse(d))
   .handler(async ({ data, context }): Promise<StreamResult> => {
+    const streamStartedAt = Date.now();
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
 
@@ -721,6 +725,7 @@ export const getStream = createServerFn({ method: "POST" })
               season: yocinemaSeason,
               episode: yocinemaEpisode,
               audioType: "translated",
+              forceRefresh: data.forceRefresh,
             })
             .catch(() => null),
         ]);
@@ -817,6 +822,7 @@ export const getStream = createServerFn({ method: "POST" })
       previewRemaining,
       resumePosition,
       provider,
+      resolveMs: Math.max(0, Date.now() - streamStartedAt),
     };
   });
 

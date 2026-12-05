@@ -20,6 +20,7 @@ export const AXIS_CACHE_TTLS = {
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
   streamMs: 15 * 60_000,
+  streamStaleMs: 3 * 60_000,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
@@ -643,7 +644,24 @@ function normalizeQuality(raw: unknown): AxisQuality | null {
 }
 
 /**
- * Filters out VIP-locked and empty qualities, sorts by resolution descending,
+ * Selects a fast-starting default quality (preferring highest playable resolution <= maxResolution,
+ * e.g. 1080p over multi-GB 2160p 4K) while keeping higher resolutions available for manual selection.
+ */
+export function pickRecommendedAxisQuality(
+  qualities: AxisQuality[],
+  maxResolution = 1080,
+): AxisQuality | null {
+  if (qualities.length === 0) return null;
+  const sorted = [...qualities].sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
+  const capped = sorted.find((q) => q.resolution > 0 && q.resolution <= maxResolution);
+  if (capped) return capped;
+  // If every available quality exceeds maxResolution (e.g. only 2160p exists), pick the smallest one.
+  return sorted[sorted.length - 1] ?? sorted[0] ?? null;
+}
+
+/**
+ * Filters out VIP-locked and empty qualities, sorts by resolution descending for the manual menu,
+ * selects a fast-starting default (`best` <= 1080p when available so 3.5GB 4K never stalls startup),
  * and falls back to `best_free` if the free list is empty.
  */
 export function pickPlayableQualities(stream: AxisStreamResponse): {
@@ -655,7 +673,8 @@ export function pickPlayableQualities(stream: AxisStreamResponse): {
     .sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
 
   if (free.length > 0) {
-    return { qualities: free, best: free[0]! };
+    const recommended = pickRecommendedAxisQuality(free, 1080) ?? free[0]!;
+    return { qualities: free, best: recommended };
   }
 
   const bf = stream.best_free;
@@ -1211,7 +1230,7 @@ export async function getAxisStream(params: {
         best_free: bestFree,
       };
     },
-    { ttlMs: AXIS_CACHE_TTLS.streamMs, staleTtlMs: 15 * 60_000 },
+    { ttlMs: AXIS_CACHE_TTLS.streamMs, staleTtlMs: AXIS_CACHE_TTLS.streamStaleMs },
   );
 }
 

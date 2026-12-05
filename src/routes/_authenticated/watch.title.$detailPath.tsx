@@ -10,6 +10,13 @@ import {
   isUnauthorizedAuthError,
   savePendingAuthIntent,
 } from "@/lib/auth-guard";
+import { reportPlaybackMetric } from "@/lib/playback-metrics";
+import {
+  consumePlayClickStart,
+  getLocalResumePosition,
+  preconnectKnownAxisCdn,
+  saveLocalResumePosition,
+} from "@/lib/stream-warm";
 import { previewHeartbeat } from "@/lib/stream.functions";
 import {
   getAxisCaptionsFn,
@@ -40,6 +47,28 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
       back: typeof s["back"] === "string" && s["back"].trim() ? s["back"].trim() : undefined,
       title: typeof s["title"] === "string" && s["title"].trim() ? s["title"].trim() : undefined,
     };
+  },
+  loaderDeps: ({ search }) => ({
+    type: search.type === "tv" ? ("tv" as const) : ("movie" as const),
+    season: search.type === "tv" ? search.season ?? 1 : undefined,
+    episode: search.type === "tv" ? search.episode ?? 1 : undefined,
+  }),
+  loader: ({ context, params, deps }) => {
+    preconnectKnownAxisCdn();
+    void context.queryClient.prefetchQuery({
+      queryKey: ["axis-stream", params.detailPath, deps.type, deps.season ?? 0, deps.episode ?? 0, 0],
+      staleTime: 10_000,
+      gcTime: 15_000,
+      queryFn: () =>
+        getAxisPlaybackStreamFn({
+          data: {
+            detailPath: params.detailPath,
+            type: deps.type,
+            ...(deps.type === "tv" ? { season: deps.season, episode: deps.episode } : {}),
+            forceRefresh: false,
+          },
+        }),
+    });
   },
   head: () => ({
     meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }],
@@ -74,30 +103,74 @@ function WatchAxisTitlePage() {
 
   const authRedirectedRef = useRef(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const clickStartedAtRef = useRef<number | undefined>(undefined);
+  const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
   const isTv = search.type === "tv";
   const season = isTv ? search.season ?? 1 : undefined;
   const episode = isTv ? search.episode ?? 1 : undefined;
   const backDetailPath = search.back || detailPath;
   const backTo = `/title/${encodeURIComponent(backDetailPath)}`;
+  const resumeKey = isTv ? `tv:${detailPath}:s${season}e${episode}` : `movie:${detailPath}`;
+
+  const initialResumeAt = useMemo(() => getLocalResumePosition(resumeKey), [resumeKey]);
+
+  const handleSaveProgress = useCallback(
+    (pos: number, dur: number) => {
+      saveLocalResumePosition(resumeKey, pos, dur);
+    },
+    [resumeKey],
+  );
+
+  useEffect(() => {
+    preconnectKnownAxisCdn();
+    clickStartedAtRef.current = consumePlayClickStart();
+  }, [detailPath, season, episode]);
 
   // 1. Request stream first (/api/movie or /api/tv)
   const streamQuery = useQuery({
     queryKey: ["axis-stream", detailPath, isTv ? "tv" : "movie", season ?? 0, episode ?? 0, refreshNonce],
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: 10_000,
+    gcTime: 15_000,
     retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: () =>
-      fetchStream({
-        data: {
-          detailPath,
-          type: isTv ? "tv" : "movie",
-          ...(isTv ? { season, episode } : {}),
-          forceRefresh: refreshNonce > 0,
-        },
-      }),
+    queryFn: async () => {
+      const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+      try {
+        const res = await fetchStream({
+          data: {
+            detailPath,
+            type: isTv ? "tv" : "movie",
+            ...(isTv ? { season, episode } : {}),
+            forceRefresh: refreshNonce > 0,
+          },
+        });
+        const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
+        setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
+        if (!res.ok && (res.reason === "provider-error" || res.reason === "rate-limited")) {
+          reportPlaybackMetric({
+            kind: "stream-fail",
+            provider: "axis",
+            format: "mp4",
+            streamFetchMs: elapsed,
+            errorCode: res.reason,
+          });
+        }
+        return res;
+      } catch (err) {
+        if (!isUnauthorizedAuthError(err)) {
+          reportPlaybackMetric({
+            kind: "stream-fail",
+            provider: "axis",
+            format: "mp4",
+            streamFetchMs: Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)),
+            errorCode: "axis_stream_error",
+          });
+        }
+        throw err;
+      }
+    },
   });
 
   // 2. Load captions in parallel AFTER the stream call returns — never blocks playback
@@ -150,6 +223,17 @@ function WatchAxisTitlePage() {
         default: c.isDefault,
       })),
     [captionsQuery.data],
+  );
+
+  const telemetryContext = useMemo(
+    () => ({
+      provider: "axis" as const,
+      mediaType: "axis" as const,
+      streamFetchMs:
+        clientStreamFetchMs ?? (streamQuery.data?.ok ? streamQuery.data.resolveMs : undefined),
+      clickStartedAt: clickStartedAtRef.current,
+    }),
+    [clientStreamFetchMs, streamQuery.data],
   );
 
   if (isAuthErr) {
@@ -263,16 +347,20 @@ function WatchAxisTitlePage() {
 
   return (
     <VideoPlayer
+      key={resumeKey}
       src={s.url}
       qualitySources={s.qualities}
       subtitleTracks={subtitleTracks}
       title={displayTitle}
       subtitle={isTv ? `Season ${season} · Episode ${episode}` : "Original Audio"}
+      startAt={initialResumeAt}
+      onProgress={handleSaveProgress}
       backTo={backTo}
       directDownload={directDownload}
       nextHref={nextHref}
       preview={previewConfig}
       onSourceExpired={handleSourceExpired}
+      telemetryContext={telemetryContext}
     />
   );
 }

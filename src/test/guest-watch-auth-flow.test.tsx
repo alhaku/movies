@@ -62,6 +62,8 @@ vi.mock("@/hooks/use-auth", () => ({
 
 vi.mock("@/lib/stream-warm", () => ({
   warmMovieStream: (...args: unknown[]) => mockWarmMovieStream(...args),
+  markPlayClickStart: vi.fn(),
+  preconnectKnownVideoCdn: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({

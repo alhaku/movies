@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
@@ -22,6 +22,11 @@ import {
   type AudioLossReason,
   type AudioMetricsVideoElement,
 } from "@/lib/audio-recovery";
+import {
+  reportPlaybackMetric,
+  selectAdaptiveMp4Quality,
+  type PlaybackTelemetryContext,
+} from "@/lib/playback-metrics";
 import type { StreamAudioSource } from "@/lib/stream.functions";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import { preconnectMediaOrigin, preloadHlsLibrary, warmEpisodeStream } from "@/lib/stream-warm";
@@ -112,6 +117,7 @@ export function VideoPlayer({
   downloadTarget,
   directDownload,
   isLive = false,
+  telemetryContext,
 }: {
   /** Free-preview mode: seconds left, and a server heartbeat that returns the authoritative remaining time. */
   preview?: {
@@ -123,7 +129,7 @@ export function VideoPlayer({
   fallbackUrl?: string | null | undefined;
   /** Optional alternate server-authorized audio sources (e.g. Original vs Translated) for audio switching / recovery. */
   alternateAudioSources?: StreamAudioSource[] | undefined;
-  /** Optional direct multi-quality MP4 sources (e.g. 1080p, 720p, 480p) for manual quality switching. */
+  /** Optional direct multi-quality MP4 sources (e.g. 1080p, 720p, 480p) for auto + manual quality switching. */
   qualitySources?: ExternalQualitySource[] | undefined;
   /** Optional external WebVTT subtitle tracks (e.g. from /api/yocinema-axis/subtitle). */
   subtitleTracks?: ExternalSubtitleTrack[] | undefined;
@@ -145,6 +151,8 @@ export function VideoPlayer({
   directDownload?: { url: string; filename: string } | undefined;
   /** Live stream mode (hides duration/seek bar and shows a LIVE badge). */
   isLive?: boolean | undefined;
+  /** Optional non-PII playback telemetry metadata (provider, streamFetchMs, Play click timestamp). */
+  telemetryContext?: PlaybackTelemetryContext | undefined;
 }) {
   const router = useRouter();
   const wrap = useRef<HTMLDivElement>(null);
@@ -154,6 +162,8 @@ export function VideoPlayer({
   const backFallbackTimer = useRef<number | undefined>(undefined);
   const retryTimer = useRef<number | undefined>(undefined);
   const stallTimer = useRef<number | undefined>(undefined);
+  const bufferingDelayTimer = useRef<number | undefined>(undefined);
+  const networkStallTimer = useRef<number | undefined>(undefined);
   const lastSave = useRef(0);
   const lastSeekHintAt = useRef(0);
   const lastKnownTimeRef = useRef(0);
@@ -168,6 +178,18 @@ export function VideoPlayer({
   const hlsAudioSwapAttemptedRef = useRef(false);
   const audioBaselineRef = useRef<AudioDecodeSnapshot | null>(null);
   const peakAudioBytesRef = useRef(0);
+  const wantsToPlayRef = useRef(true);
+  const hasFirstFrameRef = useRef(false);
+  // Playback performance instrumentation refs
+  const loadStartPerfRef = useRef(0);
+  const playerInitMsRef = useRef<number | undefined>(undefined);
+  const startupReportedRef = useRef(false);
+  const rebufferStartedAtRef = useRef<number | null>(null);
+  const rebufferCountRef = useRef(0);
+  const rebufferDurationMsRef = useRef(0);
+  const activeResolutionRef = useRef<number | undefined>(undefined);
+  const telemetryCtxRef = useRef<PlaybackTelemetryContext | undefined>(telemetryContext);
+  telemetryCtxRef.current = telemetryContext;
 
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -184,6 +206,7 @@ export function VideoPlayer({
   const [rate, setRate] = useState("1");
   const [levels, setLevels] = useState<Level[]>([]);
   const [quality, setQuality] = useState("-1");
+  const [autoHlsHeight, setAutoHlsHeight] = useState<number | null>(null);
   const [selectedExternalQualityUrl, setSelectedExternalQualityUrl] = useState<string | null>(null);
   const [subs, setSubs] = useState<{ id: string; label: string }[]>([]);
   const [sub, setSub] = useState("off");
@@ -206,18 +229,29 @@ export function VideoPlayer({
 
   volumeRef.current = volume;
   mutedRef.current = muted;
+  hasFirstFrameRef.current = hasFirstFrame;
+
+  // Bandwidth-aware automatic MP4 quality selection (caps Auto at <=1080p; 4K 2160p stays selectable manually)
+  const autoExternalQuality = useMemo(() => {
+    if (!qualitySources || qualitySources.length === 0) return null;
+    return selectAdaptiveMp4Quality(qualitySources);
+  }, [qualitySources]);
 
   const selectedAltSource = activeAltAudioId
     ? alternateAudioSources?.find((a) => a.id === activeAltAudioId) ?? null
     : null;
-  const activeQualitySource =
-    selectedExternalQualityUrl && qualitySources?.some((q) => q.url === selectedExternalQualityUrl)
-      ? selectedExternalQualityUrl
-      : null;
+  const activeQualityObj = selectedExternalQualityUrl
+    ? qualitySources?.find((q) => q.url === selectedExternalQualityUrl) ?? null
+    : autoExternalQuality;
+  const activeQualitySource = activeQualityObj?.url ?? null;
   const activeSrc =
     selectedAltSource?.url ??
     activeQualitySource ??
     (useFallback && fallbackUrl ? fallbackUrl : src);
+
+  activeResolutionRef.current =
+    activeQualityObj?.resolution ??
+    (quality !== "-1" ? levels.find((l) => String(l.index) === quality)?.height : autoHlsHeight ?? undefined);
 
   useEffect(() => {
     setUseFallback(false);
@@ -228,13 +262,20 @@ export function VideoPlayer({
     setAudioLostBanner(false);
     setAudioRecovering(false);
     setAutoplayMuted(false);
+    setAutoHlsHeight(null);
     if (!isLive) {
       setHasFirstFrame(false);
+      hasFirstFrameRef.current = false;
     }
     sourceExpiredTriggeredRef.current = false;
     audioRecoveryAttemptsRef.current = 0;
     audioBaselineRef.current = null;
     peakAudioBytesRef.current = 0;
+    startupReportedRef.current = false;
+    rebufferCountRef.current = 0;
+    rebufferDurationMsRef.current = 0;
+    rebufferStartedAtRef.current = null;
+    playerInitMsRef.current = undefined;
   }, [src, isLive]);
 
   const full = nativeFull || iosVideoFull || pseudoFull;
@@ -242,10 +283,13 @@ export function VideoPlayer({
   const locked = previewLeft !== null && previewLeft <= 0;
   const actuallyPlaying = playing && !loading && !ended && !locked;
 
-  // Track the furthest position naturally reached so free users cannot seek forward past unwatched content
+  // Track the furthest position naturally reached so free users cannot seek forward past unwatched content.
+  // Kept in a ref so preview.remaining updates NEVER trigger unnecessary player reloads.
   const clampedStartAt = isFreePreview
     ? Math.max(0, Math.min(startAt, Math.max(0, FREE_PREVIEW_SECONDS - (preview?.remaining ?? FREE_PREVIEW_SECONDS))))
     : startAt;
+  const initialStartAtRef = useRef(clampedStartAt);
+  initialStartAtRef.current = clampedStartAt;
   const maxWatchedRef = useRef(clampedStartAt);
 
   const beatRef = useRef(preview?.beat);
@@ -519,14 +563,19 @@ export function VideoPlayer({
     let cancelled = false;
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(stallTimer.current);
+    window.clearTimeout(bufferingDelayTimer.current);
+    window.clearTimeout(networkStallTimer.current);
     setError(null);
     setRetrying(false);
     setLoading(true);
     setAudioLostBanner(false);
+    wantsToPlayRef.current = true;
     mp4RetryCountRef.current = 0;
     hlsAudioSwapAttemptedRef.current = false;
     audioBaselineRef.current = null;
     peakAudioBytesRef.current = 0;
+    loadStartPerfRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+    playerInitMsRef.current = undefined;
 
     // Ensure audio settings are explicitly applied on every source load/recovery
     v.volume = volumeRef.current > 0 ? volumeRef.current : 1;
@@ -535,13 +584,18 @@ export function VideoPlayer({
     const isHls = /\.m3u8($|\?)/i.test(activeSrc);
     preconnectMediaOrigin(activeSrc, { cors: isHls });
 
-    const resumeTarget = lastKnownTimeRef.current > 5 ? lastKnownTimeRef.current : clampedStartAt;
-    maxWatchedRef.current = Math.max(maxWatchedRef.current, clampedStartAt);
+    const startTarget = initialStartAtRef.current;
+    const resumeTarget = lastKnownTimeRef.current > 5 ? lastKnownTimeRef.current : startTarget;
+    maxWatchedRef.current = Math.max(maxWatchedRef.current, startTarget);
 
     const nativeHlsSupported = isHls && Boolean(v.canPlayType("application/vnd.apple.mpegurl"));
 
     const seek = () => {
       window.clearTimeout(stallTimer.current);
+      if (playerInitMsRef.current === undefined) {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
+      }
       syncNativeAudioTracks(v);
       if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
         try {
@@ -583,17 +637,20 @@ export function VideoPlayer({
           const constrained = isConstrainedConnection();
           const hls = new HlsLib({
             enableWorker: true,
-            lowLatencyMode: false,
+            lowLatencyMode: isLive,
+            startLevel: -1,
             capLevelToPlayerSize: true,
             startFragPrefetch: true,
             progressive: true,
             testBandwidth: true,
-            // Start fast on a lower/medium rendition before ABR ramps up to HD so first frame renders quickly
+            // Start fast on a bandwidth-matched rendition before ABR scales cleanly to HD
             abrEwmaDefaultEstimate: constrained ? 350_000 : 1_200_000,
+            abrBandWidthFactor: 0.9,
+            abrBandWidthUpFactor: 0.7,
             maxBufferHole: 0.5,
             nudgeMaxRetry: 5,
-            maxBufferLength: constrained ? 15 : 30,
-            maxMaxBufferLength: constrained ? 30 : 60,
+            maxBufferLength: constrained ? 15 : 25,
+            maxMaxBufferLength: constrained ? 30 : 45,
             backBufferLength: 20,
             manifestLoadingMaxRetry: 3,
             levelLoadingMaxRetry: 4,
@@ -623,6 +680,14 @@ export function VideoPlayer({
             }
             seek();
             attemptPlayWithAudio(v);
+          });
+
+          hls.on(HlsLib.Events.LEVEL_SWITCHED, (_e, d) => {
+            const levelObj = hls.levels?.[d.level];
+            if (levelObj?.height && levelObj.height > 0) {
+              setAutoHlsHeight(levelObj.height);
+              activeResolutionRef.current = levelObj.height;
+            }
           });
 
           hls.on(HlsLib.Events.AUDIO_TRACKS_UPDATED, (_e, d) => {
@@ -710,6 +775,17 @@ export function VideoPlayer({
               hls.recoverMediaError();
               return;
             }
+            reportPlaybackMetric({
+              kind: "error",
+              provider: telemetryCtxRef.current?.provider ?? "unknown",
+              format: "hls",
+              streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
+              playerInitMs: playerInitMsRef.current,
+              rebufferCount: rebufferCountRef.current,
+              rebufferDurationMs: rebufferDurationMsRef.current,
+              resolution: activeResolutionRef.current,
+              errorCode: String(d.details || d.type || "hls_fatal").slice(0, 64),
+            });
             setRetrying(false);
             setLoading(false);
             setError("Playback was interrupted. Check your connection and try again.");
@@ -726,6 +802,8 @@ export function VideoPlayer({
         cancelled = true;
         window.clearTimeout(retryTimer.current);
         window.clearTimeout(stallTimer.current);
+        window.clearTimeout(bufferingDelayTimer.current);
+        window.clearTimeout(networkStallTimer.current);
         if (localHls) localHls.destroy();
         if (hlsRef.current === localHls) hlsRef.current = null;
       };
@@ -739,11 +817,13 @@ export function VideoPlayer({
       cancelled = true;
       window.clearTimeout(retryTimer.current);
       window.clearTimeout(stallTimer.current);
+      window.clearTimeout(bufferingDelayTimer.current);
+      window.clearTimeout(networkStallTimer.current);
       v.removeEventListener("loadedmetadata", seek);
       v.removeAttribute("src");
       v.load();
     };
-  }, [activeSrc, activeAltAudioId, fallbackUrl, useFallback, clampedStartAt, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks]);
+  }, [activeSrc, activeAltAudioId, fallbackUrl, useFallback, isLive, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks]);
 
   useEffect(() => {
     const externalList = (subtitleTracks ?? []).map((t) => ({ id: `ext-${t.id}`, label: t.label }));
@@ -1048,14 +1128,58 @@ export function VideoPlayer({
     onProgress(Math.floor(v.currentTime), Math.floor(v.duration));
   }, [onProgress]);
 
+  // Automatically resume playback after temporary network drops without tearing down the player
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOnline = () => {
+      if (locked || !wantsToPlayRef.current) return;
+      const v = video.current;
+      if (!v) return;
+      if (hlsRef.current) {
+        setRetrying(true);
+        hlsRef.current.startLoad();
+        void v.play().catch(() => {});
+        return;
+      }
+      if (v.error || v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+        setRetrying(true);
+        setError(null);
+        setReloadNonce((n) => n + 1);
+      } else if (v.paused || v.readyState < 3) {
+        setRetrying(true);
+        void v.play().catch(() => {});
+      }
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [locked]);
+
+  const flushPlaybackSummary = useCallback(() => {
+    if (!startupReportedRef.current || rebufferCountRef.current <= 0) return;
+    const isHls = /\.m3u8($|\?)/i.test(activeSrc);
+    reportPlaybackMetric({
+      kind: "summary",
+      provider: telemetryCtxRef.current?.provider ?? "unknown",
+      format: isHls ? "hls" : "mp4",
+      rebufferCount: rebufferCountRef.current,
+      rebufferDurationMs: rebufferDurationMsRef.current,
+      resolution: activeResolutionRef.current,
+    });
+    rebufferCountRef.current = 0;
+    rebufferDurationMsRef.current = 0;
+  }, [activeSrc]);
+
   useEffect(() => () => {
     window.clearTimeout(backFallbackTimer.current);
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(stallTimer.current);
+    window.clearTimeout(bufferingDelayTimer.current);
+    window.clearTimeout(networkStallTimer.current);
     window.clearTimeout(hideTimer.current);
     document.documentElement.removeAttribute("data-player-fullscreen");
+    flushPlaybackSummary();
     save(true);
-  }, [save]);
+  }, [save, flushPlaybackSummary]);
 
   const notifySeekBlocked = useCallback(() => {
     const now = Date.now();
@@ -1126,8 +1250,10 @@ export function VideoPlayer({
     const v = video.current;
     if (!v || locked) return;
     if (v.paused) {
+      wantsToPlayRef.current = true;
       v.play().catch(() => {});
     } else {
+      wantsToPlayRef.current = false;
       v.pause();
     }
     poke();
@@ -1337,37 +1463,134 @@ export function VideoPlayer({
             e.currentTarget.pause();
             return;
           }
+          wantsToPlayRef.current = true;
           setPlaying(true);
           setEnded(false);
           setRetrying(false);
           scheduleAutoHide();
         }}
-        onPause={() => { setPlaying(false); setShowUi(true); window.clearTimeout(hideTimer.current); save(true); }}
-        onWaiting={() => setLoading(true)}
+        onPause={() => {
+          window.clearTimeout(bufferingDelayTimer.current);
+          window.clearTimeout(networkStallTimer.current);
+          setPlaying(false);
+          setLoading(false);
+          setShowUi(true);
+          window.clearTimeout(hideTimer.current);
+          window.clearTimeout(bufferingDelayTimer.current);
+          save(true);
+        }}
+        onWaiting={() => {
+          if (!hasFirstFrameRef.current) {
+            setLoading(true);
+            return;
+          }
+          // Debounce mid-playback buffering spinner by 350ms so brief seek/chunk transitions don't flicker
+          window.clearTimeout(bufferingDelayTimer.current);
+          bufferingDelayTimer.current = window.setTimeout(() => {
+            const v = video.current;
+            if (v && (wantsToPlayRef.current || !v.paused) && v.readyState < 3) {
+              if (rebufferStartedAtRef.current === null) {
+                rebufferStartedAtRef.current = Date.now();
+                rebufferCountRef.current += 1;
+              }
+              setLoading(true);
+            }
+          }, 350);
+        }}
+        onStalled={() => {
+          if (locked || !wantsToPlayRef.current) return;
+          window.clearTimeout(networkStallTimer.current);
+          networkStallTimer.current = window.setTimeout(() => {
+            const v = video.current;
+            if (!v || v.paused || v.readyState >= 3 || locked) return;
+            if (hlsRef.current) {
+              hlsRef.current.startLoad();
+              return;
+            }
+            // Gentle resume nudge for stalled MP4 Range reads when browser is online
+            if (typeof navigator === "undefined" || navigator.onLine !== false) {
+              void v.play().catch(() => {});
+            }
+          }, 3_500);
+        }}
         onPlaying={(e) => {
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(bufferingDelayTimer.current);
+          window.clearTimeout(networkStallTimer.current);
+          if (rebufferStartedAtRef.current !== null) {
+            rebufferDurationMsRef.current += Math.max(0, Date.now() - rebufferStartedAtRef.current);
+            rebufferStartedAtRef.current = null;
+          }
+          if (!startupReportedRef.current) {
+            startupReportedRef.current = true;
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            const originTs = telemetryCtxRef.current?.clickStartedAt ?? loadStartPerfRef.current;
+            const ttff = Math.max(0, Math.round(now - originTs));
+            const isHls = /\.m3u8($|\?)/i.test(activeSrc);
+            reportPlaybackMetric({
+              kind: "startup",
+              provider: telemetryCtxRef.current?.provider ?? "unknown",
+              format: isHls ? "hls" : "mp4",
+              streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
+              playerInitMs: playerInitMsRef.current ?? Math.max(0, Math.round(now - loadStartPerfRef.current)),
+              timeToFirstFrameMs: ttff,
+              resolution: activeResolutionRef.current ?? (e.currentTarget.videoHeight || undefined),
+            });
+          }
           setHasFirstFrame(true);
           setLoading(false);
           setRetrying(false);
           syncNativeAudioTracks(e.currentTarget);
         }}
-        onCanPlay={() => { window.clearTimeout(stallTimer.current); setLoading(false); setRetrying(false); }}
+        onCanPlay={() => {
+          window.clearTimeout(stallTimer.current);
+          window.clearTimeout(bufferingDelayTimer.current);
+          window.clearTimeout(networkStallTimer.current);
+          setLoading(false);
+          setRetrying(false);
+        }}
         onLoadedData={(e) => {
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(bufferingDelayTimer.current);
           if (e.currentTarget.readyState >= 2) {
+            if (!startupReportedRef.current) {
+              startupReportedRef.current = true;
+              const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+              const originTs = telemetryCtxRef.current?.clickStartedAt ?? loadStartPerfRef.current;
+              const ttff = Math.max(0, Math.round(now - originTs));
+              const isHls = /\.m3u8($|\?)/i.test(activeSrc);
+              reportPlaybackMetric({
+                kind: "startup",
+                provider: telemetryCtxRef.current?.provider ?? "unknown",
+                format: isHls ? "hls" : "mp4",
+                streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
+                playerInitMs: playerInitMsRef.current ?? Math.max(0, Math.round(now - loadStartPerfRef.current)),
+                timeToFirstFrameMs: ttff,
+                resolution: activeResolutionRef.current ?? (e.currentTarget.videoHeight || undefined),
+              });
+            }
             setHasFirstFrame(true);
             setLoading(false);
             setRetrying(false);
           }
         }}
         onEnded={() => {
+          wantsToPlayRef.current = false;
           setEnded(true);
           setShowUi(true);
+          flushPlaybackSummary();
           save(true);
           if (next?.episodeId) warmEpisodeStream(next.episodeId);
         }}
         onLoadedMetadata={(e) => {
           window.clearTimeout(stallTimer.current);
+          if (playerInitMsRef.current === undefined) {
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
+          }
+          if (!activeResolutionRef.current && e.currentTarget.videoHeight > 0) {
+            activeResolutionRef.current = e.currentTarget.videoHeight;
+          }
           setDuration(e.currentTarget.duration);
           syncNativeAudioTracks(e.currentTarget);
         }}
@@ -1383,9 +1606,11 @@ export function VideoPlayer({
         onSeeked={() => {
           audioBaselineRef.current = null;
         }}
-        onError={() => {
+        onError={(e) => {
           if (locked || hlsRef.current) return;
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(bufferingDelayTimer.current);
+          window.clearTimeout(networkStallTimer.current);
           if (activeAltAudioId) {
             setActiveAltAudioId(null);
             setSelectedAudioTrack("primary");
@@ -1419,6 +1644,18 @@ export function VideoPlayer({
             });
             return;
           }
+          const mediaErrCode = e.currentTarget.error?.code;
+          reportPlaybackMetric({
+            kind: "error",
+            provider: telemetryCtxRef.current?.provider ?? "unknown",
+            format: /\.m3u8($|\?)/i.test(activeSrc) ? "hls" : "mp4",
+            streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
+            playerInitMs: playerInitMsRef.current,
+            rebufferCount: rebufferCountRef.current,
+            rebufferDurationMs: rebufferDurationMsRef.current,
+            resolution: activeResolutionRef.current,
+            errorCode: mediaErrCode ? `media_err_${mediaErrCode}` : "media_error",
+          });
           setLoading(false);
           setRetrying(false);
           setError("This video couldn't be loaded right now. Check your connection and retry.");
@@ -1941,15 +2178,22 @@ export function VideoPlayer({
                 <DropdownMenuLabel>Quality</DropdownMenuLabel>
                 {qualitySources && qualitySources.length > 0 && levels.length === 0 ? (
                   <DropdownMenuRadioGroup
-                    value={activeQualitySource ?? qualitySources[0]!.url}
-                    onValueChange={(nextUrl) => {
+                    value={selectedExternalQualityUrl ?? "auto"}
+                    onValueChange={(nextVal) => {
                       const v = video.current;
                       if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
                         lastKnownTimeRef.current = v.currentTime;
                       }
-                      setSelectedExternalQualityUrl(nextUrl);
+                      setSelectedExternalQualityUrl(nextVal === "auto" ? null : nextVal);
                     }}
                   >
+                    <DropdownMenuRadioItem value="auto">
+                      <span className="flex w-full items-center justify-between gap-2">
+                        <span>
+                          Auto{autoExternalQuality?.resolution ? ` (${autoExternalQuality.resolution}p)` : ""}
+                        </span>
+                      </span>
+                    </DropdownMenuRadioItem>
                     {qualitySources.map((q) => (
                       <DropdownMenuRadioItem key={`${q.resolution}-${q.url}`} value={q.url}>
                         <span className="flex w-full items-center justify-between gap-2">
@@ -1965,10 +2209,12 @@ export function VideoPlayer({
                   </DropdownMenuRadioGroup>
                 ) : (
                   <DropdownMenuRadioGroup value={quality} onValueChange={setQuality}>
-                    <DropdownMenuRadioItem value="-1">Auto</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="-1">
+                      Auto{autoHlsHeight ? ` (${autoHlsHeight}p)` : ""}
+                    </DropdownMenuRadioItem>
                     {levels.map((l) => (
                       <DropdownMenuRadioItem key={l.index} value={String(l.index)}>
-                        {l.height}p {l.height >= 720 ? "HD" : ""}
+                        {l.height >= 2160 ? `${l.height}p 4K` : `${l.height}p${l.height >= 720 ? " HD" : ""}`}
                       </DropdownMenuRadioItem>
                     ))}
                   </DropdownMenuRadioGroup>

@@ -3,11 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Film,
   Gauge,
   Image as ImageIcon,
   Monitor,
+  Play,
   RefreshCw,
   Send,
   Smartphone,
@@ -69,6 +72,19 @@ function formatVitalValue(name: WebVitalName, value: number | null): string {
   if (name === "CLS") return value.toFixed(3);
   if (value >= 1000) return `${(value / 1000).toFixed(2)}s`;
   return `${Math.round(value)}ms`;
+}
+
+function formatMsValue(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  if (value >= 1000) return `${(value / 1000).toFixed(2)}s`;
+  return `${Math.round(value)}ms`;
+}
+
+function ttffStatus(p75Ms: number | null | undefined): WebVitalRating | "no-data" {
+  if (p75Ms === null || p75Ms === undefined) return "no-data";
+  if (p75Ms <= 2000) return "good";
+  if (p75Ms <= 4000) return "needs-improvement";
+  return "poor";
 }
 
 function statusBadgeClass(status: WebVitalRating | "no-data"): string {
@@ -452,6 +468,145 @@ function AdminPerformanceDashboard() {
           };
           return <MetricCard key={name} metric={m} />;
         })}
+      </div>
+
+      {/* Video Streaming Performance Telemetry */}
+      <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="flex items-center gap-2 text-xl sm:text-2xl">
+              <Play className="size-5 text-primary" /> Video Streaming Performance
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Real-user playback startup timings: stream info resolution, player initialization,
+              time to first frame, rebuffering, and stream errors.
+            </p>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {data?.streaming.totalStartups ?? 0} playback starts ·{" "}
+            {data?.streaming.totalEvents ?? 0} events
+          </span>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Stream Info Fetch
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {formatMsValue(data?.streaming.streamFetchP75Ms)}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              p75 · p50 {formatMsValue(data?.streaming.streamFetchP50Ms)}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Player Init
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {formatMsValue(data?.streaming.playerInitP75Ms)}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              p75 · p50 {formatMsValue(data?.streaming.playerInitP50Ms)}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Time to First Frame
+              </p>
+              <span
+                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${statusBadgeClass(ttffStatus(data?.streaming.ttffP75Ms))}`}
+              >
+                {statusLabel(ttffStatus(data?.streaming.ttffP75Ms))}
+              </span>
+            </div>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {formatMsValue(data?.streaming.ttffP75Ms)}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              p50 {formatMsValue(data?.streaming.ttffP50Ms)} · p95{" "}
+              {formatMsValue(data?.streaming.ttffP95Ms)}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Rebuffers &amp; Errors
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {data?.streaming.totalRebuffers ?? 0}
+              <span className="ml-1.5 text-sm font-sans font-normal text-muted-foreground">
+                stalls
+              </span>
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              {(data?.streaming.totalErrors ?? 0) + (data?.streaming.totalStreamFails ?? 0)} errors (
+              {data?.streaming.errorRatePct ?? 0}%) ·{" "}
+              {formatMsValue(data?.streaming.totalRebufferDurationMs ?? 0)} buffered
+            </p>
+          </div>
+        </div>
+
+        {(data?.streaming.byProvider.length ?? 0) > 0 ? (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[600px] text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted-foreground">
+                  <th className="py-2 pr-3 font-medium">Provider</th>
+                  <th className="py-2 pr-3 font-medium">Startups</th>
+                  <th className="py-2 pr-3 font-medium">Stream Fetch p75</th>
+                  <th className="py-2 pr-3 font-medium">Player Init p75</th>
+                  <th className="py-2 pr-3 font-medium">TTFF p75</th>
+                  <th className="py-2 pr-3 font-medium">Rebuffers</th>
+                  <th className="py-2 text-right font-medium">Errors</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {data?.streaming.byProvider.map((row) => (
+                  <tr key={row.provider}>
+                    <td className="py-2 pr-3 font-medium capitalize">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Film className="size-3.5 text-primary" />
+                        {row.provider}
+                      </span>
+                    </td>
+                    <td className="py-2 pr-3">{row.startups}</td>
+                    <td className="py-2 pr-3">{formatMsValue(row.streamFetchP75Ms)}</td>
+                    <td className="py-2 pr-3">{formatMsValue(row.playerInitP75Ms)}</td>
+                    <td className="py-2 pr-3 font-semibold">{formatMsValue(row.ttffP75Ms)}</td>
+                    <td className="py-2 pr-3">
+                      {row.rebuffers}
+                      {row.rebufferDurationMs > 0 ? (
+                        <span className="ml-1 text-[11px] text-muted-foreground">
+                          ({formatMsValue(row.rebufferDurationMs)})
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="py-2 text-right">
+                      {row.errors > 0 ? (
+                        <span className="inline-flex items-center gap-1 text-rose-400">
+                          <AlertCircle className="size-3.5" />
+                          {row.errors}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">0</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="mt-4 rounded-xl border border-dashed border-border py-5 text-center text-xs text-muted-foreground">
+            No playback telemetry recorded in this window yet. Play any movie, episode, or live
+            stream to populate startup latency and buffering metrics.
+          </p>
+        )}
       </div>
 
       {/* Charts Row */}

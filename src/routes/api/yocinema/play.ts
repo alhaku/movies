@@ -125,12 +125,36 @@ function buildTargetUrl(payload: PlaybackTicketPayload, audioType: "translated" 
     : buildPlayUrl(payload.yocinemaId, audioType);
 }
 
-// Cap open-ended browser Range probes (e.g. `bytes=0-` on a 2.3GB MP4 whose moov atom is at EOF)
-// so Node.js streams fast 2MB/6MB 206 chunks (~160ms) instead of buffering and aborting multi-GB transfers.
-const INITIAL_RANGE_CAP_BYTES = 2 * 1024 * 1024; // 2 MB for initial probe at byte 0
-const STREAM_RANGE_CAP_BYTES = 6 * 1024 * 1024; // 6 MB for subsequent open-ended playback slices
+// Cap open-ended browser Range probes on multi-GB MP4 files whose moov atom sits at EOF:
+// - Byte-0 probe (`bytes=0-`) is capped to 512 KB (4x less wasted data before the browser reads ftyp/mdat
+//   and jumps to EOF, while still carrying complete headers for faststart MP4s).
+// - Non-zero probes (`bytes=N-`, including 6–7 MB EOF moov reads) are capped to 10 MB so the entire
+//   moov atom arrives in a single HTTP 206 round-trip instead of splitting across two proxy requests.
+export const INITIAL_RANGE_CAP_BYTES = 512 * 1024; // 512 KB for initial probe at byte 0
+export const STREAM_RANGE_CAP_BYTES = 10 * 1024 * 1024; // 10 MB for subsequent open-ended slices
+const UPSTREAM_CDN_TIMEOUT_MS = 20_000;
 
-function capOpenEndedRangeHeader(range: string | null): { header: string | null; capped: boolean } {
+export function isHlsPlaylistUrl(rawUrl: string | null | undefined): boolean {
+  return Boolean(rawUrl && /\.m3u8($|\?)/i.test(rawUrl));
+}
+
+/**
+ * Paid/unlimited requests should forward an HTTP 302 redirect directly to the provider's
+ * Cloudflare CDN edge so players (ExoPlayer, AVPlayer, hls.js, <video>) stream from the
+ * nearest edge POP without double-proxying video bodies through our server.
+ * Free-preview requests keep server-enforced proxy chunking to enforce the 2-minute cutoff.
+ */
+export function shouldRedirectToCdnEdge(
+  payload: Pick<PlaybackTicketPayload, "isFreePreview">,
+  resolvedTarget: { cdnUrl: string | null } | null,
+  forceProxy: boolean,
+): boolean {
+  if (payload.isFreePreview || forceProxy) return false;
+  const cdnUrl = resolvedTarget?.cdnUrl;
+  return Boolean(cdnUrl && /^https:\/\//i.test(cdnUrl));
+}
+
+export function capOpenEndedRangeHeader(range: string | null): { header: string | null; capped: boolean } {
   if (!range) return { header: null, capped: false };
   const match = /^bytes=(\d+)-$/i.exec(range.trim());
   if (!match?.[1]) return { header: range, capped: false };
@@ -140,31 +164,54 @@ function capOpenEndedRangeHeader(range: string | null): { header: string | null;
   return { header: `bytes=${start}-${start + span - 1}`, capped: true };
 }
 
+function withUpstreamTimeout(parent: AbortSignal, timeoutMs = UPSTREAM_CDN_TIMEOUT_MS): AbortSignal {
+  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
+    return parent;
+  }
+  const timer = AbortSignal.timeout(timeoutMs);
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([parent, timer]);
+  }
+  return parent;
+}
+
+const TRANSIENT_CDN_STATUSES = new Set([502, 503, 504]);
+
 async function fetchDirectCdnVideo(
   cdnUrl: string,
   extraHeaders: Record<string, string>,
   signal: AbortSignal,
   reqMethod: "GET" | "HEAD",
 ): Promise<Response> {
-  const res = await fetch(cdnUrl, {
-    method: reqMethod,
-    headers: extraHeaders,
-    redirect: "follow",
-    signal,
-  });
-  if (reqMethod === "HEAD" && (res.status === 405 || res.status === 501)) {
-    await res.body?.cancel().catch(() => {});
-    return fetch(cdnUrl, {
-      method: "GET",
-      headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    const res = await fetch(cdnUrl, {
+      method: reqMethod,
+      headers: extraHeaders,
       redirect: "follow",
-      signal,
+      signal: withUpstreamTimeout(signal),
     });
+    if (TRANSIENT_CDN_STATUSES.has(res.status) && attempt < 2 && !signal.aborted) {
+      await res.body?.cancel().catch(() => {});
+      await new Promise((r) => setTimeout(r, 250));
+      continue;
+    }
+    if (reqMethod === "HEAD" && (res.status === 405 || res.status === 501)) {
+      await res.body?.cancel().catch(() => {});
+      return fetch(cdnUrl, {
+        method: "GET",
+        headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
+        redirect: "follow",
+        signal: withUpstreamTimeout(signal),
+      });
+    }
+    return res;
   }
-  return res;
 }
 
 async function handlePlay(request: Request): Promise<Response> {
+  const reqStartedAt = Date.now();
   const u = new URL(request.url);
   const ticket = u.searchParams.get("ticket") ?? "";
   const payload = verifyPlaybackTicket(ticket);
@@ -252,16 +299,40 @@ async function handlePlay(request: Request): Promise<Response> {
 
   const rawRange = request.headers.get("range");
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
-  const rangeDecision =
-    reqMethod === "GET" ? capOpenEndedRangeHeader(rawRange) : { header: rawRange, capped: false };
-  const extraHeaders: Record<string, string> = {};
-  if (rangeDecision.header) extraHeaders["Range"] = rangeDecision.header;
+  const forceProxy = u.searchParams.get("proxy") === "1";
 
   try {
     let upstream: Response | null = null;
     const resolvedTarget = await playTargetPromise;
+    const resolveMs = Date.now() - reqStartedAt;
 
-    // Fast path: stream directly from the cached Hop-1 CDN URL (~160-260ms, zero YoCinema API hop!)
+    // Fast path for paid streams: forward the HTTP 302 redirect straight to the Cloudflare CDN edge
+    // instead of reading and re-streaming the video body through our server.
+    if (shouldRedirectToCdnEdge(payload, resolvedTarget, forceProxy) && resolvedTarget?.cdnUrl) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: resolvedTarget.cdnUrl,
+          "Cache-Control": "private, no-store, no-cache, must-revalidate",
+          "CDN-Cache-Control": "no-store",
+          Pragma: "no-cache",
+          Vary: "Range",
+          "Server-Timing": `resolve;dur=${resolveMs}`,
+        },
+      });
+    }
+
+    // Preserve HLS manifests/segments untouched; only Range-cap open-ended MP4 probes
+    const skipRangeCap = reqMethod !== "GET" || isHlsPlaylistUrl(resolvedTarget?.cdnUrl);
+    const rangeDecision = skipRangeCap
+      ? { header: rawRange, capped: false }
+      : capOpenEndedRangeHeader(rawRange);
+    const extraHeaders: Record<string, string> = {};
+    if (rangeDecision.header) extraHeaders["Range"] = rangeDecision.header;
+
+    const upstreamStartedAt = Date.now();
+
+    // Fast path: stream directly from the cached Hop-1 CDN URL (~120-260ms, zero YoCinema API hop!)
     if (resolvedTarget?.cdnUrl) {
       let activeCdnUrl = resolvedTarget.cdnUrl;
       let res = await fetchDirectCdnVideo(activeCdnUrl, extraHeaders, request.signal, reqMethod);
@@ -307,7 +378,7 @@ async function handlePlay(request: Request): Promise<Response> {
       const res = await fetchYocinemaAsset(
         buildTargetUrl(payload, resolvedTarget.audioType),
         extraHeaders,
-        request.signal,
+        withUpstreamTimeout(request.signal),
         reqMethod,
       );
       if ((res.ok || res.status === 206) && isPlayableVideoContentType(res.headers.get("content-type"))) {
@@ -316,6 +387,8 @@ async function handlePlay(request: Request): Promise<Response> {
         await res.body?.cancel().catch(() => {});
       }
     }
+
+    const upstreamMs = Date.now() - upstreamStartedAt;
 
     if (!upstream || (!upstream.ok && upstream.status !== 206) || !isPlayableVideoContentType(upstream.headers.get("content-type"))) {
       await upstream?.body?.cancel().catch(() => {});
@@ -331,13 +404,21 @@ async function handlePlay(request: Request): Promise<Response> {
     const headers = new Headers();
     const rawCt = upstream.headers.get("content-type");
     const normalizedCt =
-      !rawCt || rawCt.toLowerCase().includes("application/octet-stream") ? "video/mp4" : rawCt;
+      !rawCt || rawCt.toLowerCase().includes("application/octet-stream")
+        ? isHlsPlaylistUrl(resolvedTarget?.cdnUrl)
+          ? "application/vnd.apple.mpegurl"
+          : "video/mp4"
+        : rawCt;
     headers.set("Content-Type", normalizedCt);
     for (const key of ["content-length", "content-range", "accept-ranges"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
-    if (!headers.has("accept-ranges")) headers.set("Accept-Ranges", "bytes");
+    if (!headers.has("accept-ranges") && !isHlsPlaylistUrl(resolvedTarget?.cdnUrl)) {
+      headers.set("Accept-Ranges", "bytes");
+    }
+    // Safe non-sensitive Server-Timing metrics for playback diagnostics (zero URLs/secrets)
+    headers.set("Server-Timing", `resolve;dur=${resolveMs}, upstream;dur=${upstreamMs}`);
     // Signed playback tickets are user-scoped and time-limited — never allow public or CDN caching
     headers.set("Cache-Control", "private, no-store, no-cache, must-revalidate");
     headers.set("CDN-Cache-Control", "no-store");

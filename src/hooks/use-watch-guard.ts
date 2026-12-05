@@ -13,6 +13,7 @@ import {
   savePendingAuthIntent,
   verifyAuthenticatedSession,
 } from "@/lib/auth-guard";
+import { markPlayClickStart, preconnectKnownVideoCdn } from "@/lib/stream-warm";
 
 export type WatchNavigationTarget =
   | { kind: "movie"; movieId: string; slug: string; title?: string | undefined }
@@ -28,6 +29,8 @@ export function useWatchGuard() {
     async (target: WatchNavigationTarget) => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
+      markPlayClickStart();
+      preconnectKnownVideoCdn();
 
       const key = target.kind === "movie" ? `movie:${target.slug}` : `episode:${target.episodeId}`;
       const destination =

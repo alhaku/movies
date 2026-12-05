@@ -119,6 +119,29 @@ export function sanitizeAttributionText(raw: string | null | undefined, maxLen =
   return cleaned || null;
 }
 
+export const PLAYBACK_EVENT_KINDS = [
+  "startup",
+  "rebuffer",
+  "error",
+  "stream-fail",
+  "summary",
+] as const;
+export type PlaybackEventKind = (typeof PLAYBACK_EVENT_KINDS)[number];
+
+export const PLAYBACK_PROVIDERS = [
+  "yocinema",
+  "axis",
+  "bunny",
+  "storage",
+  "direct",
+  "live",
+  "unknown",
+] as const;
+export type PlaybackProvider = (typeof PLAYBACK_PROVIDERS)[number];
+
+export const PLAYBACK_FORMATS = ["hls", "mp4", "unknown"] as const;
+export type PlaybackFormat = (typeof PLAYBACK_FORMATS)[number];
+
 const SingleWebVitalSchema = z
   .object({
     name: z.enum(WEB_VITAL_NAMES),
@@ -135,14 +158,86 @@ const SingleWebVitalSchema = z
   })
   .strict();
 
+export const SinglePlaybackEventSchema = z
+  .object({
+    kind: z.enum(PLAYBACK_EVENT_KINDS),
+    path: z.string().min(1).max(300),
+    provider: z.enum(PLAYBACK_PROVIDERS).optional().default("unknown"),
+    format: z.enum(PLAYBACK_FORMATS).optional().default("unknown"),
+    streamFetchMs: z.number().finite().min(0).max(180_000).optional(),
+    playerInitMs: z.number().finite().min(0).max(180_000).optional(),
+    timeToFirstFrameMs: z.number().finite().min(0).max(180_000).optional(),
+    rebufferCount: z.number().int().min(0).max(500).optional(),
+    rebufferDurationMs: z.number().finite().min(0).max(180_000).optional(),
+    resolution: z.number().int().min(0).max(4320).optional(),
+    errorCode: z.string().max(120).optional(),
+    deviceType: z.enum(DEVICE_TYPES).optional().default("desktop"),
+    connectionType: z.enum(CONNECTION_TYPES).optional().default("unknown"),
+    timestamp: z.number().int().positive().optional(),
+  })
+  .strict();
+
 export const WebVitalsIngestSchema = z.union([
   z
     .object({
       metrics: z.array(SingleWebVitalSchema).min(1).max(25),
     })
     .strict(),
+  z
+    .object({
+      playbackEvents: z.array(SinglePlaybackEventSchema).min(1).max(20),
+    })
+    .strict(),
   SingleWebVitalSchema,
 ]);
+
+export type StoredPlaybackEvent = {
+  id: string;
+  kind: PlaybackEventKind;
+  path: string;
+  provider: PlaybackProvider;
+  format: PlaybackFormat;
+  streamFetchMs: number | null;
+  playerInitMs: number | null;
+  timeToFirstFrameMs: number | null;
+  rebufferCount: number;
+  rebufferDurationMs: number;
+  resolution: number | null;
+  errorCode: string | null;
+  deviceType: DeviceType;
+  connectionType: ConnectionType;
+  timestamp: number;
+};
+
+export type StreamingProviderRow = {
+  provider: PlaybackProvider;
+  startups: number;
+  streamFetchP75Ms: number | null;
+  playerInitP75Ms: number | null;
+  ttffP75Ms: number | null;
+  rebuffers: number;
+  rebufferDurationMs: number;
+  errors: number;
+};
+
+export type StreamingPerformanceSummary = {
+  totalEvents: number;
+  totalStartups: number;
+  streamFetchP50Ms: number | null;
+  streamFetchP75Ms: number | null;
+  playerInitP50Ms: number | null;
+  playerInitP75Ms: number | null;
+  ttffP50Ms: number | null;
+  ttffP75Ms: number | null;
+  ttffP95Ms: number | null;
+  totalRebuffers: number;
+  totalRebufferDurationMs: number;
+  totalErrors: number;
+  totalStreamFails: number;
+  errorRatePct: number;
+  byProvider: StreamingProviderRow[];
+  recentEvents: StoredPlaybackEvent[];
+};
 
 export type StoredWebVitalSample = {
   id: string;
@@ -230,17 +325,25 @@ export type WebVitalsDashboardSummary = {
   timeline: TimeSeriesBucket[];
   deviceBreakdown: Array<{ device: DeviceType; count: number; pct: number }>;
   recentSamples: StoredWebVitalSample[];
+  streaming: StreamingPerformanceSummary;
 };
 
 const MAX_BUFFER_SAMPLES = 2500;
+const MAX_PLAYBACK_EVENTS = 500;
 const REDIS_VITALS_KEY = "ms:vitals:v1:samples";
+const REDIS_PLAYBACK_KEY = "ms:vitals:v1:playback";
 
 const globalVitals = globalThis as unknown as {
   __msWebVitalsBuffer?: StoredWebVitalSample[];
+  __msPlaybackBuffer?: StoredPlaybackEvent[];
 };
 
 function getMemoryBuffer(): StoredWebVitalSample[] {
   return (globalVitals.__msWebVitalsBuffer ??= []);
+}
+
+function getPlaybackMemoryBuffer(): StoredPlaybackEvent[] {
+  return (globalVitals.__msPlaybackBuffer ??= []);
 }
 
 type UpstashConfig = { url: string; token: string };
@@ -319,10 +422,68 @@ function normalizeSample(
   };
 }
 
+function normalizePlaybackEvent(
+  raw: z.infer<typeof SinglePlaybackEventSchema>,
+  nowMs: number,
+): StoredPlaybackEvent {
+  const ts =
+    typeof raw.timestamp === "number" &&
+    raw.timestamp > nowMs - 7 * 86400_000 &&
+    raw.timestamp <= nowMs + 60_000
+      ? raw.timestamp
+      : nowMs;
+
+  return {
+    id: `${ts}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: raw.kind,
+    path: sanitizeVitalPath(raw.path),
+    provider: raw.provider,
+    format: raw.format,
+    streamFetchMs: typeof raw.streamFetchMs === "number" ? Math.round(raw.streamFetchMs) : null,
+    playerInitMs: typeof raw.playerInitMs === "number" ? Math.round(raw.playerInitMs) : null,
+    timeToFirstFrameMs:
+      typeof raw.timeToFirstFrameMs === "number" ? Math.round(raw.timeToFirstFrameMs) : null,
+    rebufferCount: typeof raw.rebufferCount === "number" ? Math.round(raw.rebufferCount) : 0,
+    rebufferDurationMs:
+      typeof raw.rebufferDurationMs === "number" ? Math.round(raw.rebufferDurationMs) : 0,
+    resolution: typeof raw.resolution === "number" && raw.resolution > 0 ? raw.resolution : null,
+    errorCode: sanitizeAttributionText(raw.errorCode, 64),
+    deviceType: raw.deviceType,
+    connectionType: raw.connectionType,
+    timestamp: ts,
+  };
+}
+
 export async function recordWebVitalsPayload(
   payload: z.infer<typeof WebVitalsIngestSchema>,
 ): Promise<{ accepted: number; backend: "upstash" | "memory" }> {
   const nowMs = Date.now();
+  const upstash = resolveUpstashConfig();
+
+  if ("playbackEvents" in payload) {
+    const events = payload.playbackEvents.map((ev) => normalizePlaybackEvent(ev, nowMs));
+    const pBuf = getPlaybackMemoryBuffer();
+    for (const ev of events) {
+      pBuf.push(ev);
+    }
+    if (pBuf.length > MAX_PLAYBACK_EVENTS) {
+      pBuf.splice(0, pBuf.length - MAX_PLAYBACK_EVENTS);
+    }
+
+    if (upstash && events.length > 0) {
+      const serialized = events.map((e) => JSON.stringify(e));
+      const res = await upstashPipeline(upstash, [
+        ["LPUSH", REDIS_PLAYBACK_KEY, ...serialized],
+        ["LTRIM", REDIS_PLAYBACK_KEY, 0, MAX_PLAYBACK_EVENTS - 1],
+      ]);
+      if (res && !res[0]?.error) {
+        return { accepted: events.length, backend: "upstash" };
+      }
+    }
+
+    return { accepted: events.length, backend: "memory" };
+  }
+
   const list = "metrics" in payload ? payload.metrics : [payload];
   const samples = list.map((item) => normalizeSample(item, nowMs));
 
@@ -334,7 +495,6 @@ export async function recordWebVitalsPayload(
     buf.splice(0, buf.length - MAX_BUFFER_SAMPLES);
   }
 
-  const upstash = resolveUpstashConfig();
   if (upstash && samples.length > 0) {
     const serialized = samples.map((s) => JSON.stringify(s));
     const res = await upstashPipeline(upstash, [
@@ -380,13 +540,43 @@ async function loadAllSamples(): Promise<{
   return { samples: [...getMemoryBuffer()], backend: "memory" };
 }
 
+async function loadAllPlaybackEvents(): Promise<StoredPlaybackEvent[]> {
+  const upstash = resolveUpstashConfig();
+  if (upstash) {
+    const res = await upstashPipeline(upstash, [
+      ["LRANGE", REDIS_PLAYBACK_KEY, 0, MAX_PLAYBACK_EVENTS - 1],
+    ]);
+    const rawItems = res?.[0]?.result;
+    if (Array.isArray(rawItems) && rawItems.length > 0) {
+      const parsed: StoredPlaybackEvent[] = [];
+      for (const entry of rawItems) {
+        if (typeof entry !== "string") continue;
+        try {
+          const item = JSON.parse(entry) as StoredPlaybackEvent;
+          if (item && typeof item.kind === "string" && typeof item.provider === "string") {
+            parsed.push(item);
+          }
+        } catch {
+          // Ignore corrupted entry
+        }
+      }
+      if (parsed.length > 0) {
+        return parsed;
+      }
+    }
+  }
+  return [...getPlaybackMemoryBuffer()];
+}
+
 export async function clearWebVitalsSamples(): Promise<{ cleared: boolean }> {
   const buf = getMemoryBuffer();
   buf.length = 0;
+  const pBuf = getPlaybackMemoryBuffer();
+  pBuf.length = 0;
 
   const upstash = resolveUpstashConfig();
   if (upstash) {
-    await upstashPipeline(upstash, [["DEL", REDIS_VITALS_KEY]]);
+    await upstashPipeline(upstash, [["DEL", REDIS_VITALS_KEY, REDIS_PLAYBACK_KEY]]);
   }
   return { cleared: true };
 }
@@ -426,10 +616,115 @@ function getOptimizationHint(metric: WebVitalName, target: string): string {
   }
 }
 
+export function aggregateStreamingPerformance(
+  allEvents: StoredPlaybackEvent[],
+  filter: WebVitalsDashboardFilter = {},
+): StreamingPerformanceSummary {
+  const nowMs = Date.now();
+  const windowHours = filter.windowHours ?? 24;
+  const minTs = windowHours > 0 ? nowMs - windowHours * 3600_000 : 0;
+  const deviceFilter = filter.deviceType && filter.deviceType !== "all" ? filter.deviceType : null;
+  const routeQuery = filter.routeQuery?.trim().toLowerCase() ?? "";
+
+  const events = allEvents.filter((e) => {
+    if (minTs > 0 && e.timestamp < minTs) return false;
+    if (deviceFilter && e.deviceType !== deviceFilter) return false;
+    if (routeQuery && !e.path.toLowerCase().includes(routeQuery)) return false;
+    return true;
+  });
+
+  const sortedNum = (vals: Array<number | null | undefined>) =>
+    vals.filter((v): v is number => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
+
+  const startups = events.filter((e) => e.kind === "startup");
+  const streamFetches = sortedNum(events.map((e) => e.streamFetchMs));
+  const playerInits = sortedNum(startups.map((e) => e.playerInitMs));
+  const ttffs = sortedNum(startups.map((e) => e.timeToFirstFrameMs));
+
+  let totalRebuffers = 0;
+  let totalRebufferDurationMs = 0;
+  let totalErrors = 0;
+  let totalStreamFails = 0;
+
+  for (const e of events) {
+    if (e.kind === "rebuffer") {
+      totalRebuffers += Math.max(1, e.rebufferCount);
+      totalRebufferDurationMs += e.rebufferDurationMs;
+    } else if (e.kind === "error") {
+      totalErrors += 1;
+    } else if (e.kind === "stream-fail") {
+      totalStreamFails += 1;
+    }
+  }
+
+  const totalAttempts = startups.length + totalErrors + totalStreamFails;
+  const errorRatePct =
+    totalAttempts > 0
+      ? Number((((totalErrors + totalStreamFails) / totalAttempts) * 100).toFixed(1))
+      : 0;
+
+  const byProviderMap = new Map<PlaybackProvider, StoredPlaybackEvent[]>();
+  for (const e of events) {
+    const list = byProviderMap.get(e.provider) ?? [];
+    list.push(e);
+    byProviderMap.set(e.provider, list);
+  }
+
+  const byProvider: StreamingProviderRow[] = [];
+  for (const [provider, list] of byProviderMap.entries()) {
+    const pStartups = list.filter((x) => x.kind === "startup");
+    const pFetch = sortedNum(list.map((x) => x.streamFetchMs));
+    const pInit = sortedNum(pStartups.map((x) => x.playerInitMs));
+    const pTtff = sortedNum(pStartups.map((x) => x.timeToFirstFrameMs));
+    const pRebuffers = list
+      .filter((x) => x.kind === "rebuffer")
+      .reduce((acc, x) => acc + Math.max(1, x.rebufferCount), 0);
+    const pRebufferDur = list
+      .filter((x) => x.kind === "rebuffer")
+      .reduce((acc, x) => acc + x.rebufferDurationMs, 0);
+    const pErrors = list.filter((x) => x.kind === "error" || x.kind === "stream-fail").length;
+
+    byProvider.push({
+      provider,
+      startups: pStartups.length,
+      streamFetchP75Ms: percentile(pFetch, 75),
+      playerInitP75Ms: percentile(pInit, 75),
+      ttffP75Ms: percentile(pTtff, 75),
+      rebuffers: pRebuffers,
+      rebufferDurationMs: pRebufferDur,
+      errors: pErrors,
+    });
+  }
+
+  byProvider.sort((a, b) => b.startups - a.startups || b.errors - a.errors);
+
+  const recentEvents = [...events].sort((a, b) => b.timestamp - a.timestamp).slice(0, 25);
+
+  return {
+    totalEvents: events.length,
+    totalStartups: startups.length,
+    streamFetchP50Ms: percentile(streamFetches, 50),
+    streamFetchP75Ms: percentile(streamFetches, 75),
+    playerInitP50Ms: percentile(playerInits, 50),
+    playerInitP75Ms: percentile(playerInits, 75),
+    ttffP50Ms: percentile(ttffs, 50),
+    ttffP75Ms: percentile(ttffs, 75),
+    ttffP95Ms: percentile(ttffs, 95),
+    totalRebuffers,
+    totalRebufferDurationMs,
+    totalErrors,
+    totalStreamFails,
+    errorRatePct,
+    byProvider,
+    recentEvents,
+  };
+}
+
 export function aggregateWebVitals(
   allSamples: StoredWebVitalSample[],
   filter: WebVitalsDashboardFilter = {},
   backend: "upstash" | "memory" = "memory",
+  allPlaybackEvents: StoredPlaybackEvent[] = [],
 ): WebVitalsDashboardSummary {
   const nowMs = Date.now();
   const windowHours = filter.windowHours ?? 24;
@@ -650,12 +945,16 @@ export function aggregateWebVitals(
     timeline,
     deviceBreakdown,
     recentSamples,
+    streaming: aggregateStreamingPerformance(allPlaybackEvents, filter),
   };
 }
 
 export async function getWebVitalsDashboardSummary(
   filter: WebVitalsDashboardFilter = {},
 ): Promise<WebVitalsDashboardSummary> {
-  const { samples, backend } = await loadAllSamples();
-  return aggregateWebVitals(samples, filter, backend);
+  const [{ samples, backend }, playbackEvents] = await Promise.all([
+    loadAllSamples(),
+    loadAllPlaybackEvents(),
+  ]);
+  return aggregateWebVitals(samples, filter, backend, playbackEvents);
 }

@@ -1,4 +1,5 @@
 // Server-only YOCINEMA API client. Never import this file in browser bundles.
+import { ServerSwrCache } from "./cache.server";
 import { getServerEnv } from "./env.server";
 
 const DEFAULT_BASE_URL = "https://api.yocinema.cc.cd/api/v1";
@@ -334,6 +335,29 @@ async function yoRequest<T>(
   }
 }
 
+const yoMetaCache = new ServerSwrCache({
+  maxEntries: 300,
+  maxBytes: 12 * 1024 * 1024,
+  namespace: "yocinema:meta",
+  allowDistributed: false,
+});
+
+export const YOCINEMA_META_TTLS = {
+  movieMs: 5 * 60_000,
+  episodesMs: 5 * 60_000,
+  relatedMs: 10 * 60_000,
+  facetsMs: 15 * 60_000,
+} as const;
+
+export function clearYocinemaMetaCache(): void {
+  yoMetaCache.clear();
+}
+
+function metaCacheKey(kind: string, suffix: string): string {
+  const keyTag = (getYocinemaApiKeyForServer() ?? "none").slice(-6);
+  return `${kind}:v1:${keyTag}:${suffix}`;
+}
+
 export async function listMovies(params: {
   page?: number;
   limit?: number;
@@ -355,23 +379,48 @@ export async function listMovies(params: {
   return yoRequest(`/movies${query ? `?${query}` : ""}`);
 }
 
-export async function getMovie(id: string): Promise<YocinemaMovie> {
-  return yoRequest(`/movies/${encodeURIComponent(id)}`, { timeoutMs: 30_000, retries: 2 });
+export async function getMovie(
+  id: string,
+  options: { bypassCache?: boolean } = {},
+): Promise<YocinemaMovie> {
+  const key = metaCacheKey("movie", id);
+  if (options.bypassCache) {
+    yoMetaCache.invalidate(key);
+  }
+  return yoMetaCache.getOrLoad(
+    key,
+    () => yoRequest<YocinemaMovie>(`/movies/${encodeURIComponent(id)}`, { timeoutMs: 30_000, retries: 2 }),
+    { ttlMs: YOCINEMA_META_TTLS.movieMs, staleTtlMs: 10 * 60_000 },
+  );
 }
 
-export async function getFacets(): Promise<{
+export async function getFacets(options: { bypassCache?: boolean } = {}): Promise<{
   genres: string[];
   vjs: string[];
   types: string[];
 }> {
-  return yoRequest(`/movies/facets`);
+  const key = metaCacheKey("facets", "all");
+  if (options.bypassCache) {
+    yoMetaCache.invalidate(key);
+  }
+  return yoMetaCache.getOrLoad(
+    key,
+    () => yoRequest<{ genres: string[]; vjs: string[]; types: string[] }>(`/movies/facets`),
+    { ttlMs: YOCINEMA_META_TTLS.facetsMs, staleTtlMs: 30 * 60_000 },
+  );
 }
 
 export async function getRelated(id: string, limit = 12): Promise<YocinemaMovie[]> {
-  const data = await yoRequest<{ movies?: YocinemaMovie[] } | YocinemaMovie[]>(
-    `/movies/${encodeURIComponent(id)}/related?limit=${limit}`,
+  return yoMetaCache.getOrLoad(
+    metaCacheKey("related", `${id}:${limit}`),
+    async () => {
+      const data = await yoRequest<{ movies?: YocinemaMovie[] } | YocinemaMovie[]>(
+        `/movies/${encodeURIComponent(id)}/related?limit=${limit}`,
+      );
+      return Array.isArray(data) ? data : data?.movies ?? [];
+    },
+    { ttlMs: YOCINEMA_META_TTLS.relatedMs, staleTtlMs: 15 * 60_000 },
   );
-  return Array.isArray(data) ? data : data?.movies ?? [];
 }
 
 export async function getCastDetails(castId: string): Promise<YocinemaCastProfile> {
@@ -402,8 +451,19 @@ export async function getPublicStats(): Promise<{
   return yoRequest(`/stats/public`, { requiresAuth: false });
 }
 
-export async function getEpisodes(id: string): Promise<{ episodes: YocinemaEpisode[] }> {
-  return yoRequest(`/movies/${encodeURIComponent(id)}/episodes`);
+export async function getEpisodes(
+  id: string,
+  options: { bypassCache?: boolean } = {},
+): Promise<{ episodes: YocinemaEpisode[] }> {
+  const key = metaCacheKey("episodes", id);
+  if (options.bypassCache) {
+    yoMetaCache.invalidate(key);
+  }
+  return yoMetaCache.getOrLoad(
+    key,
+    () => yoRequest<{ episodes: YocinemaEpisode[] }>(`/movies/${encodeURIComponent(id)}/episodes`),
+    { ttlMs: YOCINEMA_META_TTLS.episodesMs, staleTtlMs: 10 * 60_000 },
+  );
 }
 
 export async function getEpisode(
@@ -731,6 +791,11 @@ export function extractSafePreconnectOrigin(rawUrl: string | null | undefined): 
  * Eliminates repeated 1.5–9s YoCinema API round-trips on every browser/ExoPlayer HTTP Range request.
  * Automatically falls back from `"translated"` to `"original"` (or vice versa) when the primary track is missing.
  */
+export const PLAY_URL_CACHE_TTLS = {
+  freshMs: 1000 * 60 * 12, // 12m fresh — well within signed CDN validity
+  staleMs: 1000 * 60 * 8, // 8m background SWR (20m max total)
+} as const;
+
 export async function resolveYocinemaPlayRedirect(params: {
   yocinemaId: string;
   season?: number | null | undefined;
@@ -812,10 +877,10 @@ export async function resolveYocinemaPlayRedirect(params: {
       return null;
     },
     {
-      // Signed CDN links stay valid for hours; 30m fresh + 60m background SWR eliminates repeated 4-7s
-      // Hop-1 stalls while /api/yocinema/play + VideoPlayer auto-refresh on 401/403/404/410 expiry.
-      ttlMs: 1000 * 60 * 30,
-      staleTtlMs: 1000 * 60 * 60,
+      // Tightened to 12m fresh + 8m background SWR (20m max) so expiring signed CDN links are
+      // never served beyond validity, while /api/yocinema/play + VideoPlayer also auto-refresh on 401/403/404/410.
+      ttlMs: PLAY_URL_CACHE_TTLS.freshMs,
+      staleTtlMs: PLAY_URL_CACHE_TTLS.staleMs,
       estimateBytes: (val) => {
         const item = val as ResolvedYocinemaPlayTarget | null;
         return item?.cdnUrl ? item.cdnUrl.length * 2 + 128 : 128;
@@ -961,7 +1026,7 @@ export async function checkYocinemaConnection(): Promise<{
   }
 
   try {
-    await getFacets();
+    await getFacets({ bypassCache: true });
     const msg = "Connected and authenticated with YOCINEMA API";
     telemetry.lastConnectionCheck = { ok: true, message: msg, checkedAt: new Date().toISOString() };
     return {

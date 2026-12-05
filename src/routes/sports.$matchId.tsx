@@ -112,6 +112,7 @@ function SportsMatchPage() {
         subtitle={match ? `${match.league} · ${matchTitle}` : undefined}
         poster={activeClip.cover}
         backTo={`/sports/${encodeURIComponent(matchId)}`}
+        telemetryContext={{ provider: "live", mediaType: "live" }}
       />
     );
   }
@@ -150,6 +151,7 @@ function SportsMatchPage() {
           backTo={`/sports/${encodeURIComponent(matchId)}`}
           preview={previewConfig}
           onSourceExpired={() => setLiveRefreshNonce((n) => n + 1)}
+          telemetryContext={{ provider: "live", mediaType: "live" }}
         />
       );
     }

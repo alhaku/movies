@@ -10,6 +10,7 @@ import {
   Tv,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { markPlayClickStart, warmAxisStream } from "@/lib/stream-warm";
 import type { AxisSubject } from "@/lib/yocinema-axis.functions";
 import { cn } from "@/lib/utils";
 
@@ -45,8 +46,19 @@ export function AxisHeroCarousel({
     return () => window.clearInterval(timer);
   }, [items.length, autoRotateMs]);
 
-  if (items.length === 0) return null;
-  const active = items[index % items.length]!;
+  const active = items.length > 0 ? items[index % items.length]! : null;
+
+  // Pre-warm active Axis hero stream so clicking Watch Now skips the cold 2–3s upstream resolution
+  useEffect(() => {
+    if (!active?.detailPath) return;
+    warmAxisStream({
+      detailPath: active.detailPath,
+      type: active.type === "tv" ? "tv" : "movie",
+      ...(active.type === "tv" ? { season: 1, episode: 1 } : {}),
+    });
+  }, [active?.detailPath, active?.type]);
+
+  if (!active) return null;
   const year = extractAxisYear(active.releaseDate);
   const genres = active.genre
     .split(",")
@@ -118,6 +130,7 @@ export function AxisHeroCarousel({
                   type: active.type === "tv" ? "tv" : "movie",
                   ...(active.type === "tv" ? { season: 1, episode: 1 } : {}),
                 }}
+                onClick={() => markPlayClickStart()}
               >
                 <Play className="size-4 fill-current" /> Watch Now
               </Link>
@@ -161,13 +174,30 @@ export function AxisSubjectCard({
   className?: string;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const warmTimerRef = useRef<number | undefined>(undefined);
   const year = extractAxisYear(item.releaseDate);
   const ratingNum = Number(item.imdbRating);
+
+  useEffect(() => () => window.clearTimeout(warmTimerRef.current), []);
+
+  const triggerWarm = () => {
+    warmAxisStream({
+      detailPath: item.detailPath,
+      type: item.type === "tv" ? "tv" : "movie",
+      ...(item.type === "tv" ? { season: 1, episode: 1 } : {}),
+    });
+  };
 
   return (
     <Link
       to="/title/$detailPath"
       params={{ detailPath: item.detailPath }}
+      onMouseEnter={() => {
+        window.clearTimeout(warmTimerRef.current);
+        warmTimerRef.current = window.setTimeout(triggerWarm, 180);
+      }}
+      onMouseLeave={() => window.clearTimeout(warmTimerRef.current)}
+      onTouchStart={triggerWarm}
       className={cn(
         "group relative flex flex-col overflow-hidden rounded-lg bg-surface/60 transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
         className,

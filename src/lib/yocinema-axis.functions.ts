@@ -63,6 +63,7 @@ export type AxisPlaybackResult =
       url: string;
       previewRemaining: number | null;
       isPremium: boolean;
+      resolveMs?: number;
     }
   | {
       ok: false;
@@ -355,6 +356,7 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => playbackInput.parse(d))
   .handler(async ({ data, context }): Promise<AxisPlaybackResult> => {
+    const streamStartedAt = Date.now();
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
 
@@ -411,7 +413,14 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         ...(stream.available_seasons ? { availableSeasons: stream.available_seasons } : {}),
         qualities: qualities.map((q) => ({
           resolution: q.resolution,
-          label: q.resolution > 0 ? `${q.resolution}p${q.resolution >= 720 ? " HD" : ""}` : "Standard",
+          label:
+            q.resolution >= 2160
+              ? `${q.resolution}p 4K`
+              : q.resolution >= 720
+                ? `${q.resolution}p HD`
+                : q.resolution > 0
+                  ? `${q.resolution}p`
+                  : "Standard",
           sizeMb: q.size_mb,
           durationSec: q.duration_sec,
           codec: q.codec,
@@ -422,6 +431,7 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         url: best.url,
         previewRemaining,
         isPremium,
+        resolveMs: Math.max(0, Date.now() - streamStartedAt),
       };
     } catch (err) {
       const e = toSafeError(err);
