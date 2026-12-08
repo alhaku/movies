@@ -145,9 +145,23 @@ export function preconnectMediaOrigin(
   }
 }
 
-/** Pre-opens DNS + TCP + TLS to the primary YoCinema video CDN before stream resolution completes. */
+function getConfiguredStorageOrigin(): string | null {
+  try {
+    const raw = (import.meta.env?.["VITE_SUPABASE_URL"] as string | undefined)?.trim();
+    if (!raw) return null;
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Pre-opens DNS + TCP + TLS to the active Supabase Storage origin before stream resolution completes. */
 export function preconnectKnownVideoCdn(): void {
-  preconnectMediaOrigin(KNOWN_VIDEO_CDN_ORIGIN);
+  const storageOrigin = getConfiguredStorageOrigin();
+  if (storageOrigin) {
+    preconnectMediaOrigin(storageOrigin);
+  }
 }
 
 /** Pre-opens DNS + TCP + TLS to the Axis Non-Translated stream CDN before stream resolution completes. */

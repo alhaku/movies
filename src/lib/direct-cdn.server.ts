@@ -38,6 +38,11 @@ import {
   type StreamingVerificationStatus,
 } from "./direct-cdn";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
+import {
+  loadCachedMovieStreamBundleById,
+  loadCachedMovieStreamBundleBySlug,
+  resolveSupabaseStorageStreamUrl,
+} from "./storage-stream.server";
 
 export const SUPPLIED_MOVIESLINKS_RELATIVE_PATH = "public/assets/aistudio/movieslinks_9665087a.txt";
 export const SUPPLIED_MOVIESLINKS_FILENAME = "movieslinks_9665087a.txt";
@@ -1868,14 +1873,17 @@ export async function authorizeMoviePlaybackServer(params: {
     };
   }
 
-  // 2. Locate movie record by UUID, slug, or stable external ID (munowatch_id / external_movie_id)
+  // 2. Locate movie record & media_sources using shared coalesced cache (prevents duplicate DB reads under concurrency)
   let movieRow: Record<string, unknown> | null = null;
+  let cachedMediaSource: Awaited<ReturnType<typeof loadCachedMovieStreamBundleById>>["mediaSource"] = null;
   if (UUID_RE.test(idOrSlug)) {
-    const { data } = await supabaseAdmin.from("movies").select("*").eq("id", idOrSlug).maybeSingle();
-    movieRow = data as Record<string, unknown> | null;
+    const bundle = await loadCachedMovieStreamBundleById(idOrSlug);
+    movieRow = bundle.movie as Record<string, unknown> | null;
+    cachedMediaSource = bundle.mediaSource;
   } else {
-    const bySlug = await supabaseAdmin.from("movies").select("*").eq("slug", idOrSlug).maybeSingle();
-    movieRow = bySlug.data as Record<string, unknown> | null;
+    const bundle = await loadCachedMovieStreamBundleBySlug(idOrSlug);
+    movieRow = bundle.movie as Record<string, unknown> | null;
+    cachedMediaSource = bundle.mediaSource;
 
     if (!movieRow && /^[a-zA-Z0-9_-]{1,64}$/.test(idOrSlug)) {
       const byMw = await supabaseAdmin
@@ -1951,9 +1959,11 @@ export async function authorizeMoviePlaybackServer(params: {
     slug,
   });
 
-  // 3. Load media_sources + resume position in parallel
+  // 3. Load media_sources (if not already satisfied from shared cache) + per-user resume position in parallel
   const [srcRes, histRes] = await Promise.all([
-    supabaseAdmin.from("media_sources").select("*").eq("movie_id", movieId).maybeSingle(),
+    cachedMediaSource
+      ? Promise.resolve({ data: cachedMediaSource })
+      : supabaseAdmin.from("media_sources").select("*").eq("movie_id", movieId).maybeSingle(),
     supabaseAdmin
       .from("watch_history")
       .select("position_seconds, duration_seconds")
@@ -2126,31 +2136,25 @@ export async function authorizeMoviePlaybackServer(params: {
     };
   }
 
-  // 6. Supabase Storage signed expiring URL
+  // 6. Supabase Storage coalesced expiring signed URL (shared CDN cache key for concurrent authorized viewers)
   if (src?.video_path) {
-    const ttlSeconds = premium
-      ? PAID_SIGNED_URL_TTL_SECONDS
-      : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
-    const signed = await supabaseAdmin.storage.from("videos").createSignedUrl(src.video_path, ttlSeconds);
-    if (signed.data?.signedUrl) {
-      const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
-      let cdnDomain: string | null = null;
-      try {
-        cdnDomain = new URL(signed.data.signedUrl).hostname.toLowerCase();
-      } catch {
-        cdnDomain = null;
-      }
+    const storageStream = await resolveSupabaseStorageStreamUrl({
+      videoPath: src.video_path,
+      isPremium: premium,
+      previewRemainingSeconds: previewRemaining,
+    });
+    if (storageStream?.url) {
       return {
         ok: true,
         movieId,
         slug,
         title,
         externalMovieId,
-        playbackUrl: signed.data.signedUrl,
-        fallbackUrls: [],
-        format: /\.m3u8(?:$|\?)/i.test(signed.data.signedUrl) ? "hls" : "mp4",
+        playbackUrl: storageStream.url,
+        fallbackUrls: storageStream.fallbackUrl ? [storageStream.fallbackUrl] : [],
+        format: /\.m3u8(?:$|\?)/i.test(storageStream.url) ? "hls" : "mp4",
         provider: "storage",
-        cdnDomain,
+        cdnDomain: storageStream.cdnDomain,
         supportsRangeRequests: true,
         subtitleUrl: src.subtitle_url ?? null,
         subtitleLabel: src.subtitle_label ?? null,
@@ -2158,7 +2162,7 @@ export async function authorizeMoviePlaybackServer(params: {
         previewRemaining: premium ? null : (previewRemaining ?? FREE_PREVIEW_SECONDS),
         previewLimitSeconds: FREE_PREVIEW_SECONDS,
         isPremium: premium,
-        expiresAt,
+        expiresAt: storageStream.expiresAt,
         resolveMs: Math.max(0, Date.now() - startedAt),
       };
     }

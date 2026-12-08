@@ -48,8 +48,8 @@ export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
     void context.queryClient.prefetchQuery(episodeDetailQuery(params.id));
     void context.queryClient.prefetchQuery({
       queryKey: ["stream-ep", params.id, 0],
-      staleTime: 10_000,
-      gcTime: 15_000,
+      staleTime: 120_000,
+      gcTime: 180_000,
       queryFn: () => getStream({ data: { episodeId: params.id } }),
     });
   },
@@ -76,8 +76,8 @@ function WatchEpisode() {
   const ep = useQuery(episodeDetailQuery(id));
   const stream = useQuery({
     queryKey: ["stream-ep", id, refreshNonce],
-    staleTime: 10_000,
-    gcTime: 15_000,
+    staleTime: 120_000,
+    gcTime: 180_000,
     retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

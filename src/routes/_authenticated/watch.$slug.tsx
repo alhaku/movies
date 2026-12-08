@@ -27,8 +27,8 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
     const cachedMovie = getMoviePreview(params.slug);
     void context.queryClient.prefetchQuery({
       queryKey: ["stream", params.slug, 0],
-      staleTime: 10_000,
-      gcTime: 15_000,
+      staleTime: 120_000,
+      gcTime: 180_000,
       queryFn: () =>
         getStream({
           data: cachedMovie?.id ? { movieId: cachedMovie.id } : { movieSlug: params.slug },
@@ -61,8 +61,8 @@ function WatchMovie() {
   });
   const stream = useQuery({
     queryKey: ["stream", slug, refreshNonce],
-    staleTime: 10_000,
-    gcTime: 15_000,
+    staleTime: 120_000,
+    gcTime: 180_000,
     retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

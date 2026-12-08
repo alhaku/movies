@@ -361,7 +361,8 @@ export function getCatalogCacheVersion(): number {
   return catalogCache.getVersion();
 }
 
-/** Invalidates all public catalogue entries and bumps version epoch after admin mutations or catalog syncs. */
+/** Invalidates all public catalogue entries and stream metadata caches after admin mutations or catalog syncs. */
 export function invalidateCatalogCache() {
   catalogCache.clear();
+  playUrlCache.invalidatePrefix("stream-meta:");
 }

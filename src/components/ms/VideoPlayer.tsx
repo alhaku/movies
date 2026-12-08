@@ -175,6 +175,8 @@ export function VideoPlayer({
   const stallTimer = useRef<number | undefined>(undefined);
   const bufferingDelayTimer = useRef<number | undefined>(undefined);
   const networkStallTimer = useRef<number | undefined>(undefined);
+  const persistentStallTimer = useRef<number | undefined>(undefined);
+  const longBufferingTimer = useRef<number | undefined>(undefined);
   const lastSave = useRef(0);
   const lastSeekHintAt = useRef(0);
   const lastKnownTimeRef = useRef(0);
@@ -230,6 +232,7 @@ export function VideoPlayer({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number } | null>(null);
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [longBuffering, setLongBuffering] = useState(false);
   const [hasFirstFrame, setHasFirstFrame] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryAttemptUi, setRetryAttemptUi] = useState(0);
@@ -886,6 +889,8 @@ export function VideoPlayer({
         window.clearTimeout(stallTimer.current);
         window.clearTimeout(bufferingDelayTimer.current);
         window.clearTimeout(networkStallTimer.current);
+        window.clearTimeout(persistentStallTimer.current);
+        window.clearTimeout(longBufferingTimer.current);
         if (localHls) localHls.destroy();
         if (hlsRef.current === localHls) hlsRef.current = null;
       };
@@ -901,6 +906,8 @@ export function VideoPlayer({
       window.clearTimeout(stallTimer.current);
       window.clearTimeout(bufferingDelayTimer.current);
       window.clearTimeout(networkStallTimer.current);
+      window.clearTimeout(persistentStallTimer.current);
+      window.clearTimeout(longBufferingTimer.current);
       v.removeEventListener("loadedmetadata", seek);
       v.removeAttribute("src");
       v.load();
@@ -1503,6 +1510,71 @@ export function VideoPlayer({
     }
   };
 
+  // Only set crossOrigin="anonymous" on <video> when an attached subtitle track is genuinely cross-origin.
+  // Same-origin /api/* VTT tracks do not require CORS on the video element, avoiding unnecessary CORS preflight/blocks on direct MP4 CDNs.
+  const requiresCrossOriginForSubtitles = useMemo(() => {
+    const urls = [subtitleUrl, ...(subtitleTracks ?? []).map((t) => t.src)].filter(
+      (u): u is string => typeof u === "string" && u.trim().length > 0,
+    );
+    if (urls.length === 0) return false;
+    const currentOrigin = typeof window !== "undefined" ? window.location.origin : "";
+    return urls.some((u) => {
+      const trimmed = u.trim();
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return false;
+      try {
+        const parsed = new URL(trimmed, currentOrigin || "https://localhost");
+        return Boolean(currentOrigin) && parsed.origin !== currentOrigin;
+      } catch {
+        return false;
+      }
+    });
+  }, [subtitleUrl, subtitleTracks]);
+
+  const triggerRangeReconnect = useCallback(() => {
+    const v = video.current;
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
+      lastKnownTimeRef.current = v.currentTime;
+    }
+    window.clearTimeout(networkStallTimer.current);
+    window.clearTimeout(persistentStallTimer.current);
+    window.clearTimeout(longBufferingTimer.current);
+    setLongBuffering(false);
+
+    if (hlsRef.current) {
+      setRetrying(true);
+      setLoading(true);
+      hlsRef.current.startLoad();
+      return;
+    }
+
+    if (mp4RetryCountRef.current < 2) {
+      mp4RetryCountRef.current += 1;
+      setRetryAttemptUi(mp4RetryCountRef.current);
+      setRetrying(true);
+      setLoading(true);
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    if (fallbackIndex + 1 < orderedFallbacks.length) {
+      mp4RetryCountRef.current = 0;
+      setRetryAttemptUi(0);
+      setRetrying(true);
+      setLoading(true);
+      setFallbackIndex((idx) => idx + 1);
+      return;
+    }
+    if (onSourceExpired && !sourceExpiredTriggeredRef.current) {
+      sourceExpiredTriggeredRef.current = true;
+      setRetrying(true);
+      setLoading(true);
+      void Promise.resolve(onSourceExpired()).catch(() => {});
+      return;
+    }
+    setRetrying(true);
+    setLoading(true);
+    setReloadNonce((n) => n + 1);
+  }, [fallbackIndex, orderedFallbacks.length, onSourceExpired]);
+
   const containerDimensions =
     pseudoFull && viewportSize
       ? { width: `${viewportSize.w}px`, height: `${viewportSize.h}px` }
@@ -1533,7 +1605,7 @@ export function VideoPlayer({
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}
-        crossOrigin={subtitleUrl ? "anonymous" : undefined}
+        crossOrigin={requiresCrossOriginForSubtitles ? "anonymous" : undefined}
         className="h-full w-full object-contain"
         onPointerDown={handleVideoPointerDown}
         onClick={handleVideoClick}
@@ -1554,11 +1626,13 @@ export function VideoPlayer({
         onPause={() => {
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
+          window.clearTimeout(persistentStallTimer.current);
+          window.clearTimeout(longBufferingTimer.current);
           setPlaying(false);
           setLoading(false);
+          setLongBuffering(false);
           setShowUi(true);
           window.clearTimeout(hideTimer.current);
-          window.clearTimeout(bufferingDelayTimer.current);
           save(true);
         }}
         onWaiting={() => {
@@ -1576,12 +1650,20 @@ export function VideoPlayer({
                 rebufferCountRef.current += 1;
               }
               setLoading(true);
+              window.clearTimeout(longBufferingTimer.current);
+              longBufferingTimer.current = window.setTimeout(() => {
+                const cur = video.current;
+                if (cur && (wantsToPlayRef.current || !cur.paused) && cur.readyState < 3 && !locked) {
+                  setLongBuffering(true);
+                }
+              }, 6_000);
             }
           }, 350);
         }}
         onStalled={() => {
           if (locked || !wantsToPlayRef.current) return;
           window.clearTimeout(networkStallTimer.current);
+          window.clearTimeout(persistentStallTimer.current);
           networkStallTimer.current = window.setTimeout(() => {
             const v = video.current;
             if (!v || v.paused || v.readyState >= 3 || locked) return;
@@ -1594,11 +1676,20 @@ export function VideoPlayer({
               void v.play().catch(() => {});
             }
           }, 3_500);
+          // If the MP4 Range socket stays wedged after 9s while online, reconnect cleanly from lastKnownTimeRef
+          persistentStallTimer.current = window.setTimeout(() => {
+            const v = video.current;
+            if (!v || v.paused || v.readyState >= 3 || locked || hlsRef.current) return;
+            if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+            triggerRangeReconnect();
+          }, 9_000);
         }}
         onPlaying={(e) => {
           window.clearTimeout(stallTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
+          window.clearTimeout(persistentStallTimer.current);
+          window.clearTimeout(longBufferingTimer.current);
           if (rebufferStartedAtRef.current !== null) {
             rebufferDurationMsRef.current += Math.max(0, Date.now() - rebufferStartedAtRef.current);
             rebufferStartedAtRef.current = null;
@@ -1621,6 +1712,7 @@ export function VideoPlayer({
           }
           setHasFirstFrame(true);
           setLoading(false);
+          setLongBuffering(false);
           setRetrying(false);
           syncNativeAudioTracks(e.currentTarget);
         }}
@@ -1628,12 +1720,17 @@ export function VideoPlayer({
           window.clearTimeout(stallTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
+          window.clearTimeout(persistentStallTimer.current);
+          window.clearTimeout(longBufferingTimer.current);
           setLoading(false);
+          setLongBuffering(false);
           setRetrying(false);
         }}
         onLoadedData={(e) => {
           window.clearTimeout(stallTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
+          window.clearTimeout(persistentStallTimer.current);
+          window.clearTimeout(longBufferingTimer.current);
           if (e.currentTarget.readyState >= 2) {
             if (!startupReportedRef.current) {
               startupReportedRef.current = true;
@@ -1653,6 +1750,7 @@ export function VideoPlayer({
             }
             setHasFirstFrame(true);
             setLoading(false);
+            setLongBuffering(false);
             setRetrying(false);
           }
         }}
@@ -1904,6 +2002,19 @@ export function VideoPlayer({
               <div aria-hidden="true" className="h-1 w-28 overflow-hidden rounded-full bg-white/15">
                 <div className="h-full w-full rounded-full shimmer bg-primary/60" />
               </div>
+              {longBuffering && (
+                <button
+                  type="button"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    triggerRangeReconnect();
+                  }}
+                  className="pointer-events-auto mt-1 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-white/20"
+                >
+                  <RefreshCw className="size-3" />
+                  Reconnect
+                </button>
+              )}
             </div>
           </div>
         )

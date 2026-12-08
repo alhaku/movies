@@ -41,16 +41,11 @@ export const Hero = memo(function Hero({
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [tabHidden, setTabHidden] = useState(false);
-  const { checkingKey, openWatch } = useWatchGuard();
+  const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
 
   // Keep index valid if the featured list changes length
   const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
   const activeMovie = slides[safeIndex] ?? null;
-
-  // Pre-warm the active Hero movie's CDN redirect & TLS connection immediately so clicking Watch Now starts fast
-  useEffect(() => {
-    if (activeMovie?.id) warmMovieStream(activeMovie.id);
-  }, [activeMovie?.id]);
 
   const goTo = useCallback(
     (index: number) => {
@@ -243,19 +238,19 @@ export const Hero = memo(function Hero({
                   className="w-full sm:w-auto"
                   onPointerEnter={() => {
                     rememberMoviePreview(activeMovie);
-                    warmMovieStream(activeMovie.id);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
                   }}
                   onPointerDown={() => {
                     rememberMoviePreview(activeMovie);
-                    warmMovieStream(activeMovie.id);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
                   }}
                   onFocus={() => {
                     rememberMoviePreview(activeMovie);
-                    warmMovieStream(activeMovie.id);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
                   }}
                   onTouchStart={() => {
                     rememberMoviePreview(activeMovie);
-                    warmMovieStream(activeMovie.id);
+                    if (isAuthenticated) warmMovieStream(activeMovie.id);
                   }}
                   onClick={() => {
                     rememberMoviePreview(activeMovie);

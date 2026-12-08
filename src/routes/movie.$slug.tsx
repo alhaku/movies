@@ -1,7 +1,7 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Globe, Loader2, Mic, Play, Star, User } from "lucide-react";
 import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
@@ -84,12 +84,6 @@ function MovieDetails() {
   });
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
-
-  // Pre-warm the server CDN redirect & browser TLS preconnect as soon as the detail page mounts
-  // (read-only public warm endpoint; never exposes stream URLs or starts the 2-minute free-preview timer).
-  useEffect(() => {
-    if (movie?.id) warmMovieStream(movie.id);
-  }, [movie?.id]);
 
   if (isLoading && !movie) return <Spinner />;
   if (!movie) {
@@ -348,7 +342,7 @@ function MovieDetails() {
       {movie.trailer_url && (
         <section className="mx-auto max-w-[1600px] px-4 py-10 md:px-8">
           <h2 className="mb-4 text-3xl">Trailer</h2>
-          <video src={movie.trailer_url} controls preload="metadata" poster={toCdnAssetUrl(movie.backdrop_url)} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
+          <video src={movie.trailer_url} controls preload="metadata" playsInline poster={toCdnAssetUrl(movie.backdrop_url)} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
         </section>
       )}
 

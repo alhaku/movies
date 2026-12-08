@@ -114,27 +114,24 @@ export const warmStreamSource = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data }): Promise<WarmStreamResult> => {
     try {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
       const yo = await import("./yocinema.server");
       const { getServerEnv } = await import("./env.server");
+      const { loadCachedEpisodeStreamBundle, loadCachedMovieStreamBundleById } = await import(
+        "./storage-stream.server"
+      );
 
-      const srcQuery = supabaseAdmin.from("media_sources").select("*");
-
-      const [srcRes, fallbackRes] = await Promise.all([
-        ("movieId" in data
-          ? srcQuery.eq("movie_id", data.movieId)
-          : srcQuery.eq("episode_id", data.episodeId)
-        ).maybeSingle(),
-        "movieId" in data
-          ? supabaseAdmin.from("movies").select("*").eq("id", data.movieId).maybeSingle()
-          : supabaseAdmin
-              .from("episodes")
-              .select("*, series(*)")
-              .eq("id", data.episodeId)
-              .maybeSingle(),
-      ]);
-
-      const src = srcRes.data;
+      let src: Database["public"]["Tables"]["media_sources"]["Row"] | null = null;
+      let fallbackData: Record<string, unknown> | null = null;
+      if ("movieId" in data) {
+        const bundle = await loadCachedMovieStreamBundleById(data.movieId);
+        src = bundle.mediaSource;
+        fallbackData = bundle.movie as Record<string, unknown> | null;
+      } else {
+        const bundle = await loadCachedEpisodeStreamBundle(data.episodeId);
+        src = bundle.mediaSource;
+        fallbackData = bundle.episode as Record<string, unknown> | null;
+      }
+      const fallbackRes = { data: fallbackData };
       const { BUNNY_EMBED_ORIGIN, getBunnyServerConfig, resolveBunnySourceFromMediaRow } = await import(
         "./bunny-stream.server"
       );
@@ -353,7 +350,13 @@ export const getStream = createServerFn({ method: "POST" })
       } | null;
     };
 
-    const movieSelectCols = "id, published, slug, yocinema_id";
+    const {
+      loadCachedEpisodeStreamBundle,
+      loadCachedMovieStreamBundleById,
+      loadCachedMovieStreamBundleBySlug,
+      resolveSupabaseStorageStreamUrl,
+    } = await import("./storage-stream.server");
+    const forceRefresh = Boolean(data.forceRefresh);
     let movieMeta: SlimMovieMeta | null = null;
     let directCatalogHit:
       | Awaited<ReturnType<(typeof import("./direct-cdn.server"))["lookupDirectCdnMovieByIdOrSlug"]>>
@@ -369,12 +372,11 @@ export const getStream = createServerFn({ method: "POST" })
     let rawPreviewRemaining: number;
 
     if (resolvedMovieId) {
-      // Fast path: movieId is already known — fire all 5 DB queries in a single parallel round-trip!
-      const [acc, prev, movieRes, mediaRes, histRes] = await Promise.all([
+      // Fast path: coalesced movie + media_sources lookup runs in parallel with per-user auth & resume queries
+      const [acc, prev, bundle, histRes] = await Promise.all([
         accessPromise,
         previewPromise,
-        supabaseAdmin.from("movies").select(movieSelectCols).eq("id", resolvedMovieId).maybeSingle(),
-        supabaseAdmin.from("media_sources").select("*").eq("movie_id", resolvedMovieId).maybeSingle(),
+        loadCachedMovieStreamBundleById(resolvedMovieId, forceRefresh),
         supabaseAdmin
           .from("watch_history")
           .select("position_seconds, duration_seconds")
@@ -384,8 +386,8 @@ export const getStream = createServerFn({ method: "POST" })
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
-      movieMeta = (movieRes.data as SlimMovieMeta | null) ?? null;
-      srcRes = mediaRes;
+      movieMeta = (bundle.movie as SlimMovieMeta | null) ?? null;
+      srcRes = { data: bundle.mediaSource };
       historyRes = histRes;
       if (!movieMeta && !HIDE_MUNOWATCH_CATALOG) {
         const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
@@ -405,29 +407,23 @@ export const getStream = createServerFn({ method: "POST" })
         return { ok: false, reason: "not-found" };
       }
     } else if ("movieSlug" in data) {
-      const { data: slugMovie } = await supabaseAdmin
-        .from("movies")
-        .select(movieSelectCols)
-        .eq("slug", data.movieSlug)
-        .maybeSingle();
-      if (slugMovie) {
-        movieMeta = slugMovie as SlimMovieMeta;
+      const [acc, prev, bundle] = await Promise.all([
+        accessPromise,
+        previewPromise,
+        loadCachedMovieStreamBundleBySlug(data.movieSlug, forceRefresh),
+      ]);
+      verification = acc;
+      rawPreviewRemaining = prev;
+      if (bundle.movie) {
+        movieMeta = bundle.movie as SlimMovieMeta;
         resolvedMovieId = movieMeta.id;
-        const [acc, prev, mediaRes, histRes] = await Promise.all([
-          accessPromise,
-          previewPromise,
-          supabaseAdmin.from("media_sources").select("*").eq("movie_id", resolvedMovieId).maybeSingle(),
-          supabaseAdmin
-            .from("watch_history")
-            .select("position_seconds, duration_seconds")
-            .eq("user_id", context.userId)
-            .eq("movie_id", resolvedMovieId)
-            .maybeSingle(),
-        ]);
-        verification = acc;
-        rawPreviewRemaining = prev;
-        srcRes = mediaRes;
-        historyRes = histRes;
+        srcRes = { data: bundle.mediaSource };
+        historyRes = await supabaseAdmin
+          .from("watch_history")
+          .select("position_seconds, duration_seconds")
+          .eq("user_id", context.userId)
+          .eq("movie_id", resolvedMovieId)
+          .maybeSingle();
       } else {
         if (!HIDE_MUNOWATCH_CATALOG) {
           const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
@@ -445,23 +441,15 @@ export const getStream = createServerFn({ method: "POST" })
           munowatch_series_code: null,
         };
         resolvedMovieId = movieMeta.id;
-        const [acc, prev] = await Promise.all([accessPromise, previewPromise]);
-        verification = acc;
-        rawPreviewRemaining = prev;
         srcRes = { data: null };
         historyRes = { data: null };
       }
     } else {
-      // Episode path: load episode + parent series metadata in parallel with access, media_sources, and watch_history
-      const [acc, prev, epRes, mediaRes, histRes] = await Promise.all([
+      // Episode path: coalesced episode + series + media_sources lookup in parallel with per-user auth & resume
+      const [acc, prev, bundle, histRes] = await Promise.all([
         accessPromise,
         previewPromise,
-        supabaseAdmin
-          .from("episodes")
-          .select("id, season_number, episode_number, series(published, yocinema_id)")
-          .eq("id", episodeId!)
-          .maybeSingle(),
-        supabaseAdmin.from("media_sources").select("*").eq("episode_id", episodeId!).maybeSingle(),
+        loadCachedEpisodeStreamBundle(episodeId!, forceRefresh),
         supabaseAdmin
           .from("watch_history")
           .select("position_seconds, duration_seconds")
@@ -471,8 +459,8 @@ export const getStream = createServerFn({ method: "POST" })
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
-      epMeta = (epRes.data as SlimEpisodeMeta | null) ?? null;
-      srcRes = mediaRes;
+      epMeta = (bundle.episode as SlimEpisodeMeta | null) ?? null;
+      srcRes = { data: bundle.mediaSource };
       historyRes = histRes;
     }
 
@@ -900,12 +888,16 @@ export const getStream = createServerFn({ method: "POST" })
         provider = "bunny";
       }
       if (src.video_path && !src.bunny_video_id) {
-        const ttl = premium
-          ? PAID_SIGNED_URL_TTL_SECONDS
-          : Math.max(30, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 15);
-        const { data: signed } = await supabaseAdmin.storage.from("videos").createSignedUrl(src.video_path, ttl);
-        if (signed?.signedUrl) {
-          url = signed.signedUrl;
+        const storageStream = await resolveSupabaseStorageStreamUrl({
+          videoPath: src.video_path,
+          isPremium: premium,
+          previewRemainingSeconds: previewRemaining,
+          forceRefresh,
+        });
+        if (storageStream?.url) {
+          url = storageStream.url;
+          fallbackUrl = storageStream.fallbackUrl;
+          cdnDomain = storageStream.cdnDomain;
           provider = "storage";
         }
       }
