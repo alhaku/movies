@@ -362,8 +362,10 @@ describe("Direct CDN Streaming — Secure GET /api/movies/:id/playback & failure
     expect(renormalised.genres.length).toBe(hitByExt!.movie.genres.length);
     expect(renormalised.categories.length).toBe(hitByExt!.movie.categories.length);
 
-    // Merging with a DB movie deduplicates by external ID and fills missing posters
-    const dbMovie = normaliseMovie({
+    // Merging with DB movies:
+    // - Keeps DB movies that have a verified direct CDN link (deduplicated by external ID) or direct DB source
+    // - Excludes DB movies that require Munowatch API (e.g. mw-18148 not in movieslinks.txt) or YoCinema API
+    const directDbMovie = normaliseMovie({
       id: "11111111-1111-4111-8111-111111111111",
       slug: "love-better-than-immortality-mw-83214",
       title: "Love Better Than Immortality S01E20",
@@ -373,10 +375,42 @@ describe("Direct CDN Streaming — Secure GET /api/movies/:id/playback & failure
       release_year: 2024,
       published: true,
     });
-    const merged = mergeDbMoviesWithDirectCdnCatalog([dbMovie]);
-    expect(merged.length).toBe(catalogMovies.length);
-    expect(merged[0]?.id).toBe(dbMovie.id);
+    const munowatchApiOnlyMovie = normaliseMovie({
+      id: "22222222-2222-4222-8222-222222222222",
+      slug: "old-munowatch-api-movie-mw-18148",
+      title: "Old Munowatch API Movie",
+      poster_url: "https://example.com/p.jpg",
+      vj_name: "VJ Junior",
+      release_year: 2023,
+      published: true,
+    });
+    const yocinemaApiOnlyMovie = normaliseMovie({
+      id: "33333333-3333-4333-8333-333333333333",
+      slug: "yocinema-api-only-movie",
+      title: "YoCinema API Only Movie",
+      yocinema_id: "yc-9999",
+      poster_url: "https://example.com/y.jpg",
+      release_year: 2024,
+      published: true,
+    });
+    const directStorageDbMovie = normaliseMovie({
+      id: "44444444-4444-4444-8444-444444444444",
+      slug: "uploaded-bunny-movie",
+      title: "Uploaded Bunny Movie",
+      poster_url: "https://example.com/b.jpg",
+      release_year: 2025,
+      published: true,
+    });
+    const merged = mergeDbMoviesWithDirectCdnCatalog(
+      [directDbMovie, munowatchApiOnlyMovie, yocinemaApiOnlyMovie, directStorageDbMovie],
+      { directDbMovieIds: new Set([directStorageDbMovie.id, yocinemaApiOnlyMovie.id]) },
+    );
+    expect(merged.length).toBe(catalogMovies.length + 1);
+    expect(merged[0]?.id).toBe(directDbMovie.id);
     expect(merged[0]?.poster_url).toContain("/api/poster?");
+    expect(merged.some((m) => m.id === directStorageDbMovie.id)).toBe(true);
+    expect(merged.some((m) => m.id === munowatchApiOnlyMovie.id)).toBe(false);
+    expect(merged.some((m) => m.id === yocinemaApiOnlyMovie.id)).toBe(false);
 
     // Secure playback endpoint also resolves by deterministic UUID
     const { createLocalToken } = await import("@/integrations/supabase/local-store.server");

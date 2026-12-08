@@ -35,16 +35,23 @@ function isMissingRelationError(err: unknown): boolean {
 export const HIDE_ALL_PUBLIC_CATALOG = false;
 
 /**
+ * Controls whether ALL YoCinema catalog titles (both translated and original/non-translated Axis
+ * movies & series) are hidden across public web & mobile views without deleting database rows.
+ */
+export const HIDE_YOCINEMA_CATALOG = true;
+
+/**
  * Controls whether Munowatch catalog titles are hidden across public web & mobile views.
- * Kept `false` so both YoCinema and Munowatch movies, series, and channels are served together.
  */
 export const HIDE_MUNOWATCH_CATALOG = false;
-export const YOCINEMA_ONLY_CATALOG = HIDE_MUNOWATCH_CATALOG;
+export const YOCINEMA_ONLY_CATALOG = HIDE_MUNOWATCH_CATALOG && !HIDE_YOCINEMA_CATALOG;
 export const CATALOG_PROVIDER_CACHE_SCOPE = HIDE_ALL_PUBLIC_CATALOG
   ? "empty"
-  : YOCINEMA_ONLY_CATALOG
-    ? "yocinema-only"
-    : "all";
+  : HIDE_YOCINEMA_CATALOG
+    ? "direct-no-yocinema"
+    : YOCINEMA_ONLY_CATALOG
+      ? "yocinema-only"
+      : "all";
 
 export type CatalogProviderRecordLike = {
   yocinema_id?: string | null;
@@ -54,11 +61,14 @@ export type CatalogProviderRecordLike = {
   poster_url?: string | null;
 };
 
-/** Returns true when a movie or series record is linked to a YoCinema catalog ID. */
+/** Returns true when a movie or series record is linked to YoCinema (translated or image proxy). */
 export function isYocinemaCatalogRecord(
-  row: { yocinema_id?: string | null } | null | undefined,
+  row: { yocinema_id?: string | null; poster_url?: string | null } | null | undefined,
 ): boolean {
-  return typeof row?.yocinema_id === "string" && row.yocinema_id.trim().length > 0;
+  if (!row) return false;
+  if (typeof row.yocinema_id === "string" && row.yocinema_id.trim().length > 0) return true;
+  if (typeof row.poster_url === "string" && row.poster_url.includes("/api/yocinema/")) return true;
+  return false;
 }
 
 /** Returns true when a movie or series record originated from Munowatch. */
@@ -82,14 +92,15 @@ export function isMunowatchCatalogRecord(
 
 /**
  * Determines whether a movie or series record should be visible in public catalog views.
- * When `HIDE_ALL_PUBLIC_CATALOG` is active, all existing catalog records are hidden from
- * public views without deleting or modifying any database rows.
+ * When `HIDE_ALL_PUBLIC_CATALOG` or `HIDE_YOCINEMA_CATALOG` is active, matching catalog records
+ * are hidden from public views without deleting or modifying any database rows.
  */
 export function isVisiblePublicCatalogRecord(
   row: CatalogProviderRecordLike | null | undefined,
 ): boolean {
   if (!row) return false;
   if (HIDE_ALL_PUBLIC_CATALOG) return false;
+  if (HIDE_YOCINEMA_CATALOG && isYocinemaCatalogRecord(row)) return false;
   if (YOCINEMA_ONLY_CATALOG) {
     return isYocinemaCatalogRecord(row);
   }

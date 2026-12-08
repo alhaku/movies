@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { HIDE_ALL_PUBLIC_CATALOG } from "./catalog";
+import { HIDE_ALL_PUBLIC_CATALOG, HIDE_YOCINEMA_CATALOG } from "./catalog";
+const HIDE_AXIS_MOVIES = HIDE_ALL_PUBLIC_CATALOG || HIDE_YOCINEMA_CATALOG;
 import type {
   AxisAdminCacheStats,
   AxisAdminDashboardData,
@@ -129,7 +130,7 @@ function toSafeError(err: unknown): { message: string; status: number } {
 
 export const fetchAxisHomeFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ ok: true; data: AxisHomeResponse } | { ok: false; error: string; status: number }> => {
-    if (HIDE_ALL_PUBLIC_CATALOG) {
+    if (HIDE_AXIS_MOVIES) {
       return {
         ok: true,
         data: { bannerCount: 0, banners: [], sections: [], hasSportLive: false },
@@ -148,7 +149,7 @@ export const fetchAxisHomeFn = createServerFn({ method: "GET" }).handler(
 
 export const fetchAxisFiltersFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ ok: true; data: AxisBrowseFilters } | { ok: false; error: string }> => {
-    if (HIDE_ALL_PUBLIC_CATALOG) {
+    if (HIDE_AXIS_MOVIES) {
       return {
         ok: true,
         data: { genres: [], countries: [], years: [], sortOptions: ["Hottest", "Latest", "Rating"] },
@@ -174,7 +175,7 @@ const trendingInput = z
 export const fetchAxisTrendingFn = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => trendingInput.parse(d ?? {}))
   .handler(async ({ data }): Promise<{ ok: true; items: AxisSubject[] } | { ok: false; error: string }> => {
-    if (HIDE_ALL_PUBLIC_CATALOG) {
+    if (HIDE_AXIS_MOVIES) {
       return { ok: true, items: [] };
     }
     try {
@@ -206,7 +207,7 @@ export const fetchAxisBrowseFn = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => browseInput.parse(d ?? {}))
   .handler(
     async ({ data }): Promise<{ ok: true; data: AxisBrowseResponse } | { ok: false; error: string; status: number }> => {
-      if (HIDE_ALL_PUBLIC_CATALOG) {
+      if (HIDE_AXIS_MOVIES) {
         return {
           ok: true,
           data: {
@@ -243,7 +244,7 @@ export const fetchAxisSearchFn = createServerFn({ method: "POST" })
       | { ok: true; query: string; count: number; total: number; results: AxisSubject[] }
       | { ok: false; error: string; status: number }
     > => {
-      if (HIDE_ALL_PUBLIC_CATALOG) {
+      if (HIDE_AXIS_MOVIES) {
         return { ok: true, query: data.q, count: 0, total: 0, results: [] };
       }
       try {
@@ -267,7 +268,7 @@ const suggestInput = z
 export const fetchAxisSuggestFn = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => suggestInput.parse(d))
   .handler(async ({ data }): Promise<{ ok: true; suggestions: AxisSearchSuggestion[] }> => {
-    if (HIDE_ALL_PUBLIC_CATALOG) return { ok: true, suggestions: [] };
+    if (HIDE_AXIS_MOVIES) return { ok: true, suggestions: [] };
     try {
       const axis = await import("./yocinema-axis.server");
       const suggestions = await axis.suggestAxis(data.q, data.limit ?? 10);
@@ -295,10 +296,10 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
         }
       | { ok: false; error: string; status: number }
     > => {
-      if (HIDE_ALL_PUBLIC_CATALOG) {
+      if (HIDE_AXIS_MOVIES) {
         return {
           ok: false,
-          error: "The movie catalog is being refreshed with new titles.",
+          error: "This title is not currently available.",
           status: 404,
         };
       }
@@ -354,7 +355,7 @@ const warmAxisInput = z
 export const warmAxisStreamFn = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => warmAxisInput.parse(d))
   .handler(async ({ data }): Promise<{ ok: boolean; preconnectOrigin: string | null }> => {
-    if (HIDE_ALL_PUBLIC_CATALOG) return { ok: false, preconnectOrigin: null };
+    if (HIDE_AXIS_MOVIES) return { ok: false, preconnectOrigin: null };
     try {
       const axis = await import("./yocinema-axis.server");
       const stream = await axis.getAxisStream({
@@ -395,11 +396,11 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => playbackInput.parse(d))
   .handler(async ({ data, context }): Promise<AxisPlaybackResult> => {
-    if (HIDE_ALL_PUBLIC_CATALOG) {
+    if (HIDE_AXIS_MOVIES) {
       return {
         ok: false,
         reason: "not-available",
-        message: "The movie catalog is being refreshed with new titles.",
+        message: "This title is not currently available.",
       };
     }
     const streamStartedAt = Date.now();
@@ -502,6 +503,7 @@ export const getAxisCaptionsFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => captionsInput.parse(d))
   .handler(async ({ data }): Promise<{ ok: true; captions: AxisClientCaption[] }> => {
+    if (HIDE_AXIS_MOVIES) return { ok: true, captions: [] };
     try {
       const axis = await import("./yocinema-axis.server");
       const res = await axis.getAxisCaptions(data);

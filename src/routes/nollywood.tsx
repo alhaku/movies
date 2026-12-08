@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -11,6 +11,7 @@ import {
   fetchAxisFiltersFn,
   fetchAxisSearchFn,
 } from "@/lib/yocinema-axis.functions";
+import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
 
 type NollywoodSearch = {
@@ -22,6 +23,11 @@ type NollywoodSearch = {
 };
 
 export const Route = createFileRoute("/nollywood")({
+  beforeLoad: () => {
+    if (HIDE_YOCINEMA_CATALOG) {
+      throw redirect({ to: "/movies" });
+    }
+  },
   validateSearch: (s: Record<string, unknown>): NollywoodSearch => {
     const typeVal = s["type"];
     const sortVal = s["sort"];

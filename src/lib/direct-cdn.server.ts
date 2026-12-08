@@ -12,9 +12,11 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "./access.server";
-import { invalidateCatalogCache } from "./cache.server";
+import { catalogCache, invalidateCatalogCache } from "./cache.server";
 import {
+  HIDE_YOCINEMA_CATALOG,
   isVisiblePublicCatalogRecord,
+  isYocinemaCatalogRecord,
   normalizeVjLabel,
   slugifyCatalogLabel,
   type Movie,
@@ -538,17 +540,132 @@ export function getDirectCdnCatalogMovies(): Movie[] {
 }
 
 /**
- * Merges database movies with ALL remaining valid direct-link movies from movieslinks.txt
- * without duplicating any movie already in Supabase (matched strictly by stable external ID).
- * Preserves existing DB posters/metadata first and ensures every movie carries a valid poster URL.
+ * Loads the set of Supabase `movies.id` values that have a verified API-free playable source
+ * in `media_sources` (direct MP4/HLS/CDN URL, Bunny Stream video, or Supabase Storage upload).
+ * Movies that rely solely on Munowatch API (`munowatch://`) or YoCinema API (`yocinema_id`)
+ * are intentionally NOT included.
  */
-export function mergeDbMoviesWithDirectCdnCatalog(dbMovies: Movie[]): Movie[] {
+export async function loadDirectPlayableDbMovieIds(): Promise<Set<string>> {
+  return catalogCache.getOrLoad(
+    "direct:playable-db-movie-ids:v1",
+    async () => {
+      const ids = new Set<string>();
+      const CHUNK = 1000;
+      const MAX_ROWS = 10_000;
+      for (let from = 0; from < MAX_ROWS; from += CHUNK) {
+        const { data, error } = await supabaseAdmin
+          .from("media_sources")
+          .select("movie_id, video_url, video_path, bunny_video_id")
+          .not("movie_id", "is", null)
+          .range(from, from + CHUNK - 1);
+        if (error || !data || data.length === 0) break;
+        for (const row of data) {
+          const movieId = row.movie_id;
+          if (!movieId) continue;
+          const hasStorage = Boolean(row.video_path?.trim());
+          const hasBunny = Boolean(row.bunny_video_id?.trim());
+          const hasDirectUrl = Boolean(
+            row.video_url && classifyStreamingUrl(row.video_url).isPlayableDirect,
+          );
+          if (hasStorage || hasBunny || hasDirectUrl) {
+            ids.add(movieId);
+          }
+        }
+        if (data.length < CHUNK) break;
+      }
+      return ids;
+    },
+    { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
+  );
+}
+
+/**
+ * Returns true if a DB movie row can stream directly WITHOUT requiring any external streaming API
+ * (Munowatch API or YoCinema API).
+ */
+export function isDbMovieDirectPlayableWithoutApi(
+  movie: {
+    id?: string | null;
+    slug?: string | null;
+    munowatch_id?: string | null;
+    external_movie_id?: string | null;
+    playback_url?: string | null;
+    yocinema_id?: string | null;
+    poster_url?: string | null;
+  },
+  directDbMovieIds?: Set<string> | null,
+): boolean {
+  if (HIDE_YOCINEMA_CATALOG && isYocinemaCatalogRecord(movie)) {
+    return false;
+  }
+  const index = getDirectCatalogIndex();
+  const extId = extractStableExternalMovieId(movie);
+  if (extId && index.byExternalId.has(extId)) {
+    return true;
+  }
+  if (typeof movie.playback_url === "string" && classifyStreamingUrl(movie.playback_url).isPlayableDirect) {
+    return true;
+  }
+  if (movie.id && directDbMovieIds?.has(movie.id)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Single-movie check used by movie detail routes so direct links to legacy API-only movies
+ * (e.g. old Munowatch API or YoCinema API titles without a direct CDN source) are excluded.
+ */
+export async function checkSingleDbMovieDirectPlayable(movie: {
+  id?: string | null;
+  slug?: string | null;
+  munowatch_id?: string | null;
+  external_movie_id?: string | null;
+  playback_url?: string | null;
+  yocinema_id?: string | null;
+  poster_url?: string | null;
+}): Promise<boolean> {
+  if (HIDE_YOCINEMA_CATALOG && isYocinemaCatalogRecord(movie)) {
+    return false;
+  }
+  if (isDbMovieDirectPlayableWithoutApi(movie)) {
+    return true;
+  }
+  if (!movie.id) return false;
+  const { data: src } = await supabaseAdmin
+    .from("media_sources")
+    .select("video_url, video_path, bunny_video_id")
+    .eq("movie_id", movie.id)
+    .maybeSingle();
+  if (!src) return false;
+  return Boolean(
+    src.video_path?.trim() ||
+      src.bunny_video_id?.trim() ||
+      (src.video_url && classifyStreamingUrl(src.video_url).isPlayableDirect),
+  );
+}
+
+/**
+ * Merges ONLY API-free, directly playable database movies with ALL remaining valid direct-link
+ * movies from movieslinks.txt without duplicating any movie (matched strictly by stable external ID).
+ * Excludes all movies that require the Munowatch API or YoCinema API, preserves DB posters/metadata
+ * for matched direct-playable titles, and ensures every movie carries a valid poster URL.
+ */
+export function mergeDbMoviesWithDirectCdnCatalog(
+  dbMovies: Movie[],
+  options?: { directDbMovieIds?: Set<string> | null },
+): Movie[] {
   const index = getDirectCatalogIndex();
   const existingExternalIds = new Set<string>();
   const existingSlugs = new Set<string>();
   const merged: Movie[] = [];
 
   for (const m of dbMovies) {
+    // Exclude any DB movie that relies on the Munowatch API or YoCinema API
+    if (!isDbMovieDirectPlayableWithoutApi(m, options?.directDbMovieIds)) {
+      continue;
+    }
+
     existingSlugs.add(m.slug);
     const extId = extractStableExternalMovieId({ slug: m.slug });
     if (extId) existingExternalIds.add(extId);
@@ -2047,11 +2164,11 @@ export async function authorizeMoviePlaybackServer(params: {
     }
   }
 
-  // 7. YoCinema direct CDN (when configured)
+  // 7. YoCinema direct CDN (disabled for public users when HIDE_YOCINEMA_CATALOG is active)
   const yocinemaId =
     src?.yocinema_movie_id ??
     (typeof movieRow["yocinema_id"] === "string" ? movieRow["yocinema_id"] : null);
-  if (yocinemaId) {
+  if (yocinemaId && (!HIDE_YOCINEMA_CATALOG || isAdmin)) {
     const yo = await import("./yocinema.server");
     if (yo.yocinemaConfigured()) {
       const resolved = await yo

@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Film, Globe, Mic2, RefreshCw, Trophy } from "lucide-react";
+import { Film, Mic2, RefreshCw, Trophy } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
@@ -144,34 +144,34 @@ function Home() {
           <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore catalogs">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <Link
-              to="/originals"
+              to="/movies"
               className="group flex items-center gap-3 rounded-xl border border-primary/35 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <Globe className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Originals &amp; Subtitled
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  Movies, TV &amp; Anime with multi-language captions
-                </p>
-              </div>
-            </Link>
-            <Link
-              to="/nollywood"
-              className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
             >
               <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
                 <Film className="size-5" />
               </span>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Nollywood
+                  All Direct Movies
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
-                  Latest Nigerian movies &amp; drama series
+                  Browse {rows.totalCount > 0 ? rows.totalCount.toLocaleString() : "thousands of"} instant-play HD movies
+                </p>
+              </div>
+            </Link>
+            <Link
+              to="/categories"
+              className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
+            >
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+                <Mic2 className="size-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
+                  Genres &amp; VJs
+                </p>
+                <p className="truncate text-xs text-muted-foreground">
+                  Explore movies by genre, category &amp; translator
                 </p>
               </div>
             </Link>

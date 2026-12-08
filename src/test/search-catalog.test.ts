@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
+  HIDE_YOCINEMA_CATALOG,
   isMunowatchCatalogRecord,
   isVisiblePublicCatalogRecord,
   isYocinemaCatalogRecord,
@@ -95,8 +96,9 @@ describe("Unified search & facet helpers", () => {
     expect(filterMovies(movies, { q: "trending" }).map((m) => m.id)).toEqual(["m1"]);
   });
 
-  it("exposes YoCinema and Munowatch titles in the public front end when HIDE_ALL_PUBLIC_CATALOG is disabled", () => {
+  it("hides all YoCinema titles from the public front end while keeping direct catalog titles visible", () => {
     expect(HIDE_ALL_PUBLIC_CATALOG).toBe(false);
+    expect(HIDE_YOCINEMA_CATALOG).toBe(true);
     expect(HIDE_MUNOWATCH_CATALOG).toBe(false);
 
     const yocinemaMovie = {
@@ -105,6 +107,13 @@ describe("Unified search & facet helpers", () => {
       yocinema_id: "65f1234567890abcdef12345",
       munowatch_id: null,
       poster_url: "/api/yocinema/image?id=65f1234567890abcdef12345",
+    };
+    const yocinemaPosterOnly = {
+      id: "yo-2",
+      slug: "legacy-yocinema-title",
+      yocinema_id: null,
+      munowatch_id: null,
+      poster_url: "/api/yocinema/image?id=65f1234567890abcdef99999",
     };
     const munowatchMovie = {
       id: "mw-1",
@@ -121,6 +130,7 @@ describe("Unified search & facet helpers", () => {
     };
 
     expect(isYocinemaCatalogRecord(yocinemaMovie)).toBe(true);
+    expect(isYocinemaCatalogRecord(yocinemaPosterOnly)).toBe(true);
     expect(isYocinemaCatalogRecord(munowatchMovie)).toBe(false);
     expect(isYocinemaCatalogRecord(munowatchSlugOnly)).toBe(false);
 
@@ -128,7 +138,8 @@ describe("Unified search & facet helpers", () => {
     expect(isMunowatchCatalogRecord(munowatchMovie)).toBe(true);
     expect(isMunowatchCatalogRecord(munowatchSlugOnly)).toBe(true);
 
-    expect(isVisiblePublicCatalogRecord(yocinemaMovie)).toBe(true);
+    expect(isVisiblePublicCatalogRecord(yocinemaMovie)).toBe(false);
+    expect(isVisiblePublicCatalogRecord(yocinemaPosterOnly)).toBe(false);
     expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(true);
     expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(true);
     expect(isVisiblePublicCatalogRecord(null)).toBe(false);

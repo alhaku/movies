@@ -1,6 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
-import { HIDE_MUNOWATCH_CATALOG, isVisiblePublicCatalogRecord } from "@/lib/catalog";
+import {
+  HIDE_MUNOWATCH_CATALOG,
+  HIDE_YOCINEMA_CATALOG,
+  isVisiblePublicCatalogRecord,
+} from "@/lib/catalog";
 import { getServerEnv } from "@/lib/env.server";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import {
@@ -485,6 +489,13 @@ export const Route = createFileRoute("/api/mobile/stream")({
             }
           }
         } else if (yocinemaMovieId) {
+          if (HIDE_YOCINEMA_CATALOG && !isAdmin) {
+            return mobileJson(
+              { ok: false, reason: "not-found", message: "This title is not currently available." },
+              404,
+              request,
+            );
+          }
           const yo = await import("@/lib/yocinema.server");
           if (!yo.yocinemaConfigured()) {
             return mobileJson(

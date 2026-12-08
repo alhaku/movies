@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -26,6 +26,7 @@ import {
   fetchAxisSuggestFn,
   fetchAxisTrendingFn,
 } from "@/lib/yocinema-axis.functions";
+import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
 
 type OriginalsSearch = {
@@ -42,6 +43,11 @@ type OriginalsSearch = {
 };
 
 export const Route = createFileRoute("/originals")({
+  beforeLoad: () => {
+    if (HIDE_YOCINEMA_CATALOG) {
+      throw redirect({ to: "/movies" });
+    }
+  },
   validateSearch: (s: Record<string, unknown>): OriginalsSearch => {
     const typeVal = s["type"];
     const sortVal = s["sort"];

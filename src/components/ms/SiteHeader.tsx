@@ -2,9 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
   Clapperboard,
-  Film,
   Gift,
-  Globe,
   Home,
   LayoutDashboard,
   ListVideo,
@@ -41,11 +39,9 @@ import { cn } from "@/lib/utils";
 
 const NAV = [
   { to: "/", label: "Home", icon: Home },
-  { to: "/originals", label: "Originals", icon: Globe },
-  { to: "/nollywood", label: "Nollywood", icon: Film },
-  { to: "/sports", label: "Sports", icon: Trophy },
   { to: "/movies", label: "Movies", icon: Clapperboard },
   { to: "/series", label: "Series", icon: ListVideo },
+  { to: "/sports", label: "Sports", icon: Trophy },
   { to: "/plans", label: "Plans", icon: Tags },
 ] as const;
 

@@ -4,6 +4,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   CATALOG_PROVIDER_CACHE_SCOPE,
   HIDE_ALL_PUBLIC_CATALOG,
+  HIDE_YOCINEMA_CATALOG,
   MOVIE_CARD_SELECT,
   MOVIE_SELECT,
   SERIES_CARD_SELECT,
@@ -110,9 +111,14 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    `catalog:movies:slim:v4:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+    `catalog:movies:slim:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const [{ supabaseAdmin }, { loadDirectPlayableDbMovieIds, mergeDbMoviesWithDirectCdnCatalog }] =
+        await Promise.all([
+          import("@/integrations/supabase/client.server"),
+          import("./direct-cdn.server"),
+        ]);
+      const directDbMovieIdsPromise = loadDirectPlayableDbMovieIds();
       const all: Movie[] = [];
       for (let from = 0; from < CATALOG_MAX_MOVIES; from += CATALOG_PAGE_CHUNK) {
         const to = from + CATALOG_PAGE_CHUNK - 1;
@@ -134,9 +140,9 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
         all.push(...batch);
         if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
       }
+      const directDbMovieIds = await directDbMovieIdsPromise;
       if (!YOCINEMA_ONLY_CATALOG) {
-        const { mergeDbMoviesWithDirectCdnCatalog } = await import("./direct-cdn.server");
-        return mergeDbMoviesWithDirectCdnCatalog(all);
+        return mergeDbMoviesWithDirectCdnCatalog(all, { directDbMovieIds });
       }
       return all;
     },
@@ -432,7 +438,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
     }
     const { catalogCache } = await import("./cache.server");
     const payload = await catalogCache.getOrLoad(
-      `catalog:homepage:v4:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+      `catalog:homepage:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
           getCachedSlimMovies(),
@@ -499,13 +505,15 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
     );
 
     // Fire-and-forget server keep-alive & Hop-1 pre-warm for featured/trending movies (throttled every 6m)
-    const warmIds = [...(payload.featuredList ?? []), ...(payload.trending ?? []).slice(0, 4)]
-      .map((m) => m?.yocinema_id)
-      .filter((id): id is string => Boolean(id));
-    if (warmIds.length > 0) {
-      void import("./yocinema.server")
-        .then((yo) => yo.scheduleYocinemaWarmup(warmIds))
-        .catch(() => {});
+    if (!HIDE_YOCINEMA_CATALOG) {
+      const warmIds = [...(payload.featuredList ?? []), ...(payload.trending ?? []).slice(0, 4)]
+        .map((m) => m?.yocinema_id)
+        .filter((id): id is string => Boolean(id));
+      if (warmIds.length > 0) {
+        void import("./yocinema.server")
+          .then((yo) => yo.scheduleYocinemaWarmup(warmIds))
+          .catch(() => {});
+      }
     }
 
     return payload;
@@ -557,7 +565,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:unified:v4:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:unified:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -708,7 +716,7 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
     if (!q) return { items: [], shortcuts: [], totalMatches: 0 };
 
     return catalogCache.getOrLoad(
-      `catalog:quick:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
+      `catalog:quick:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
       async () => {
         const [movies, seriesList] = await Promise.all([
           getCachedSlimMovies(),
@@ -848,7 +856,7 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:search:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:search:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -973,7 +981,7 @@ export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
     }
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:summary:v2:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+      `catalog:summary:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, seriesList, genres, categories] = await Promise.all([
           getCachedSlimMovies(),
@@ -1154,9 +1162,13 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:movie:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
+      `catalog:movie:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
       async () => {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const [{ supabaseAdmin }, { checkSingleDbMovieDirectPlayable, lookupDirectCdnMovieByIdOrSlug }] =
+          await Promise.all([
+            import("@/integrations/supabase/client.server"),
+            import("./direct-cdn.server"),
+          ]);
         const { data: row, error } = await supabaseAdmin
           .from("movies")
           .select(MOVIE_SELECT)
@@ -1164,6 +1176,7 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
           .maybeSingle();
         if (!error && row) {
           if (!isVisiblePublicCatalogRecord(row)) return null;
+          if (!(await checkSingleDbMovieDirectPlayable(row))) return null;
           return normaliseMovie(row);
         }
 
@@ -1177,13 +1190,16 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
               .ilike("slug", `%-mw-${legacyStubMatch[1]}`)
               .limit(1)
               .maybeSingle();
-            if (repairedRow && isVisiblePublicCatalogRecord(repairedRow)) {
+            if (
+              repairedRow &&
+              isVisiblePublicCatalogRecord(repairedRow) &&
+              (await checkSingleDbMovieDirectPlayable(repairedRow))
+            ) {
               return normaliseMovie(repairedRow);
             }
           }
 
           // Fall back to unified direct-link catalog so every direct-link movie has a full detail page
-          const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
           const directHit = lookupDirectCdnMovieByIdOrSlug(data.slug);
           if (directHit) {
             return directHit.movie;

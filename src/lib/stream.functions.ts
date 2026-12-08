@@ -2,7 +2,11 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
-import { HIDE_MUNOWATCH_CATALOG, isVisiblePublicCatalogRecord } from "./catalog";
+import {
+  HIDE_MUNOWATCH_CATALOG,
+  HIDE_YOCINEMA_CATALOG,
+  isVisiblePublicCatalogRecord,
+} from "./catalog";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
 export type StreamAudioSource = {
@@ -179,7 +183,7 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         }
       }
 
-      if (yocinemaMovieId && yo.yocinemaConfigured()) {
+      if (yocinemaMovieId && !HIDE_YOCINEMA_CATALOG && yo.yocinemaConfigured()) {
         const resolved = await yo
           .resolveYocinemaPlayRedirect({
             yocinemaId: yocinemaMovieId,
@@ -768,6 +772,9 @@ export const getStream = createServerFn({ method: "POST" })
       url = proxyUrl;
       fallbackUrl = null;
     } else if (yocinemaMovieId) {
+      if (HIDE_YOCINEMA_CATALOG && !isAdmin) {
+        return { ok: false, reason: "not-found" };
+      }
       const yo = await import("./yocinema.server");
       if (!yo.yocinemaConfigured()) {
         return {

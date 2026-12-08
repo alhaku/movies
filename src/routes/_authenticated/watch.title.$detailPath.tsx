@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { RefreshCw } from "lucide-react";
@@ -22,6 +22,7 @@ import {
   getAxisCaptionsFn,
   getAxisPlaybackStreamFn,
 } from "@/lib/yocinema-axis.functions";
+import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 
@@ -35,6 +36,11 @@ type WatchTitleSearch = {
 };
 
 export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")({
+  beforeLoad: () => {
+    if (HIDE_YOCINEMA_CATALOG) {
+      throw redirect({ to: "/movies" });
+    }
+  },
   validateSearch: (s: Record<string, unknown>): WatchTitleSearch => {
     const seasonNum = Number(s["season"]);
     const episodeNum = Number(s["episode"]);
