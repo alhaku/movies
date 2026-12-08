@@ -259,7 +259,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
 
         // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN origin
         const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
-        const responseCacheKey = `mobile:resp:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
+        const responseCacheKey = `mobile:resp:v4:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
           type,
           q,
           genreSlug,
@@ -277,7 +277,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             // Load full paginated slim catalog index once across all filter/page requests
             // (paginates past PostgREST's 1,000-row limit to stay 100% synced with website catalog)
             const snapshot = await catalogCache.getOrLoad(
-              `mobile:catalog:snapshot:v3:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+              `mobile:catalog:snapshot:v4:${CATALOG_PROVIDER_CACHE_SCOPE}`,
               async () => {
                 const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
@@ -369,7 +369,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   plans: plansRes.data ?? [],
                 };
               },
-              { ttlMs: 60_000, staleTtlMs: 300_000 },
+              { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
             );
 
             const includeTaxonomy = (type === "home" && page === 1) || type === "facets";

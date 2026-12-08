@@ -506,6 +506,7 @@ export type QueryOp = {
   }>;
   orders: Array<{ col: string; ascending: boolean }>;
   limit?: number;
+  range?: [number, number];
   single?: boolean;
   maybeSingle?: boolean;
 };
@@ -772,6 +773,9 @@ export function executeLocalQuery(q: QueryOp): {
       });
     }
     const count = rows.length;
+    if (Array.isArray(q.range) && q.range.length === 2) {
+      rows = rows.slice(Math.max(0, q.range[0]), Math.max(0, q.range[1] + 1));
+    }
     if (typeof q.limit === "number") rows = rows.slice(0, q.limit);
     const enriched = rows.map((r) => enrichRow(state, String(q.table), r, q.select));
     if (q.single) {

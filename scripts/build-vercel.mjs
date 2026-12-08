@@ -48,6 +48,25 @@ for (const cfOnly of ["_headers", ".assetsignore"]) {
 fs.mkdirSync(funcServerDir, { recursive: true });
 fs.cpSync(serverDir, funcServerDir, { recursive: true });
 
+// 3b. Bundle direct CDN movieslinks database inside __ssr.func so Vercel Serverless Functions
+// can read public/assets/aistudio/movieslinks_9665087a.txt directly from disk at runtime
+const aistudioAssetsSrc = path.join(repoRoot, "public", "assets", "aistudio");
+const aistudioAssetsDest = path.join(funcDir, "public", "assets", "aistudio");
+if (fs.existsSync(aistudioAssetsSrc)) {
+  const linkFiles = fs
+    .readdirSync(aistudioAssetsSrc)
+    .filter((name) => /^movieslinks.*\.txt$/i.test(name));
+  if (linkFiles.length > 0) {
+    fs.mkdirSync(aistudioAssetsDest, { recursive: true });
+    for (const file of linkFiles) {
+      fs.copyFileSync(path.join(aistudioAssetsSrc, file), path.join(aistudioAssetsDest, file));
+    }
+    console.log(
+      `[build-vercel] Bundled ${linkFiles.length} direct-link database file(s) into __ssr.func/public/assets/aistudio (${linkFiles.join(", ")})`,
+    );
+  }
+}
+
 // 4. Write ESM package marker + Vercel Function config + Node HTTP <-> Web Fetch adapter
 fs.writeFileSync(
   path.join(funcDir, "package.json"),
@@ -200,7 +219,7 @@ const vercelConfig = {
       continue: true,
     },
     {
-      src: "^/api/yocinema/image$",
+      src: "^/api/(yocinema/image|poster)$",
       headers: {
         "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
         "CDN-Cache-Control": "public, max-age=604800, stale-while-revalidate=86400, stale-if-error=604800",
@@ -218,7 +237,7 @@ const vercelConfig = {
       continue: true,
     },
     {
-      src: "^/api/(mobile/auth|mobile/account|mobile/payments|mobile/stream|mobile/download|mobile/health|preview/.*|download|yocinema/play|yocinema/download|public/marzpay/.*|cron/.*|local-db)(/.*)?$",
+      src: "^/api/(mobile/auth|mobile/account|mobile/payments|mobile/stream|mobile/download|mobile/health|movies/[^/]+/playback|movies/playback-failure|preview/.*|download|yocinema/play|yocinema/download|public/marzpay/.*|cron/.*|local-db)(/.*)?$",
       headers: {
         "Cache-Control": "private, no-store, no-cache, must-revalidate",
         "CDN-Cache-Control": "no-store",

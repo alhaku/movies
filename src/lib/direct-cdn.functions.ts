@@ -3,7 +3,6 @@
 // and records privileged actions to admin_audit_logs.
 
 import fs from "node:fs";
-import path from "node:path";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -84,16 +83,16 @@ export const importMoviesLinksFileFn = createServerFn({ method: "POST" })
     const admin = await requireAdminAccess(context);
     const {
       SUPPLIED_MOVIESLINKS_FILENAME,
-      SUPPLIED_MOVIESLINKS_RELATIVE_PATH,
       importMoviesLinksDatabase,
+      resolveSuppliedMoviesLinksFilePath,
     } = await import("./direct-cdn.server");
 
     let rawText = data.content ?? "";
     let filename = data.filename ?? "uploaded_movieslinks.txt";
 
     if (data.useSuppliedFile) {
-      const fullPath = path.resolve(process.cwd(), SUPPLIED_MOVIESLINKS_RELATIVE_PATH);
-      if (!fs.existsSync(fullPath)) {
+      const fullPath = resolveSuppliedMoviesLinksFilePath();
+      if (!fullPath) {
         throw new Error("Supplied movieslinks.txt database file was not found on the server.");
       }
       rawText = fs.readFileSync(fullPath, "utf8");

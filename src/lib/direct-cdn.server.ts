@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "./access.server";
 import { invalidateCatalogCache } from "./cache.server";
@@ -228,11 +229,56 @@ function isMissingSchemaError(err: unknown): boolean {
 }
 
 /**
+ * Resolves the supplied movieslinks.txt path across local dev, Vite SSR, and Vercel Lambda
+ * (`__ssr.func/server/*` -> `__ssr.func/public/assets/aistudio/...` or `/var/task/...`).
+ */
+export function resolveSuppliedMoviesLinksFilePath(): string | null {
+  const candidates: string[] = [];
+  const envOverride = process.env["MOVIESLINKS_FILE_PATH"]?.trim();
+  if (envOverride) {
+    candidates.push(path.resolve(envOverride));
+  }
+  const cwd = process.cwd();
+  candidates.push(
+    path.resolve(cwd, SUPPLIED_MOVIESLINKS_RELATIVE_PATH),
+    path.resolve(cwd, "assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+    path.resolve(cwd, "dist/client/assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+  );
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(
+      path.resolve(moduleDir, "../public/assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+      path.resolve(moduleDir, "../../public/assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+      path.resolve(moduleDir, "../../../public/assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+      path.resolve(moduleDir, "public/assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+      path.resolve(moduleDir, "assets/aistudio", SUPPLIED_MOVIESLINKS_FILENAME),
+    );
+  } catch {
+    // Non-file import.meta.url runtime
+  }
+  candidates.push(path.resolve("/var/task", SUPPLIED_MOVIESLINKS_RELATIVE_PATH));
+
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Ignore unreadable candidate paths
+    }
+  }
+  return null;
+}
+
+/**
  * Loads and parses the supplied movieslinks.txt file from disk, caching by mtime for O(1) lookups.
  */
 export function loadSuppliedMoviesLinksIndex(): ParsedMoviesLinksSummary {
-  const fullPath = path.resolve(process.cwd(), SUPPLIED_MOVIESLINKS_RELATIVE_PATH);
-  if (!fs.existsSync(fullPath)) {
+  const fullPath = resolveSuppliedMoviesLinksFilePath();
+  if (!fullPath) {
     return parseMoviesLinksText("");
   }
   const stat = fs.statSync(fullPath);

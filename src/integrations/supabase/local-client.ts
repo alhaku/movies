@@ -39,6 +39,7 @@ type QueryBuilder = {
   not: (col: string, subOp: string, val: unknown) => QueryBuilder;
   order: (col: string, opts?: { ascending?: boolean }) => QueryBuilder;
   limit: (n: number) => QueryBuilder;
+  range: (from: number, to: number) => QueryBuilder;
   single: () => QueryBuilder;
   maybeSingle: () => QueryBuilder;
   then: <TResult1 = LocalApiResult, TResult2 = never>(
@@ -116,6 +117,7 @@ export function createLocalSupabaseClient(fixedToken?: string): SupabaseClient<D
       filters: [] as Array<{ op: string; col: string; val: unknown; subOp?: string }>,
       orders: [] as Array<{ col: string; ascending: boolean }>,
       limit: undefined as number | undefined,
+      range: undefined as [number, number] | undefined,
       single: false,
       maybeSingle: false,
     };
@@ -188,6 +190,10 @@ export function createLocalSupabaseClient(fixedToken?: string): SupabaseClient<D
       },
       limit(n: number) {
         state.limit = n;
+        return builder;
+      },
+      range(from: number, to: number) {
+        state.range = [from, to];
         return builder;
       },
       single() {
