@@ -41,6 +41,7 @@ describe("normalizeBunnyCdnOrigin", () => {
     expect(normalizeBunnyCdnOrigin("https://192.168.1.10")).toBeNull();
     expect(normalizeBunnyCdnOrigin("https://172.16.0.1")).toBeNull();
     expect(normalizeBunnyCdnOrigin("https://intranet.local")).toBeNull();
+    expect(normalizeBunnyCdnOrigin("https://vz-5b447d66-222.b-cdn.net")).toBeNull();
   });
 });
 

@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronLeft, ChevronRight, Info, Loader2, Play, Star } from "lucide-react";
+import { ChevronLeft, ChevronRight, Film, Info, Loader2, Play, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { rememberMoviePreview, type Movie } from "@/lib/catalog";
 import {
   buildImageCandidateUrls,
+  buildPosterFallbackUrl,
   buildResponsiveImageProps,
   markCloudflareImageResizingFailed,
 } from "@/lib/cdn";
@@ -17,10 +18,12 @@ const DEFAULT_HERO_ROTATE_MS = 10_000;
 export const Hero = memo(function Hero({
   movie,
   movies,
+  loading = false,
   autoRotateMs = DEFAULT_HERO_ROTATE_MS,
 }: {
   movie: Movie | null | undefined;
   movies?: Movie[] | undefined;
+  loading?: boolean | undefined;
   autoRotateMs?: number | undefined;
 }) {
   const slides = useMemo(() => {
@@ -77,9 +80,20 @@ export const Hero = memo(function Hero({
 
   const backdropUrl = activeMovie?.backdrop_url;
   const posterUrl = activeMovie?.poster_url;
+  const posterFallback = activeMovie
+    ? buildPosterFallbackUrl({
+        id: activeMovie.id,
+        title: activeMovie.title,
+        year: activeMovie.release_year,
+        kind: "movie",
+      })
+    : null;
   const candidates = useMemo(
-    () => (backdropUrl || posterUrl ? buildImageCandidateUrls([backdropUrl, posterUrl]) : []),
-    [backdropUrl, posterUrl],
+    () =>
+      backdropUrl || posterUrl || posterFallback
+        ? buildImageCandidateUrls([backdropUrl, posterUrl, posterFallback])
+        : [],
+    [backdropUrl, posterUrl, posterFallback],
   );
   const [srcIdx, setSrcIdx] = useState(0);
   const [cfBypassed, setCfBypassed] = useState(false);
@@ -117,7 +131,41 @@ export const Hero = memo(function Hero({
   );
   const src = responsiveHero?.src ?? "";
 
-  if (!activeMovie) return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
+  if (!activeMovie) {
+    if (loading) {
+      return <div className="h-[68svh] min-h-[460px] w-full shimmer md:h-[80vh]" />;
+    }
+    return (
+      <section
+        aria-label="Catalog update"
+        className="relative flex min-h-[58vh] w-full items-center justify-center overflow-hidden bg-background px-4 pb-16 pt-28 sm:min-h-[64vh] md:px-8"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.16),transparent_60%)]"
+        />
+        <div className="relative mx-auto flex max-w-xl flex-col items-center text-center">
+          <span className="mb-4 flex size-14 items-center justify-center rounded-2xl border border-primary/30 bg-primary/10 text-primary">
+            <Film className="size-7" />
+          </span>
+          <h1 className="font-display text-4xl tracking-wide text-foreground sm:text-6xl">
+            New Movies Coming Soon
+          </h1>
+          <p className="mt-3 max-w-md text-sm text-muted-foreground sm:text-base">
+            Our movie and series catalog is being updated with fresh titles. Check back shortly.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <Button asChild variant="hero" size="lg">
+              <Link to="/sports">Watch Live Sports</Link>
+            </Button>
+            <Button asChild variant="glass" size="lg">
+              <Link to="/plans">View Plans</Link>
+            </Button>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section

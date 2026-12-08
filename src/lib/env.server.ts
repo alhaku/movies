@@ -428,7 +428,8 @@ export function getBunnyCdnOriginServer(
       host.startsWith("169.254.") ||
       /^10\./.test(host) ||
       /^192\.168\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^vz-[a-z0-9-]+\.b-cdn\.net$/i.test(host)
     ) {
       return null;
     }

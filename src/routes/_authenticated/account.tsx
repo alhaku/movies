@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, Ticket, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import {
+  HIDE_ALL_PUBLIC_CATALOG,
   MOVIE_SELECT,
   isVisiblePublicCatalogRecord,
   normaliseMovie,
@@ -108,6 +109,7 @@ function Account() {
   });
   const history = useQuery({
     queryKey: ["history", userId],
+    enabled: !HIDE_ALL_PUBLIC_CATALOG,
     queryFn: async () =>
       (
         (
@@ -129,6 +131,7 @@ function Account() {
   });
   const watchlist = useQuery({
     queryKey: ["watchlist", userId],
+    enabled: !HIDE_ALL_PUBLIC_CATALOG,
     queryFn: async () =>
       (
         (

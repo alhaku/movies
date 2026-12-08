@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   isMunowatchCatalogRecord,
   isVisiblePublicCatalogRecord,
@@ -94,8 +95,9 @@ describe("Unified search & facet helpers", () => {
     expect(filterMovies(movies, { q: "trending" }).map((m) => m.id)).toEqual(["m1"]);
   });
 
-  it("hides Munowatch records and exposes only YoCinema titles in public catalog visibility checks", () => {
-    expect(HIDE_MUNOWATCH_CATALOG).toBe(true);
+  it("exposes YoCinema and Munowatch titles in the public front end when HIDE_ALL_PUBLIC_CATALOG is disabled", () => {
+    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(false);
+    expect(HIDE_MUNOWATCH_CATALOG).toBe(false);
 
     const yocinemaMovie = {
       id: "yo-1",
@@ -127,8 +129,8 @@ describe("Unified search & facet helpers", () => {
     expect(isMunowatchCatalogRecord(munowatchSlugOnly)).toBe(true);
 
     expect(isVisiblePublicCatalogRecord(yocinemaMovie)).toBe(true);
-    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(false);
-    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(false);
+    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(true);
+    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(true);
     expect(isVisiblePublicCatalogRecord(null)).toBe(false);
   });
 });

@@ -15,6 +15,18 @@ export default defineConfig(({ command }) => {
       tanstackStart({
         client: { entry: "client" },
         server: { entry: "server" },
+        ...(!isBuild
+          ? {
+              router: {
+                // Keep full route code-splitting in production builds, but avoid fragile
+                // `?tsr-split=component` virtual module fetches in dev mode where HMR is disabled.
+                codeSplittingOptions: {
+                  defaultBehavior: [],
+                  addHmr: false,
+                },
+              },
+            }
+          : {}),
         importProtection: {
           behavior: "error",
           client: {

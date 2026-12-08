@@ -3,6 +3,7 @@ import { useState } from "react";
 import {
   BarChart3,
   Clapperboard,
+  Cloud,
   CreditCard,
   FolderTree,
   Gauge,
@@ -65,6 +66,7 @@ const NAV = [
   { to: "/admin/security", label: "Security Events", icon: ShieldAlert },
   { to: "/admin/performance", label: "Web Vitals", icon: Gauge },
   { to: "/admin/movies", label: "Movies", icon: Clapperboard },
+  { to: "/admin/streaming", label: "Direct CDN Streaming", icon: Cloud },
   { to: "/admin/series", label: "Series & episodes", icon: ListVideo },
   { to: "/admin/categories", label: "Genres & categories", icon: FolderTree },
   { to: "/admin/users", label: "Users", icon: Users },

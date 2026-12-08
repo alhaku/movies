@@ -22,7 +22,9 @@ import {
   type AudioLossReason,
   type AudioMetricsVideoElement,
 } from "@/lib/audio-recovery";
+import { computeRetryBackoffMs } from "@/lib/direct-cdn";
 import {
+  readNetworkHint,
   reportPlaybackMetric,
   selectAdaptiveMp4Quality,
   type PlaybackTelemetryContext,
@@ -99,6 +101,9 @@ export type ExternalQualitySource = {
 export function VideoPlayer({
   src,
   fallbackUrl,
+  fallbackUrls,
+  movieId,
+  externalMovieId,
   alternateAudioSources,
   qualitySources,
   subtitleTracks,
@@ -125,8 +130,14 @@ export function VideoPlayer({
     beat: (action: PreviewBeatAction) => Promise<{ remaining: number; unlimited: boolean }>;
   } | undefined;
   src: string;
-  /** Optional signed proxy fallback URL used automatically if a direct CDN URL stalls or errors. */
+  /** Optional fallback URL used automatically if the primary CDN URL stalls or errors. */
   fallbackUrl?: string | null | undefined;
+  /** Ordered list of authorized alternative direct CDN URLs (tried deterministically, never randomly rotated). */
+  fallbackUrls?: string[] | undefined;
+  /** Optional movie UUID for server-side playback failure diagnostics. */
+  movieId?: string | undefined;
+  /** Optional stable external movie ID for CDN link diagnostics. */
+  externalMovieId?: string | null | undefined;
   /** Optional alternate server-authorized audio sources (e.g. Original vs Translated) for audio switching / recovery. */
   alternateAudioSources?: StreamAudioSource[] | undefined;
   /** Optional direct multi-quality MP4 sources (e.g. 1080p, 720p, 480p) for auto + manual quality switching. */
@@ -221,15 +232,35 @@ export function VideoPlayer({
   const [loading, setLoading] = useState(true);
   const [hasFirstFrame, setHasFirstFrame] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  const [useFallback, setUseFallback] = useState(false);
+  const [retryAttemptUi, setRetryAttemptUi] = useState(0);
+  const [fallbackIndex, setFallbackIndex] = useState(-1);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
+  const reportedFailureKeysRef = useRef<Set<string>>(new Set());
 
   volumeRef.current = volume;
   mutedRef.current = muted;
   hasFirstFrameRef.current = hasFirstFrame;
+
+  // Deterministic ordered list of authorized alternative CDN URLs (never randomly rotated or mutated)
+  const orderedFallbacks = useMemo(() => {
+    const out: string[] = [];
+    const add = (u: string | null | undefined) => {
+      const t = u?.trim();
+      if (t && t !== src && !out.includes(t)) out.push(t);
+    };
+    add(fallbackUrl);
+    for (const u of fallbackUrls ?? []) add(u);
+    return out;
+  }, [src, fallbackUrl, fallbackUrls]);
+
+  const useFallback = fallbackIndex >= 0;
+  const currentFallbackSrc =
+    fallbackIndex >= 0 && fallbackIndex < orderedFallbacks.length
+      ? orderedFallbacks[fallbackIndex] ?? null
+      : null;
 
   // Bandwidth-aware automatic MP4 quality selection (caps Auto at <=1080p; 4K 2160p stays selectable manually)
   const autoExternalQuality = useMemo(() => {
@@ -247,14 +278,15 @@ export function VideoPlayer({
   const activeSrc =
     selectedAltSource?.url ??
     activeQualitySource ??
-    (useFallback && fallbackUrl ? fallbackUrl : src);
+    (currentFallbackSrc ?? src);
 
   activeResolutionRef.current =
     activeQualityObj?.resolution ??
     (quality !== "-1" ? levels.find((l) => String(l.index) === quality)?.height : autoHlsHeight ?? undefined);
 
   useEffect(() => {
-    setUseFallback(false);
+    setFallbackIndex(-1);
+    setRetryAttemptUi(0);
     setSelectedExternalQualityUrl(null);
     setActiveAltAudioId(null);
     setSelectedAudioTrack("primary");
@@ -263,6 +295,7 @@ export function VideoPlayer({
     setAudioRecovering(false);
     setAutoplayMuted(false);
     setAutoHlsHeight(null);
+    reportedFailureKeysRef.current.clear();
     if (!isLive) {
       setHasFirstFrame(false);
       hasFirstFrameRef.current = false;
@@ -378,9 +411,8 @@ export function VideoPlayer({
     };
   }, []);
 
-  // Keep Supabase access token available synchronously for keepalive pagehide/unload flushes
+  // Keep Supabase access token available synchronously for keepalive pagehide/unload flushes and failure reports
   useEffect(() => {
-    if (!isFreePreview) return;
     let active = true;
     supabase.auth.getSession().then(({ data }) => {
       if (active) accessTokenRef.current = data.session?.access_token ?? null;
@@ -392,7 +424,47 @@ export function VideoPlayer({
       active = false;
       subListener.subscription.unsubscribe();
     };
-  }, [isFreePreview]);
+  }, []);
+
+  // Non-blocking playback failure reporter for Admin Streaming Dashboard diagnostics
+  const reportPlaybackFailureToServer = useCallback(
+    (failedUrl: string, errorCode: string, errorMessage: string) => {
+      if (typeof window === "undefined" || !failedUrl) return;
+      const dedupeKey = `${failedUrl}|${errorCode}`;
+      if (reportedFailureKeysRef.current.has(dedupeKey)) return;
+      reportedFailureKeysRef.current.add(dedupeKey);
+
+      const token = accessTokenRef.current;
+      if (!token) return;
+      const net = readNetworkHint();
+      const isMobileUa =
+        typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+      const pos = Math.max(0, Math.floor(video.current?.currentTime ?? lastKnownTimeRef.current ?? 0));
+
+      void fetch("/api/movies/playback-failure", {
+        method: "POST",
+        keepalive: true,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          movieId: movieId ?? (downloadTarget && "movieId" in downloadTarget ? downloadTarget.movieId : null),
+          episodeId: downloadTarget && "episodeId" in downloadTarget ? downloadTarget.episodeId : null,
+          externalMovieId: externalMovieId ?? null,
+          title,
+          playbackUrl: failedUrl,
+          provider: telemetryCtxRef.current?.provider ?? "direct",
+          errorCode,
+          errorMessage,
+          networkType: net.effectiveType ?? "unknown",
+          platform: isMobileUa ? "mobile_web" : "web",
+          positionSeconds: pos,
+        }),
+      }).catch(() => {});
+    },
+    [downloadTarget, externalMovieId, movieId, title],
+  );
 
   const applyServerBeat = useCallback((res: { remaining: number; unlimited: boolean }) => {
     if (res.unlimited) {
@@ -606,14 +678,19 @@ export function VideoPlayer({
       }
     };
 
-    // If a direct CDN URL stalls without even returning metadata for 8s, fail over seamlessly
-    // to our signed server proxy URL (which automatically refreshes the CDN redirect).
-    // (Real HTTP 403/404/network errors still fail over instantaneously via onError.)
-    if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
+    // If a direct CDN URL stalls without returning metadata for 8s, advance deterministically
+    // to the next authorized CDN fallback URL (if available).
+    const nextFallbackIdx = fallbackIndex + 1;
+    if (!activeAltAudioId && nextFallbackIdx < orderedFallbacks.length) {
       stallTimer.current = window.setTimeout(() => {
         if (!cancelled && video.current && video.current.readyState < 1) {
+          reportPlaybackFailureToServer(
+            activeSrc,
+            "startup_timeout",
+            "CDN failed to deliver metadata within 8 seconds; failing over to authorized backup source.",
+          );
           setRetrying(true);
-          setUseFallback(true);
+          setFallbackIndex(nextFallbackIdx);
         }
       }, 8_000);
     }
@@ -748,19 +825,24 @@ export function VideoPlayer({
               }
               return;
             }
-            if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
-              setRetrying(true);
-              setLoading(true);
-              setUseFallback(true);
-              return;
-            }
             if (d.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
               networkRetries++;
               setRetrying(true);
               setLoading(true);
               retryTimer.current = window.setTimeout(() => {
                 if (!cancelled) hls.startLoad();
-              }, 800 * networkRetries);
+              }, computeRetryBackoffMs(networkRetries));
+              return;
+            }
+            if (!activeAltAudioId && fallbackIndex + 1 < orderedFallbacks.length) {
+              reportPlaybackFailureToServer(
+                activeSrc,
+                String(d.details || d.type || "hls_fatal").slice(0, 64),
+                "HLS stream fatal error; failing over to authorized backup CDN.",
+              );
+              setRetrying(true);
+              setLoading(true);
+              setFallbackIndex((idx) => idx + 1);
               return;
             }
             if (d.type === HlsLib.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
@@ -823,7 +905,7 @@ export function VideoPlayer({
       v.removeAttribute("src");
       v.load();
     };
-  }, [activeSrc, activeAltAudioId, fallbackUrl, useFallback, isLive, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks]);
+  }, [activeSrc, activeAltAudioId, orderedFallbacks, fallbackIndex, isLive, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks, reportPlaybackFailureToServer]);
 
   useEffect(() => {
     const externalList = (subtitleTracks ?? []).map((t) => ({ id: `ext-${t.id}`, label: t.label }));
@@ -1047,11 +1129,11 @@ export function VideoPlayer({
         }
       }
 
-      // 5. Try proxy fallback URL if currently on direct CDN, otherwise perform a clean timestamp-preserving reload
+      // 5. Try next authorized fallback CDN URL if available, otherwise perform a clean timestamp-preserving reload
       setAudioRecovering(true);
       setAudioLostBanner(false);
-      if (!useFallback && !activeAltAudioId && fallbackUrl && fallbackUrl !== activeSrc) {
-        setUseFallback(true);
+      if (!activeAltAudioId && fallbackIndex + 1 < orderedFallbacks.length) {
+        setFallbackIndex((idx) => idx + 1);
       } else {
         setReloadNonce((n) => n + 1);
       }
@@ -1060,7 +1142,7 @@ export function VideoPlayer({
       }
       window.setTimeout(() => setAudioRecovering(false), 1500);
     },
-    [activeAltAudioId, activeSrc, alternateAudioSources, fallbackUrl, locked, useFallback],
+    [activeAltAudioId, alternateAudioSources, fallbackIndex, orderedFallbacks.length, locked],
   );
 
   // Runtime audio-loss watchdog: detects video-only playback or mid-movie audio dropout and auto-recovers
@@ -1447,7 +1529,7 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
-        preload="auto"
+        preload="metadata"
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}
@@ -1617,22 +1699,56 @@ export function VideoPlayer({
             toast.info("Alternate audio track unavailable — returning to default audio.");
             return;
           }
-          if (!useFallback && fallbackUrl && fallbackUrl !== activeSrc) {
-            setRetrying(true);
-            setLoading(true);
-            setUseFallback(true);
-            return;
-          }
-          if (mp4RetryCountRef.current < 2) {
+
+          const mediaErr = e.currentTarget.error;
+          const mediaErrCode = mediaErr?.code;
+          const errCodeStr =
+            mediaErrCode === 1
+              ? "media_err_aborted"
+              : mediaErrCode === 2
+                ? "media_err_network"
+                : mediaErrCode === 3
+                  ? "media_err_decode"
+                  : mediaErrCode === 4
+                    ? "media_err_src_not_supported"
+                    : "media_error";
+          const errMsgStr =
+            mediaErr?.message ||
+            (mediaErrCode === 4
+              ? "CDN source returned unavailable, expired, or unsupported media."
+              : mediaErrCode === 2
+                ? "Network error while reading video byte range from CDN."
+                : "Playback error detected on direct CDN stream.");
+
+          // Report broken/expired URL diagnostics asynchronously to Admin Streaming Dashboard
+          reportPlaybackFailureToServer(activeSrc, errCodeStr, errMsgStr);
+
+          // 1. Controlled exponential backoff retry on transient network errors (1s -> 2s -> 4s)
+          if (mp4RetryCountRef.current < 2 && mediaErrCode !== 3) {
             mp4RetryCountRef.current++;
+            const attempt = mp4RetryCountRef.current;
+            const backoffMs = computeRetryBackoffMs(attempt);
+            setRetryAttemptUi(attempt);
             setRetrying(true);
             setLoading(true);
             window.clearTimeout(retryTimer.current);
             retryTimer.current = window.setTimeout(() => {
               setReloadNonce((n) => n + 1);
-            }, 900 * mp4RetryCountRef.current);
+            }, backoffMs);
             return;
           }
+
+          // 2. Deterministic failover to next authorized alternative CDN URL (never random rotation)
+          if (fallbackIndex + 1 < orderedFallbacks.length) {
+            mp4RetryCountRef.current = 0;
+            setRetryAttemptUi(0);
+            setRetrying(true);
+            setLoading(true);
+            setFallbackIndex((idx) => idx + 1);
+            return;
+          }
+
+          // 3. Request fresh authorized playback URL if host route supports refresh (e.g. expired signed link)
           if (onSourceExpired && !sourceExpiredTriggeredRef.current) {
             sourceExpiredTriggeredRef.current = true;
             setRetrying(true);
@@ -1644,7 +1760,7 @@ export function VideoPlayer({
             });
             return;
           }
-          const mediaErrCode = e.currentTarget.error?.code;
+
           reportPlaybackMetric({
             kind: "error",
             provider: telemetryCtxRef.current?.provider ?? "unknown",
@@ -1654,7 +1770,7 @@ export function VideoPlayer({
             rebufferCount: rebufferCountRef.current,
             rebufferDurationMs: rebufferDurationMsRef.current,
             resolution: activeResolutionRef.current,
-            errorCode: mediaErrCode ? `media_err_${mediaErrCode}` : "media_error",
+            errorCode: errCodeStr,
           });
           setLoading(false);
           setRetrying(false);
@@ -1748,12 +1864,14 @@ export function VideoPlayer({
               <span className="mt-5 text-sm font-semibold tracking-wide text-white sm:text-base">
                 {retrying
                   ? useFallback
-                    ? "Switching to backup server…"
-                    : "Reconnecting stream…"
+                    ? `Switching to backup CDN (${fallbackIndex + 1}/${orderedFallbacks.length})…`
+                    : retryAttemptUi > 0
+                      ? `Reconnecting stream (attempt ${retryAttemptUi}/2)…`
+                      : "Reconnecting stream…"
                   : "Connecting to video stream…"}
               </span>
               <span className="mt-1 text-xs text-white/60">
-                {useFallback ? "Optimizing playback route" : "Buffering initial frames"}
+                {useFallback ? "Direct CDN failover active" : "Loading video metadata & initial frames"}
               </span>
               <div
                 aria-hidden="true"

@@ -21,6 +21,12 @@ export type StreamResult =
       bunnyVideoId?: string | null;
       /** Signed server-proxy fallback URL (when `url` is a direct HTTPS CDN link) for automatic failover. */
       fallbackUrl?: string | null;
+      /** Ordered list of authorized alternative direct CDN URLs (never randomly rotated). */
+      fallbackUrls?: string[];
+      /** CDN host serving the primary direct playback URL. */
+      cdnDomain?: string | null;
+      /** Stable external movie ID matched from movieslinks.txt / munowatch_id. */
+      externalMovieId?: string | null;
       /** Alternate server-authorized audio sources (e.g. Original vs Translated) for audio track switching / silent-track recovery. */
       alternateAudioSources?: StreamAudioSource[];
       subtitleUrl: string | null;
@@ -219,6 +225,33 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         }
       }
 
+      // Direct CDN preconnect fast-path (movies.playback_url, media_sources.video_url, or movieslinks.txt stable ID)
+      const { classifyStreamingUrl } = await import("./direct-cdn");
+      const { lookupDirectCdnMovieByIdOrSlug, lookupDirectCdnRecordByExternalId } = await import(
+        "./direct-cdn.server"
+      );
+      const directMovieUrl =
+        fallbackRes.data && "playback_url" in fallbackRes.data
+          ? (fallbackRes.data as { playback_url?: string | null }).playback_url
+          : null;
+      const directCatalogHit =
+        !fallbackRes.data && "movieId" in data && !HIDE_MUNOWATCH_CATALOG
+          ? lookupDirectCdnMovieByIdOrSlug(data.movieId)
+          : null;
+      const directCandidate =
+        (directMovieUrl && classifyStreamingUrl(directMovieUrl).isPlayableDirect ? directMovieUrl : null) ??
+        (src?.video_url && classifyStreamingUrl(src.video_url).isPlayableDirect ? src.video_url : null) ??
+        (munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId)?.playbackUrl ?? null : null) ??
+        directCatalogHit?.playbackUrl ??
+        null;
+      if (directCandidate) {
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(directCandidate),
+          isHls: /\.m3u8($|\?)/i.test(directCandidate),
+        };
+      }
+
       if (munowatchId) {
         const resolvedUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
         return {
@@ -318,6 +351,9 @@ export const getStream = createServerFn({ method: "POST" })
 
     const movieSelectCols = "id, published, slug, yocinema_id";
     let movieMeta: SlimMovieMeta | null = null;
+    let directCatalogHit:
+      | Awaited<ReturnType<(typeof import("./direct-cdn.server"))["lookupDirectCdnMovieByIdOrSlug"]>>
+      | null = null;
     let epMeta: SlimEpisodeMeta | null = null;
     type MediaSourceRow = Database["public"]["Tables"]["media_sources"]["Row"] & {
       munowatch_movie_id?: string | null;
@@ -347,6 +383,20 @@ export const getStream = createServerFn({ method: "POST" })
       movieMeta = (movieRes.data as SlimMovieMeta | null) ?? null;
       srcRes = mediaRes;
       historyRes = histRes;
+      if (!movieMeta && !HIDE_MUNOWATCH_CATALOG) {
+        const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
+        directCatalogHit = lookupDirectCdnMovieByIdOrSlug(resolvedMovieId);
+        if (directCatalogHit) {
+          movieMeta = {
+            id: directCatalogHit.movie.id,
+            published: true,
+            slug: directCatalogHit.movie.slug,
+            yocinema_id: null,
+            munowatch_id: directCatalogHit.record.externalMovieId,
+            munowatch_series_code: null,
+          };
+        }
+      }
       if (!movieMeta) {
         return { ok: false, reason: "not-found" };
       }
@@ -356,26 +406,47 @@ export const getStream = createServerFn({ method: "POST" })
         .select(movieSelectCols)
         .eq("slug", data.movieSlug)
         .maybeSingle();
-      if (!slugMovie) {
-        return { ok: false, reason: "not-found" };
+      if (slugMovie) {
+        movieMeta = slugMovie as SlimMovieMeta;
+        resolvedMovieId = movieMeta.id;
+        const [acc, prev, mediaRes, histRes] = await Promise.all([
+          accessPromise,
+          previewPromise,
+          supabaseAdmin.from("media_sources").select("*").eq("movie_id", resolvedMovieId).maybeSingle(),
+          supabaseAdmin
+            .from("watch_history")
+            .select("position_seconds, duration_seconds")
+            .eq("user_id", context.userId)
+            .eq("movie_id", resolvedMovieId)
+            .maybeSingle(),
+        ]);
+        verification = acc;
+        rawPreviewRemaining = prev;
+        srcRes = mediaRes;
+        historyRes = histRes;
+      } else {
+        if (!HIDE_MUNOWATCH_CATALOG) {
+          const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
+          directCatalogHit = lookupDirectCdnMovieByIdOrSlug(data.movieSlug);
+        }
+        if (!directCatalogHit) {
+          return { ok: false, reason: "not-found" };
+        }
+        movieMeta = {
+          id: directCatalogHit.movie.id,
+          published: true,
+          slug: directCatalogHit.movie.slug,
+          yocinema_id: null,
+          munowatch_id: directCatalogHit.record.externalMovieId,
+          munowatch_series_code: null,
+        };
+        resolvedMovieId = movieMeta.id;
+        const [acc, prev] = await Promise.all([accessPromise, previewPromise]);
+        verification = acc;
+        rawPreviewRemaining = prev;
+        srcRes = { data: null };
+        historyRes = { data: null };
       }
-      movieMeta = slugMovie as SlimMovieMeta;
-      resolvedMovieId = movieMeta.id;
-      const [acc, prev, mediaRes, histRes] = await Promise.all([
-        accessPromise,
-        previewPromise,
-        supabaseAdmin.from("media_sources").select("*").eq("movie_id", resolvedMovieId).maybeSingle(),
-        supabaseAdmin
-          .from("watch_history")
-          .select("position_seconds, duration_seconds")
-          .eq("user_id", context.userId)
-          .eq("movie_id", resolvedMovieId)
-          .maybeSingle(),
-      ]);
-      verification = acc;
-      rawPreviewRemaining = prev;
-      srcRes = mediaRes;
-      historyRes = histRes;
     } else {
       // Episode path: load episode + parent series metadata in parallel with access, media_sources, and watch_history
       const [acc, prev, epRes, mediaRes, histRes] = await Promise.all([
@@ -553,8 +624,43 @@ export const getStream = createServerFn({ method: "POST" })
     let bunnyLibraryId: string | null = null;
     let bunnyVideoId: string | null = null;
     let fallbackUrl: string | null = null;
+    let fallbackUrls: string[] = [];
+    let cdnDomain: string | null = null;
     let alternateAudioSources: StreamAudioSource[] | undefined;
     let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
+
+    // Direct CDN fast-path: check verified direct MP4/HLS/supported CDN URLs from DB or movieslinks.txt index
+    const { classifyStreamingUrl } = await import("./direct-cdn");
+    const { lookupDirectCdnRecordByExternalId } = await import("./direct-cdn.server");
+    const directCandidates: string[] = [];
+    const pushDirectCandidate = (candidate: string | null | undefined) => {
+      if (!candidate) return;
+      const cls = classifyStreamingUrl(candidate);
+      if (cls.isPlayableDirect && cls.normalizedUrl && !directCandidates.includes(cls.normalizedUrl)) {
+        directCandidates.push(cls.normalizedUrl);
+      }
+    };
+    const srcRecord = src as Record<string, unknown> | null;
+    if (typeof srcRecord?.["playback_url"] === "string") {
+      pushDirectCandidate(srcRecord["playback_url"]);
+    }
+    pushDirectCandidate(src?.video_url);
+    const directIndexMatch = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
+    pushDirectCandidate(directCatalogHit?.playbackUrl);
+    pushDirectCandidate(directIndexMatch?.playbackUrl);
+    if (Array.isArray(srcRecord?.["fallback_urls"])) {
+      for (const fb of srcRecord["fallback_urls"] as unknown[]) {
+        if (typeof fb === "string") pushDirectCandidate(fb);
+      }
+    }
+    for (const fb of directCatalogHit?.fallbackUrls ?? []) {
+      pushDirectCandidate(fb);
+    }
+    for (const fb of directIndexMatch?.alternativeUrls ?? []) {
+      pushDirectCandidate(fb);
+    }
+
+    const directPrimaryUrl = directCandidates[0] ?? null;
 
     if (bunnyRef) {
       provider = "bunny";
@@ -571,7 +677,7 @@ export const getStream = createServerFn({ method: "POST" })
         expiresUnixSec,
         resumeSeconds: resumePosition,
         autoplay: true,
-        preload: true,
+        preload: false,
         responsive: true,
       });
       const signedHls = bunnyCfg.cdnHostname
@@ -601,6 +707,13 @@ export const getStream = createServerFn({ method: "POST" })
           tokenAuthKey: bunnyCfg.tokenAuthKey,
           expiresUnixSec,
         }) ?? `https://${bunnyCfg.cdnHostname}/${trimmedBunnyId}/playlist.m3u8`;
+    } else if (directPrimaryUrl) {
+      // Stream directly from the authorized CDN (MP4 progressive / HTTP Range / HLS) — zero backend byte proxying
+      provider = "direct";
+      url = directPrimaryUrl;
+      fallbackUrls = directCandidates.slice(1);
+      fallbackUrl = fallbackUrls[0] ?? null;
+      cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
       const ticketTtl = premium
@@ -617,41 +730,43 @@ export const getStream = createServerFn({ method: "POST" })
       });
       const proxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
 
-      if (premium) {
-        // Fast path for subscribers: stream straight from Munowatch's Bunny CDN edge POP
-        // using `<video referrerPolicy="no-referrer">` (zero server double-hop or serverless
-        // streaming timeout), with the signed `/api/munowatch/play` proxy as instant fallback.
-        let directCdnUrl: string | null = null;
-        if (munowatchId) {
-          directCdnUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
-        } else if (munowatchSeriesCode) {
-          const seriesRes = await munoMod
-            .resolveMunowatchSeriesPlayUrl(
-              munowatchSeriesCode,
-              munowatchSeasonNum ?? 1,
-              munowatchEpisodeNum ?? 1,
-            )
-            .catch(() => null);
-          directCdnUrl = seriesRes?.cdnUrl ?? null;
-        }
-
-        if (directCdnUrl && munoMod.isSafeMunowatchMediaUrl(directCdnUrl)) {
-          url = directCdnUrl;
-          fallbackUrl = proxyUrl;
-        } else {
-          url = proxyUrl;
-          fallbackUrl = null;
-        }
-      } else {
-        // Free-preview viewers always stream through our server-enforced proxy ticket so the
-        // 2-minute allowance is checked on every chunk and raw upstream URLs stay private.
-        url = proxyUrl;
-        const isWorkersRuntime =
-          typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
-        if (!isWorkersRuntime && munowatchId) {
-          void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
-        }
+      // Munowatch Bunny CDN pull zones enforce hotlink protection (HTTP 403 whenever a
+      // browser sends a `Referer` header), and HTML `<video>` elements ignore `referrerPolicy`.
+      // Always stream web playback through our signed, Referer-stripped byte-range proxy
+      // (`/api/munowatch/play`), while pre-warming the CDN URL cache here so the first
+      // `<video>` Range request starts immediately with zero upstream resolution delay.
+      let resolvedUpstream: string | null = null;
+      if (munowatchId) {
+        resolvedUpstream = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+      } else if (munowatchSeriesCode) {
+        const seriesRes = await munoMod
+          .resolveMunowatchSeriesPlayUrl(
+            munowatchSeriesCode,
+            munowatchSeasonNum ?? 1,
+            munowatchEpisodeNum ?? 1,
+          )
+          .catch(() => null);
+        resolvedUpstream = seriesRes?.cdnUrl ?? null;
       }
+
+      if (!resolvedUpstream) {
+        const authOrQuotaErr = munoMod.getRecentMunowatchAuthOrQuotaError();
+        if (authOrQuotaErr) {
+          return {
+            ok: false,
+            reason: "provider-error",
+            message: authOrQuotaErr.message,
+          };
+        }
+        return {
+          ok: false,
+          reason: "provider-error",
+          message: "This Munowatch stream is currently unavailable upstream.",
+        };
+      }
+
+      url = proxyUrl;
+      fallbackUrl = null;
     } else if (yocinemaMovieId) {
       const yo = await import("./yocinema.server");
       if (!yo.yocinemaConfigured()) {
@@ -791,8 +906,8 @@ export const getStream = createServerFn({ method: "POST" })
 
     if (!url && !embedUrl) return { ok: false, reason: "not-found" };
 
-    // Increment view_count asynchronously so it never delays playback startup
-    if (resolvedMovieId && premium) {
+    // Increment view_count asynchronously for DB movies so it never delays playback startup
+    if (resolvedMovieId && premium && !directCatalogHit) {
       const movieIdToBump = resolvedMovieId;
       void Promise.resolve(
         supabaseAdmin.from("movies").select("view_count").eq("id", movieIdToBump).single(),
@@ -816,6 +931,9 @@ export const getStream = createServerFn({ method: "POST" })
       bunnyLibraryId,
       bunnyVideoId,
       fallbackUrl,
+      ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
+      ...(cdnDomain ? { cdnDomain } : {}),
+      ...(munowatchId ? { externalMovieId: munowatchId } : {}),
       ...(alternateAudioSources?.length ? { alternateAudioSources } : {}),
       subtitleUrl: src?.subtitle_url ?? null,
       subtitleLabel: src?.subtitle_label ?? null,

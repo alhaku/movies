@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  attachMunowatchApiKeyIfNeeded,
   boundMunowatchProxyRange,
   buildMunowatchRequestUrl,
   buildMunowatchVideoRef,
@@ -13,10 +14,12 @@ import {
   extractReleaseYearFromTitle,
   fetchMunowatchDashboard,
   fetchMunowatchDiagnostics,
+  fetchMunowatchMediaSafe,
   fetchMunowatchMovie,
   formatMunowatchErrorMessage,
   getMunowatchRecentErrors,
   isMunowatchApiKeyConfigured,
+  isMunowatchApiOriginUrl,
   isMunowatchDeadItemResponse,
   isMunowatchMovieUnavailable,
   isMunowatchPlaceholderDescription,
@@ -24,6 +27,7 @@ import {
   isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
   lookupReleaseYearByTitle,
+  munowatchApiKey,
   munowatchBaseUrl,
   normalizeMunowatchApiKey,
   normalizeMunowatchBaseUrl,
@@ -193,6 +197,12 @@ describe("munowatch parsers & validators", () => {
       extractDirectMunowatchPlayUrl({
         playingurl: "",
         streamurl: "/stream/1990",
+      }),
+    ).toBeNull();
+    expect(
+      extractDirectMunowatchPlayUrl({
+        playingurl: "https://munotek-vault.b-cdn.net/......",
+        streamurl: "/stream/67906?api_key=......",
       }),
     ).toBeNull();
   });
@@ -612,6 +622,11 @@ describe("munowatch parsers & validators", () => {
       expect(normalizeMunowatchApiKey("api_key=plain_key_123")).toBe("plain_key_123");
       expect(normalizeMunowatchApiKey("MUNOWATCH_API_KEY=plain_key_123")).toBe("plain_key_123");
       expect(normalizeMunowatchApiKey("Bearer plain_key_123")).toBe("plain_key_123");
+      expect(normalizeMunowatchApiKey("X-Api-Key: jn_dev_abc123")).toBe("jn_dev_abc123");
+      expect(normalizeMunowatchApiKey("/jn_dev_abc123/dashboard")).toBe("jn_dev_abc123");
+      expect(
+        normalizeMunowatchApiKey("https://mumowatch.ai.studio/jn_dev_abc123/dashboard"),
+      ).toBe("jn_dev_abc123");
       expect(
         normalizeMunowatchApiKey("https://mumowatch.ai.studio/dashboard?api_key=plain_key_123"),
       ).toBe("plain_key_123");
@@ -622,6 +637,67 @@ describe("munowatch parsers & validators", () => {
       } else {
         process.env["MUNOWATCH_API_KEY"] = prevKey;
       }
+    }
+  });
+
+  it("extracts embedded ?api_key from MUNOWATCH_API_BASE_URL fallback and keeps api_key strictly on Munowatch API-origin media hops", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    const prevBase = process.env["MUNOWATCH_API_BASE_URL"];
+    try {
+      delete process.env["MUNOWATCH_API_KEY"];
+      process.env["MUNOWATCH_API_BASE_URL"] = "https://mumowatch.ai.studio?api_key=embedded_key_777";
+      setMunowatchBaseUrlOverride(null);
+
+      // Base URL stays clean (no leaked secret) while munowatchApiKey extracts the fallback key
+      expect(munowatchBaseUrl()).toBe("https://mumowatch.ai.studio");
+      expect(munowatchApiKey()).toBe("embedded_key_777");
+
+      // API-origin URLs receive ?api_key=, third-party CDNs never do
+      expect(isMunowatchApiOriginUrl("https://mumowatch.ai.studio/movie/99/play")).toBe(true);
+      expect(isMunowatchApiOriginUrl("https://munotek-vault.b-cdn.net/videos/99.mp4")).toBe(false);
+      expect(attachMunowatchApiKeyIfNeeded("https://mumowatch.ai.studio/movie/99/play")).toBe(
+        "https://mumowatch.ai.studio/movie/99/play?api_key=embedded_key_777",
+      );
+      expect(attachMunowatchApiKeyIfNeeded("https://munotek-vault.b-cdn.net/videos/99.mp4")).toBe(
+        "https://munotek-vault.b-cdn.net/videos/99.mp4",
+      );
+
+      // fetchMunowatchMediaSafe attaches ?api_key on Hop 1 and strips it when following 302 to Bunny CDN
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: "https://munotek-vault.b-cdn.net/videos/99.mp4" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(new Uint8Array([1, 2, 3]), {
+            status: 206,
+            headers: { "content-type": "video/mp4" },
+          }),
+        );
+
+      const res = await fetchMunowatchMediaSafe(
+        "https://mumowatch.ai.studio/movie/99/play",
+        { Range: "bytes=0-2" },
+        new AbortController().signal,
+        "GET",
+      );
+      expect(res.status).toBe(206);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        "https://mumowatch.ai.studio/movie/99/play?api_key=embedded_key_777",
+      );
+      expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("manual");
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+        "https://munotek-vault.b-cdn.net/videos/99.mp4",
+      );
+    } finally {
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+      if (prevBase === undefined) delete process.env["MUNOWATCH_API_BASE_URL"];
+      else process.env["MUNOWATCH_API_BASE_URL"] = prevBase;
+      setMunowatchBaseUrlOverride(null);
     }
   });
 });

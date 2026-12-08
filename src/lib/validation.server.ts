@@ -468,7 +468,7 @@ export const MobileCatalogQuerySchema = z
     sort: z
       .enum(["", "category", "newest", "latest", "rating", "popular", "title"])
       .default(""),
-    page: z.coerce.number().int().min(1).max(500).default(1),
+    page: z.coerce.number().int().min(1).max(5000).default(1),
     limit: z.coerce.number().int().min(1).max(120).optional(),
   })
   .strict();

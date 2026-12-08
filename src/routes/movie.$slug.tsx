@@ -6,7 +6,12 @@ import { Globe, Loader2, Mic, Play, Star, User } from "lucide-react";
 import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
-import { applyCdnImageFallback, buildResponsiveImageProps, toCdnAssetUrl } from "@/lib/cdn";
+import {
+  applyCdnImageFallback,
+  buildPosterFallbackUrl,
+  buildResponsiveImageProps,
+  toCdnAssetUrl,
+} from "@/lib/cdn";
 import { warmMovieStream } from "@/lib/stream-warm";
 import { useWatchGuard } from "@/hooks/use-watch-guard";
 import { Button } from "@/components/ui/button";
@@ -109,8 +114,17 @@ function MovieDetails() {
       ? movie.cast_details
       : movie.cast_members.map((name) => ({ name, role: "cast" }));
 
-  const backdropImg = buildResponsiveImageProps(movie.backdrop_url || movie.poster_url, "hero");
-  const posterImg = buildResponsiveImageProps(movie.poster_url, "poster");
+  const posterFallback = buildPosterFallbackUrl({
+    id: movie.id,
+    title: movie.title,
+    year: movie.release_year,
+    kind: "movie",
+  });
+  const backdropImg = buildResponsiveImageProps(
+    movie.backdrop_url || movie.poster_url || posterFallback,
+    "hero",
+  );
+  const posterImg = buildResponsiveImageProps(movie.poster_url || posterFallback, "poster");
 
   return (
     <div>
@@ -124,7 +138,7 @@ function MovieDetails() {
           decoding="async"
           referrerPolicy="no-referrer"
           onError={(e) => {
-            if (!applyCdnImageFallback(e.currentTarget, [movie.poster_url])) {
+            if (!applyCdnImageFallback(e.currentTarget, [movie.poster_url, posterFallback])) {
               e.currentTarget.style.display = "none";
             }
           }}
@@ -150,7 +164,7 @@ function MovieDetails() {
                 const coverFallback = movie.yocinema_id
                   ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
                   : null;
-                applyCdnImageFallback(e.currentTarget, [coverFallback, movie.backdrop_url]);
+                applyCdnImageFallback(e.currentTarget, [coverFallback, movie.backdrop_url, posterFallback]);
               }}
               className="mx-auto aspect-[2/3] w-44 rounded-xl bg-muted object-cover shadow-card sm:w-56 md:w-full"
               width={400}

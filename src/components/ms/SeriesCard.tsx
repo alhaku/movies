@@ -4,6 +4,7 @@ import { Film, Play, Star, Tv } from "lucide-react";
 import { rememberSeriesPreview, type SeriesCardItem } from "@/lib/catalog";
 import {
   buildImageCandidateUrls,
+  buildPosterFallbackUrl,
   buildResponsiveImageProps,
   markCloudflareImageResizingFailed,
 } from "@/lib/cdn";
@@ -23,19 +24,38 @@ export const SeriesCard = memo(function SeriesCard({
     const coverProxy = series.yocinema_id
       ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${series.yocinema_id}/cover`)}`
       : null;
-    return buildImageCandidateUrls([series.poster_url, coverProxy, series.backdrop_url]);
-  }, [series.poster_url, series.yocinema_id, series.backdrop_url]);
+    const posterFallback = buildPosterFallbackUrl({
+      id: series.id,
+      title: series.title,
+      year: series.release_year,
+      kind: "series",
+    });
+    return buildImageCandidateUrls([series.poster_url, coverProxy, series.backdrop_url, posterFallback]);
+  }, [series.id, series.title, series.release_year, series.poster_url, series.yocinema_id, series.backdrop_url]);
 
   const imgRef = useRef<HTMLImageElement>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [idx, setIdx] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const [cfBypassed, setCfBypassed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setIdx(0);
+    setRetryCount(0);
     setCfBypassed(false);
     setImgLoaded(false);
   }, [series.id, series.poster_url]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
 
   const rawSrc = candidates[idx] ?? null;
   const responsiveImg = useMemo(
@@ -55,8 +75,22 @@ export const SeriesCard = memo(function SeriesCard({
       setCfBypassed(true);
       return;
     }
+    const currentUrl = candidates[idx];
+    const isRetryable =
+      Boolean(currentUrl) &&
+      !currentUrl!.startsWith("/api/poster") &&
+      (currentUrl!.startsWith("/api/yocinema/image") || /^https:\/\//i.test(currentUrl!));
+    if (isRetryable && retryCount < 1) {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setRetryCount((r) => r + 1);
+      }, 450 + Math.floor(Math.random() * 450));
+      return;
+    }
+    setRetryCount(0);
     setIdx((n) => n + 1);
-  }, [responsiveImg?.src, cfBypassed]);
+  }, [candidates, idx, retryCount, responsiveImg?.src, cfBypassed]);
 
   const { ref: cardRef, isInView } = useViewportPrefetch<HTMLAnchorElement>({
     priority,
@@ -94,6 +128,7 @@ export const SeriesCard = memo(function SeriesCard({
       {isInView && !imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
       {isInView && src ? (
         <img
+          key={`${idx}-${retryCount}`}
           ref={imgRef}
           src={src}
           srcSet={responsiveImg?.srcSet}

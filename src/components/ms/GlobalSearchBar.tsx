@@ -15,15 +15,20 @@ import {
   X,
 } from "lucide-react";
 import { quickSearchQuery, type QuickSearchItem, type QuickSearchShortcut } from "@/lib/catalog";
-import { buildImageCandidateUrls } from "@/lib/cdn";
+import { buildImageCandidateUrls, buildPosterFallbackUrl } from "@/lib/cdn";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 function SuggestionThumb({ item }: { item: QuickSearchItem }) {
-  const candidates = useMemo(
-    () => buildImageCandidateUrls([item.poster_url, item.backdrop_url]),
-    [item.poster_url, item.backdrop_url],
-  );
+  const candidates = useMemo(() => {
+    const fallback = buildPosterFallbackUrl({
+      id: item.id,
+      title: item.title,
+      year: item.release_year,
+      kind: item.kind === "series" ? "series" : "movie",
+    });
+    return buildImageCandidateUrls([item.poster_url, item.backdrop_url, fallback]);
+  }, [item.id, item.title, item.release_year, item.kind, item.poster_url, item.backdrop_url]);
   const [idx, setIdx] = useState(0);
   useEffect(() => {
     setIdx(0);

@@ -9,10 +9,14 @@ export function useSaveProgress(userId: string, target: { movieId?: string | und
       const id = movieId ?? episodeId;
       if (!userId || !id) return;
       const col = movieId ? "movie_id" : "episode_id";
-      const { data } = await supabase.from("watch_history").select("id").eq("user_id", userId).eq(col, id).maybeSingle();
-      const row = { position_seconds: position, duration_seconds: duration, updated_at: new Date().toISOString() };
-      if (data) await supabase.from("watch_history").update(row).eq("id", data.id);
-      else await supabase.from("watch_history").insert({ user_id: userId, [col]: id, ...row });
+      try {
+        const { data } = await supabase.from("watch_history").select("id").eq("user_id", userId).eq(col, id).maybeSingle();
+        const row = { position_seconds: position, duration_seconds: duration, updated_at: new Date().toISOString() };
+        if (data) await supabase.from("watch_history").update(row).eq("id", data.id);
+        else await supabase.from("watch_history").insert({ user_id: userId, [col]: id, ...row });
+      } catch {
+        // Non-blocking: direct-link catalog movies without a DB row may reject FK inserts
+      }
     },
     [userId, movieId, episodeId],
   );

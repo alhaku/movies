@@ -172,11 +172,16 @@ export type Database = {
           episode_id: string | null
           id: string
           movie_id: string | null
+          cdn_domain?: string | null
+          fallback_urls?: string[] | null
+          last_verified_at?: string | null
           munowatch_movie_id: string | null
           munowatch_series_code: string | null
+          playback_url?: string | null
           subtitle_label: string | null
           subtitle_url: string | null
           updated_at: string
+          url_status?: string | null
           video_path: string | null
           video_url: string | null
           yocinema_episode: number | null
@@ -189,15 +194,20 @@ export type Database = {
           bunny_status?: string | null
           bunny_thumbnail_url?: string | null
           bunny_video_id?: string | null
+          cdn_domain?: string | null
           created_at?: string
           episode_id?: string | null
+          fallback_urls?: string[] | null
           id?: string
+          last_verified_at?: string | null
           movie_id?: string | null
           munowatch_movie_id?: string | null
           munowatch_series_code?: string | null
+          playback_url?: string | null
           subtitle_label?: string | null
           subtitle_url?: string | null
           updated_at?: string
+          url_status?: string | null
           video_path?: string | null
           video_url?: string | null
           yocinema_episode?: number | null
@@ -210,15 +220,20 @@ export type Database = {
           bunny_status?: string | null
           bunny_thumbnail_url?: string | null
           bunny_video_id?: string | null
+          cdn_domain?: string | null
           created_at?: string
           episode_id?: string | null
+          fallback_urls?: string[] | null
           id?: string
+          last_verified_at?: string | null
           movie_id?: string | null
           munowatch_movie_id?: string | null
           munowatch_series_code?: string | null
+          playback_url?: string | null
           subtitle_label?: string | null
           subtitle_url?: string | null
           updated_at?: string
+          url_status?: string | null
           video_path?: string | null
           video_url?: string | null
           yocinema_episode?: number | null
@@ -314,6 +329,7 @@ export type Database = {
           description: string
           director: string
           duration_minutes: number
+          external_movie_id?: string | null
           id: string
           imdb_rating_count: number
           is_featured: boolean
@@ -323,6 +339,13 @@ export type Database = {
           munowatch_series_code: string | null
           munowatch_size: string
           munowatch_synced_at: string | null
+          playback_cdn_domain?: string | null
+          playback_fallback_urls?: string[] | null
+          playback_provider?: string | null
+          playback_url?: string | null
+          playback_url_last_error?: string | null
+          playback_url_status?: string | null
+          playback_url_verified_at?: string | null
           poster_url: string
           published: boolean
           qualities: string[]
@@ -349,6 +372,7 @@ export type Database = {
           description?: string
           director?: string
           duration_minutes?: number
+          external_movie_id?: string | null
           id?: string
           imdb_rating_count?: number
           is_featured?: boolean
@@ -358,6 +382,13 @@ export type Database = {
           munowatch_series_code?: string | null
           munowatch_size?: string
           munowatch_synced_at?: string | null
+          playback_cdn_domain?: string | null
+          playback_fallback_urls?: string[] | null
+          playback_provider?: string | null
+          playback_url?: string | null
+          playback_url_last_error?: string | null
+          playback_url_status?: string | null
+          playback_url_verified_at?: string | null
           poster_url?: string
           published?: boolean
           qualities?: string[]
@@ -384,6 +415,7 @@ export type Database = {
           description?: string
           director?: string
           duration_minutes?: number
+          external_movie_id?: string | null
           id?: string
           imdb_rating_count?: number
           is_featured?: boolean
@@ -393,6 +425,13 @@ export type Database = {
           munowatch_series_code?: string | null
           munowatch_size?: string
           munowatch_synced_at?: string | null
+          playback_cdn_domain?: string | null
+          playback_fallback_urls?: string[] | null
+          playback_provider?: string | null
+          playback_url?: string | null
+          playback_url_last_error?: string | null
+          playback_url_status?: string | null
+          playback_url_verified_at?: string | null
           poster_url?: string
           published?: boolean
           qualities?: string[]
@@ -823,6 +862,219 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      playback_failure_reports: {
+        Row: {
+          cdn_domain: string | null
+          created_at: string
+          episode_id: string | null
+          error_code: string
+          error_message: string
+          external_movie_id: string | null
+          http_status: number | null
+          id: string
+          movie_id: string | null
+          network_type: string
+          platform: string
+          playback_url: string
+          position_seconds: number
+          provider: string
+          resolved: boolean
+          title: string
+          user_id: string | null
+        }
+        Insert: {
+          cdn_domain?: string | null
+          created_at?: string
+          episode_id?: string | null
+          error_code?: string
+          error_message?: string
+          external_movie_id?: string | null
+          http_status?: number | null
+          id?: string
+          movie_id?: string | null
+          network_type?: string
+          platform?: string
+          playback_url?: string
+          position_seconds?: number
+          provider?: string
+          resolved?: boolean
+          title?: string
+          user_id?: string | null
+        }
+        Update: {
+          cdn_domain?: string | null
+          created_at?: string
+          episode_id?: string | null
+          error_code?: string
+          error_message?: string
+          external_movie_id?: string | null
+          http_status?: number | null
+          id?: string
+          movie_id?: string | null
+          network_type?: string
+          platform?: string
+          playback_url?: string
+          position_seconds?: number
+          provider?: string
+          resolved?: boolean
+          title?: string
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      streaming_import_runs: {
+        Row: {
+          created_at: string
+          domain_distribution: Json
+          duplicate_count: number
+          duplicate_samples: Json
+          error_logs: Json
+          filename: string
+          finished_at: string | null
+          id: string
+          invalid_url_count: number
+          matched_count: number
+          mismatch_samples: Json
+          missing_url_count: number
+          parsed_records: number
+          preview_url_count: number
+          skipped_verified_count: number
+          status: string
+          title_mismatch_count: number
+          total_lines: number
+          triggered_by: string | null
+          triggered_by_email: string
+          updated_count: number
+        }
+        Insert: {
+          created_at?: string
+          domain_distribution?: Json
+          duplicate_count?: number
+          duplicate_samples?: Json
+          error_logs?: Json
+          filename: string
+          finished_at?: string | null
+          id?: string
+          invalid_url_count?: number
+          matched_count?: number
+          mismatch_samples?: Json
+          missing_url_count?: number
+          parsed_records?: number
+          preview_url_count?: number
+          skipped_verified_count?: number
+          status?: string
+          title_mismatch_count?: number
+          total_lines?: number
+          triggered_by?: string | null
+          triggered_by_email?: string
+          updated_count?: number
+        }
+        Update: {
+          created_at?: string
+          domain_distribution?: Json
+          duplicate_count?: number
+          duplicate_samples?: Json
+          error_logs?: Json
+          filename?: string
+          finished_at?: string | null
+          id?: string
+          invalid_url_count?: number
+          matched_count?: number
+          mismatch_samples?: Json
+          missing_url_count?: number
+          parsed_records?: number
+          preview_url_count?: number
+          skipped_verified_count?: number
+          status?: string
+          title_mismatch_count?: number
+          total_lines?: number
+          triggered_by?: string | null
+          triggered_by_email?: string
+          updated_count?: number
+        }
+        Relationships: []
+      }
+      streaming_link_entries: {
+        Row: {
+          accepts_ranges: boolean | null
+          alternative_urls: string[]
+          category_name: string
+          cdn_domain: string | null
+          content_type: string | null
+          created_at: string
+          db_title: string | null
+          episode_id: string | null
+          external_movie_id: string
+          file_title: string
+          http_status: number | null
+          id: string
+          is_duplicate: boolean
+          last_error: string | null
+          last_verified_at: string | null
+          movie_id: string | null
+          playback_url: string | null
+          raw_url: string
+          source_file: string
+          title_mismatch: boolean
+          updated_at: string
+          url_kind: string
+          verification_status: string
+          vj_name: string
+        }
+        Insert: {
+          accepts_ranges?: boolean | null
+          alternative_urls?: string[]
+          category_name?: string
+          cdn_domain?: string | null
+          content_type?: string | null
+          created_at?: string
+          db_title?: string | null
+          episode_id?: string | null
+          external_movie_id: string
+          file_title?: string
+          http_status?: number | null
+          id?: string
+          is_duplicate?: boolean
+          last_error?: string | null
+          last_verified_at?: string | null
+          movie_id?: string | null
+          playback_url?: string | null
+          raw_url?: string
+          source_file?: string
+          title_mismatch?: boolean
+          updated_at?: string
+          url_kind?: string
+          verification_status?: string
+          vj_name?: string
+        }
+        Update: {
+          accepts_ranges?: boolean | null
+          alternative_urls?: string[]
+          category_name?: string
+          cdn_domain?: string | null
+          content_type?: string | null
+          created_at?: string
+          db_title?: string | null
+          episode_id?: string | null
+          external_movie_id?: string
+          file_title?: string
+          http_status?: number | null
+          id?: string
+          is_duplicate?: boolean
+          last_error?: string | null
+          last_verified_at?: string | null
+          movie_id?: string | null
+          playback_url?: string | null
+          raw_url?: string
+          source_file?: string
+          title_mismatch?: boolean
+          updated_at?: string
+          url_kind?: string
+          verification_status?: string
+          vj_name?: string
+        }
+        Relationships: []
       }
       yocinema_api_config: {
         Row: {

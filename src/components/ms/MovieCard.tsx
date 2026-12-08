@@ -4,6 +4,7 @@ import { Film, Play, Star } from "lucide-react";
 import { rememberMoviePreview, type Movie } from "@/lib/catalog";
 import {
   buildImageCandidateUrls,
+  buildPosterFallbackUrl,
   buildResponsiveImageProps,
   markCloudflareImageResizingFailed,
 } from "@/lib/cdn";
@@ -51,8 +52,14 @@ export const MovieCard = memo(function MovieCard({
     const coverProxy = movie.yocinema_id
       ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
       : null;
-    return buildImageCandidateUrls([movie.poster_url, coverProxy, movie.backdrop_url]);
-  }, [movie.poster_url, movie.yocinema_id, movie.backdrop_url]);
+    const posterFallback = buildPosterFallbackUrl({
+      id: movie.id,
+      title: movie.title,
+      year: movie.release_year,
+      kind: "movie",
+    });
+    return buildImageCandidateUrls([movie.poster_url, coverProxy, movie.backdrop_url, posterFallback]);
+  }, [movie.id, movie.title, movie.release_year, movie.poster_url, movie.yocinema_id, movie.backdrop_url]);
 
   const [sourceIndex, setSourceIndex] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
@@ -79,8 +86,11 @@ export const MovieCard = memo(function MovieCard({
     };
   }, []);
 
-  const rawCurrentSrc = !allFailed && candidates[sourceIndex]
-    ? appendRetryParam(candidates[sourceIndex]!, retryCount)
+  const baseCandidate = !allFailed && candidates[sourceIndex] ? candidates[sourceIndex]! : null;
+  const rawCurrentSrc = baseCandidate
+    ? baseCandidate.startsWith("/api/yocinema/image")
+      ? appendRetryParam(baseCandidate, retryCount)
+      : baseCandidate
     : null;
 
   const responsiveImg = useMemo(
@@ -102,13 +112,21 @@ export const MovieCard = memo(function MovieCard({
     }
 
     const currentUrl = candidates[sourceIndex];
-    // Retry transient /api/yocinema/image failures once with a short backoff before falling back
-    if (currentUrl && currentUrl.startsWith("/api/yocinema/image") && retryCount < 1) {
+    const isRetryableUrl =
+      Boolean(currentUrl) &&
+      !currentUrl!.startsWith("/api/poster") &&
+      (currentUrl!.startsWith("/api/yocinema/image") || /^https:\/\//i.test(currentUrl!));
+
+    // Retry transient proxy or external CDN burst failures once with jittered backoff before falling back
+    if (isRetryableUrl && retryCount < 1) {
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      const delayMs = currentUrl!.startsWith("/api/yocinema/image")
+        ? 1100
+        : 450 + Math.floor(Math.random() * 450);
       retryTimerRef.current = setTimeout(() => {
         retryTimerRef.current = null;
         setRetryCount((r) => r + 1);
-      }, 1200);
+      }, delayMs);
       return;
     }
 
@@ -172,6 +190,7 @@ export const MovieCard = memo(function MovieCard({
       {isInView && !imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
       {isInView && currentSrc ? (
         <img
+          key={`${sourceIndex}-${retryCount}`}
           ref={imgRef}
           src={currentSrc}
           srcSet={responsiveImg?.srcSet}

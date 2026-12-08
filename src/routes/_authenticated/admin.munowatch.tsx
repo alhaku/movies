@@ -79,7 +79,8 @@ function AdminMunowatch() {
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["admin-munowatch"],
     queryFn: () => fetchDash(),
-    refetchInterval: 20_000,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
   const baseUrlMut = useMutation({
@@ -230,13 +231,18 @@ function AdminMunowatch() {
           <p className="mt-2 font-display text-3xl">
             {diagnostics.reachable
               ? "Connected"
-              : diagnostics.authError
-                ? "Auth Required"
-                : "Unreachable"}
+              : diagnostics.quotaExceeded
+                ? "Quota Empty"
+                : diagnostics.authError
+                  ? "Auth Required"
+                  : "Unreachable"}
           </p>
           <p className="mt-1 truncate text-xs text-muted-foreground">
             {analytics.baseUrl} · API key{" "}
             {diagnostics.apiKeyConfigured ? "configured" : "not set"}
+            {typeof diagnostics.quotaRemaining === "number"
+              ? ` · ${diagnostics.quotaRemaining} reqs left`
+              : ""}
           </p>
         </div>
 

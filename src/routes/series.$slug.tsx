@@ -3,7 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Globe, Loader2, Mic, Play, Star } from "lucide-react";
 import { getSeriesPreview, seriesQuery } from "@/lib/catalog";
-import { applyCdnImageFallback, buildResponsiveImageProps, toCdnAssetUrl } from "@/lib/cdn";
+import {
+  applyCdnImageFallback,
+  buildPosterFallbackUrl,
+  buildResponsiveImageProps,
+  toCdnAssetUrl,
+} from "@/lib/cdn";
 import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -111,7 +116,16 @@ function SeriesDetails() {
 
   const progressMap = new Map(history.map((h) => [h.episode_id, h]));
 
-  const backdropImg = buildResponsiveImageProps(s.backdrop_url || s.poster_url, "hero");
+  const posterFallback = buildPosterFallbackUrl({
+    id: s.id,
+    title: s.title,
+    year: s.release_year,
+    kind: "series",
+  });
+  const backdropImg = buildResponsiveImageProps(
+    s.backdrop_url || s.poster_url || posterFallback,
+    "hero",
+  );
 
   return (
     <div>
@@ -125,7 +139,7 @@ function SeriesDetails() {
           decoding="async"
           referrerPolicy="no-referrer"
           onError={(e) => {
-            if (!applyCdnImageFallback(e.currentTarget, [s.poster_url])) {
+            if (!applyCdnImageFallback(e.currentTarget, [s.poster_url, posterFallback])) {
               e.currentTarget.style.display = "none";
             }
           }}

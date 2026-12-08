@@ -106,6 +106,16 @@ function CategoriesPage() {
         subtitle="Browse movies and series by collection, genre, VJ, or release year."
       />
       <div className="mx-auto max-w-[1600px] space-y-8 px-4 sm:space-y-10 md:px-8">
+        {categories.length === 0 && genres.length === 0 && vjs.length === 0 && years.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-border bg-surface/50 px-6 py-16 text-center">
+            <h2 className="font-display text-2xl tracking-wide text-foreground sm:text-3xl">
+              No categories available yet
+            </h2>
+            <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
+              Collections, genres, VJs, and release years will appear here once new titles are added.
+            </p>
+          </div>
+        )}
         {categories.length > 0 && (
           <section>
             <h2 className="mb-3 text-2xl sm:mb-4 sm:text-3xl">Collections</h2>

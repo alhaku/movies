@@ -173,12 +173,15 @@ export type MunowatchDiagnostics = {
   baseUrl: string;
   apiKeyConfigured: boolean;
   authError: boolean;
+  quotaExceeded?: boolean;
+  quotaRemaining?: number | null;
   reachable: boolean;
   dashboardReachable: boolean;
   offlineReason: string | null;
   presets: JsonSerializable;
   audit: JsonSerializable;
   workerCode: JsonSerializable;
+  workerStatus?: JsonSerializable;
   checkedAt: string;
   recentErrors: Array<{ timestamp: string; endpoint: string; status: number; message: string }>;
 };
@@ -206,6 +209,24 @@ const recentErrors: Array<{
   status: number;
   message: string;
 }> = [];
+
+let lastObservedQuotaRemaining: number | null = null;
+
+export function getMunowatchQuotaRemaining(): number | null {
+  return lastObservedQuotaRemaining;
+}
+
+function captureQuotaFromHeaders(headers: Headers): void {
+  const raw =
+    headers.get("x-requests-remaining") ??
+    headers.get("requests-remaining") ??
+    headers.get("x-ratelimit-remaining");
+  if (raw === null) return;
+  const parsed = Number(raw.trim());
+  if (Number.isFinite(parsed) && parsed >= 0) {
+    lastObservedQuotaRemaining = Math.floor(parsed);
+  }
+}
 
 const DEAD_MOVIE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for upstream dead/deleted movie IDs
 const TRANSIENT_MOVIE_TTL_MS = 10 * 60 * 1000; // 10 min cooldown for transient failures
@@ -261,12 +282,25 @@ export function clearMunowatchUnavailableCache() {
   unavailableMovieIds.clear();
 }
 
+let lastAuthOrQuotaError: { status: number; message: string; atMs: number; key: string } | null = null;
+
 export function clearMunowatchRecentErrors() {
   recentErrors.length = 0;
+  lastAuthOrQuotaError = null;
+  rejectedMunowatchKeys.clear();
 }
 
 function recordMunowatchError(endpoint: string, status: number, message: string) {
   const now = Date.now();
+  const safeMessage = scrubMunowatchSecrets(message);
+  if (status === 401 || status === 403 || status === 429) {
+    lastAuthOrQuotaError = {
+      status,
+      message: safeMessage,
+      atMs: now,
+      key: munowatchApiKey() ?? "",
+    };
+  }
   const duplicate = recentErrors.find(
     (entry) =>
       entry.endpoint === endpoint &&
@@ -275,16 +309,31 @@ function recordMunowatchError(endpoint: string, status: number, message: string)
   );
   if (duplicate) {
     duplicate.timestamp = new Date(now).toISOString();
-    duplicate.message = message;
+    duplicate.message = safeMessage;
     return;
   }
   recentErrors.unshift({
     timestamp: new Date(now).toISOString(),
     endpoint,
     status,
-    message,
+    message: safeMessage,
   });
   if (recentErrors.length > 40) recentErrors.length = 40;
+}
+
+export function getRecentMunowatchAuthOrQuotaError(): {
+  status: number;
+  message: string;
+} | null {
+  if (!lastAuthOrQuotaError) return null;
+  if (lastAuthOrQuotaError.key !== (munowatchApiKey() ?? "")) {
+    lastAuthOrQuotaError = null;
+    return null;
+  }
+  if (Date.now() - lastAuthOrQuotaError.atMs > 30_000) {
+    return null;
+  }
+  return { status: lastAuthOrQuotaError.status, message: lastAuthOrQuotaError.message };
 }
 
 export function getMunowatchRecentErrors() {
@@ -324,6 +373,9 @@ export function isSafeMunowatchMediaUrl(rawUrl: string | null | undefined): bool
     if (parsed.protocol !== "https:") return false;
     if (parsed.username || parsed.password) return false;
     if (isDisallowedHostname(parsed.hostname)) return false;
+    // Reject masked/redacted placeholder URLs returned by Munowatch catalog endpoints
+    // (e.g., "https://munotek-vault.b-cdn.net/......" or "/stream/67906?api_key=......").
+    if (parsed.pathname.includes("...") || parsed.search.includes("...")) return false;
     return true;
   } catch {
     return false;
@@ -406,24 +458,133 @@ export function normalizeMunowatchApiKey(raw: string | null | undefined): string
         parsed.searchParams.get("apikey") ||
         parsed.searchParams.get("key");
       if (fromQuery?.trim()) return fromQuery.trim();
+      const fromPath = /^\/(jn_dev_[a-z0-9_-]+)(?:\/|$)/i.exec(parsed.pathname);
+      if (fromPath?.[1]) return fromPath[1].trim();
     } catch {
       // fall through
     }
   }
 
-  const kvMatch = /^(?:[?&]?(?:api_key|apikey|key)|MUNOWATCH_API_KEY)\s*=\s*(.+)$/i.exec(val);
-  if (kvMatch?.[1]) {
-    val = kvMatch[1].split("&")[0]?.trim() ?? "";
-  } else if (/^bearer\s+/i.test(val)) {
-    val = val.replace(/^bearer\s+/i, "").trim();
+  const headerMatch = /^x-api-key\s*:\s*(.+)$/i.exec(val);
+  if (headerMatch?.[1]) {
+    val = headerMatch[1].trim();
+  } else {
+    const pathPrefixMatch = /^\/(jn_dev_[a-z0-9_-]+)(?:\/|$)/i.exec(val);
+    if (pathPrefixMatch?.[1]) {
+      val = pathPrefixMatch[1].trim();
+    } else {
+      const kvMatch = /^(?:[?&]?(?:api_key|apikey|key)|MUNOWATCH_API_KEY)\s*=\s*(.+)$/i.exec(val);
+      if (kvMatch?.[1]) {
+        val = kvMatch[1].split("&")[0]?.trim() ?? "";
+      } else if (/^bearer\s+/i.test(val)) {
+        val = val.replace(/^bearer\s+/i, "").trim();
+      } else {
+        const embeddedDevKey = /\b(jn_dev_[a-z0-9_-]{16,})\b/i.exec(val);
+        if (embeddedDevKey?.[1]) {
+          val = embeddedDevKey[1].trim();
+        }
+      }
+    }
   }
 
   return val.length > 0 ? val : null;
 }
 
-/** Server-only Munowatch API key read from `MUNOWATCH_API_KEY` (never exposed to browser bundles or logs). */
+const MUNOWATCH_KEY_ENV_NAMES = [
+  "MUNOWATCH_API_KEY",
+  "MUNO_WATCH_API_KEY",
+  "MUMOWATCH_API_KEY",
+  "MUMO_WATCH_API_KEY",
+  "MUNO_API_KEY",
+  "MUNOWATCH_KEY",
+  "MUNOWATCH_API",
+  "MUNO_KEY",
+] as const;
+
+type MunowatchKeyCandidate = {
+  source: string;
+  key: string;
+};
+
+const REJECTED_KEY_COOLDOWN_MS = 5 * 60 * 1000;
+const rejectedMunowatchKeys = new Map<string, number>();
+
+function isKeyRecentlyRejected(key: string): boolean {
+  const rejectedAt = rejectedMunowatchKeys.get(key);
+  if (rejectedAt === undefined) return false;
+  if (Date.now() - rejectedAt > REJECTED_KEY_COOLDOWN_MS) {
+    rejectedMunowatchKeys.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markMunowatchKeyRejected(key: string | null): void {
+  if (!key) return;
+  rejectedMunowatchKeys.set(key, Date.now());
+}
+
+function collectMunowatchKeyCandidates(): MunowatchKeyCandidate[] {
+  const candidates: MunowatchKeyCandidate[] = [];
+  const seenKeys = new Set<string>();
+  const addCandidate = (source: string, raw: string | null | undefined) => {
+    const cleaned = normalizeMunowatchApiKey(raw);
+    if (!cleaned || seenKeys.has(cleaned)) return;
+    seenKeys.add(cleaned);
+    candidates.push({ source, key: cleaned });
+  };
+
+  for (const envName of MUNOWATCH_KEY_ENV_NAMES) {
+    addCandidate(envName, getServerEnv(envName));
+  }
+
+  // Fallback: if an admin pasted `https://mumowatch.ai.studio?api_key=YOUR_KEY` into
+  // MUNOWATCH_API_BASE_URL, extract the key server-side while normalizeMunowatchBaseUrl strips it.
+  const rawBaseUrl = getServerEnv("MUNOWATCH_API_BASE_URL")?.trim() ?? "";
+  if (rawBaseUrl && /^https?:\/\//i.test(rawBaseUrl)) {
+    try {
+      const parsed = new URL(rawBaseUrl);
+      const embedded =
+        parsed.searchParams.get("api_key") ||
+        parsed.searchParams.get("apikey") ||
+        parsed.searchParams.get("key");
+      addCandidate("MUNOWATCH_API_BASE_URL", embedded);
+    } catch {
+      // Ignore malformed env URL
+    }
+  }
+
+  // Also check any other server-only env var whose name mentions MUNO/MUMO or whose value
+  // is a Munowatch `jn_dev_*` developer key (excluding VITE_* client variables).
+  if (typeof process !== "undefined" && process.env && !process.env["VITEST"]) {
+    for (const [envName, rawVal] of Object.entries(process.env)) {
+      if (!rawVal || envName.startsWith("VITE_") || envName === "MUNOWATCH_API_BASE_URL") continue;
+      if (/(?:muno|mumo)/i.test(envName) && !/interval|url|base/i.test(envName)) {
+        addCandidate(envName, rawVal);
+      } else if (/\bjn_dev_[a-z0-9_-]{16,}\b/i.test(rawVal)) {
+        addCandidate(envName, rawVal);
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function getActiveMunowatchKeyCandidate(): MunowatchKeyCandidate | null {
+  const candidates = collectMunowatchKeyCandidates();
+  if (candidates.length === 0) return null;
+  const nonRejected = candidates.find((c) => !isKeyRecentlyRejected(c.key));
+  return nonRejected ?? candidates[0]!;
+}
+
+/** Returns the server env variable name currently supplying the Munowatch key (never the key value). */
+export function getMunowatchApiKeySourceName(): string | null {
+  return getActiveMunowatchKeyCandidate()?.source ?? null;
+}
+
+/** Server-only Munowatch API key read from `MUNOWATCH_API_KEY` (or alternate server env vars / `?api_key=` in `MUNOWATCH_API_BASE_URL`). Never exposed to browser bundles or logs. */
 export function munowatchApiKey(): string | null {
-  return normalizeMunowatchApiKey(getServerEnv("MUNOWATCH_API_KEY"));
+  return getActiveMunowatchKeyCandidate()?.key ?? null;
 }
 
 export function isMunowatchApiKeyConfigured(): boolean {
@@ -446,6 +607,106 @@ export function scrubMunowatchSecrets(text: string): string {
     }
   }
   return out;
+}
+
+/** Returns true when `rawUrl` targets the Munowatch API origin (which requires `?api_key=`). */
+export function isMunowatchApiOriginUrl(
+  rawUrl: string | null | undefined,
+  baseUrl = munowatchBaseUrl(),
+): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const baseOrigin = new URL(baseUrl).origin;
+    const defaultOrigin = new URL(DEFAULT_MUNOWATCH_BASE_URL).origin;
+    return parsed.origin === baseOrigin || parsed.origin === defaultOrigin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Server-only: attaches `?api_key=...` ONLY when `rawUrl` targets the Munowatch API origin.
+ * Never attaches the API key to external CDN hosts.
+ */
+export function attachMunowatchApiKeyIfNeeded(
+  rawUrl: string,
+  baseUrl = munowatchBaseUrl(),
+): string {
+  if (!isMunowatchApiOriginUrl(rawUrl, baseUrl)) return rawUrl;
+  const apiKey = munowatchApiKey();
+  if (!apiKey) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("api_key")) {
+      parsed.searchParams.set("api_key", apiKey);
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+/**
+ * Server-only media fetcher for Munowatch URLs:
+ * - Omits Referer/Origin (required by munotek-vault.b-cdn.net)
+ * - Attaches `?api_key=...` strictly on Munowatch API-origin hops and follows off-origin
+ *   redirects manually so the API key never leaks to third-party CDNs.
+ */
+export async function fetchMunowatchMediaSafe(
+  mediaUrl: string,
+  extraHeaders: Record<string, string>,
+  signal: AbortSignal,
+  reqMethod: "GET" | "HEAD" = "GET",
+): Promise<Response> {
+  const baseUrl = munowatchBaseUrl();
+  const runHop = async (targetUrl: string, method: "GET" | "HEAD"): Promise<Response> => {
+    const onApiOrigin = isMunowatchApiOriginUrl(targetUrl, baseUrl);
+    const hopUrl = onApiOrigin ? attachMunowatchApiKeyIfNeeded(targetUrl, baseUrl) : targetUrl;
+    const apiKey = onApiOrigin ? munowatchApiKey() : null;
+    const hopHeaders = apiKey ? { ...extraHeaders, "X-Api-Key": apiKey } : extraHeaders;
+    const res = await fetch(hopUrl, {
+      method,
+      headers: hopHeaders,
+      redirect: onApiOrigin ? "manual" : "follow",
+      signal,
+    });
+    if (onApiOrigin) captureQuotaFromHeaders(res.headers);
+
+    if (onApiOrigin && res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});
+      if (loc) {
+        const nextUrl = stripMunowatchApiKeyFromRedirect(
+          new URL(loc, `${baseUrl}/`).toString(),
+          baseUrl,
+        );
+        if (isSafeMunowatchMediaUrl(nextUrl)) {
+          const nextOnApiOrigin = isMunowatchApiOriginUrl(nextUrl, baseUrl);
+          const secondUrl = nextOnApiOrigin
+            ? attachMunowatchApiKeyIfNeeded(nextUrl, baseUrl)
+            : nextUrl;
+          const secondHeaders =
+            nextOnApiOrigin && apiKey ? { ...extraHeaders, "X-Api-Key": apiKey } : extraHeaders;
+          return fetch(secondUrl, {
+            method,
+            headers: secondHeaders,
+            redirect: "follow",
+            signal,
+          });
+        }
+      }
+    }
+    return res;
+  };
+
+  const res = await runHop(mediaUrl, reqMethod);
+  if (reqMethod === "HEAD" && (res.status === 405 || res.status === 501)) {
+    await res.body?.cancel().catch(() => {});
+    const rangeHeaders = { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" };
+    return fetchMunowatchMediaSafe(mediaUrl, rangeHeaders, signal, "GET");
+  }
+  return res;
 }
 
 /**
@@ -492,9 +753,13 @@ export function formatMunowatchErrorMessage(
   const cleanEndpoint = scrubMunowatchSecrets(endpoint);
   const trimmed = scrubMunowatchSecrets(snippet.trim());
   if (status === 401) {
-    return isMunowatchApiKeyConfigured()
-      ? `Munowatch API rejected the configured MUNOWATCH_API_KEY (HTTP 401) on ${cleanEndpoint}. Verify your key in server environment secrets.`
-      : `Munowatch API requires an API key (HTTP 401) on ${cleanEndpoint}. Configure MUNOWATCH_API_KEY in server environment secrets to enable syncing.`;
+    const sourceName = getMunowatchApiKeySourceName();
+    return sourceName
+      ? `Munowatch API (${baseUrl}) rejected the key from ${sourceName} (HTTP 401) on ${cleanEndpoint}. Verify your key in server environment secrets.`
+      : `Munowatch API (${baseUrl}) requires an API key (HTTP 401) on ${cleanEndpoint}. Configure MUNOWATCH_API_KEY in server environment secrets to enable syncing.`;
+  }
+  if (status === 429) {
+    return `Munowatch API request quota exhausted (HTTP 429) on ${cleanEndpoint}. Refill or upgrade your developer quota at ${baseUrl}.`;
   }
   if (isHtmlPayload(trimmed, contentType)) {
     const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(trimmed);
@@ -1205,29 +1470,52 @@ async function munoFetchJson<T>(
   const { timeoutMs = 15_000, retries = 1, suppressErrorLog = false } = options;
   const baseUrl = munowatchBaseUrl();
   const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
-  const url = buildMunowatchRequestUrl(normalizedEndpoint, baseUrl);
   const isItemEndpoint =
     normalizedEndpoint.startsWith("/movie/") || normalizedEndpoint.startsWith("/series/");
 
+  const requestHeaders: Record<string, string> = {
+    Accept: "application/json",
+    "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+  };
+
   let attempt = 0;
+  let keyFailoverAttempts = 0;
   while (true) {
     attempt++;
+    const activeApiKey = munowatchApiKey();
+    const requestUrl = buildMunowatchRequestUrl(normalizedEndpoint, baseUrl);
+    const currentHeaders: Record<string, string> = { ...requestHeaders };
+    if (activeApiKey) {
+      currentHeaders["X-Api-Key"] = activeApiKey;
+    } else {
+      delete currentHeaders["X-Api-Key"];
+    }
     try {
-      const res = await fetch(url, {
+      const res = await fetch(requestUrl, {
         method: "GET",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
-        },
+        headers: currentHeaders,
         signal: AbortSignal.timeout(timeoutMs),
       });
+      captureQuotaFromHeaders(res.headers);
       const contentType = res.headers.get("content-type") ?? "";
 
       if (!res.ok) {
         const snippet = await readErrorBodySnippet(res);
         const deadItem = isItemEndpoint && isMunowatchDeadItemResponse(res.status, snippet);
+        if (res.status === 401 && activeApiKey) {
+          markMunowatchKeyRejected(activeApiKey);
+          const nextApiKey = munowatchApiKey();
+          if (nextApiKey && nextApiKey !== activeApiKey && keyFailoverAttempts < 3) {
+            keyFailoverAttempts++;
+            continue;
+          }
+        }
+        if (res.status === 429) {
+          lastObservedQuotaRemaining = 0;
+        }
 
-        if (!deadItem && (res.status === 429 || res.status >= 500) && attempt <= retries + 1) {
+        // Never retry HTTP 401 (with the same key) or 429 quota exhaustion (avoids burning quota / looping)
+        if (!deadItem && res.status >= 500 && attempt <= retries + 1) {
           await new Promise((r) => setTimeout(r, 400 * attempt));
           continue;
         }
@@ -1401,42 +1689,48 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
     }
   };
 
-  const [dashboardRes, presetsRes, auditRes, workerRes] = await Promise.allSettled([
-    probeDashboard(),
-    munoFetchJson<JsonSerializable>("/api/presets", {
-      timeoutMs: 8_000,
-      retries: 0,
-      suppressErrorLog: true,
-    }),
-    munoFetchJson<JsonSerializable>("/api/audit", {
-      timeoutMs: 8_000,
-      retries: 0,
-      suppressErrorLog: true,
-    }),
-    munoFetchJson<JsonSerializable>("/api/worker-code", {
-      timeoutMs: 8_000,
-      retries: 0,
-      suppressErrorLog: true,
-    }),
-  ]);
+  // Probe /dashboard first (1 quota request); only call /api/worker-status when auth/quota succeeded
+  // so diagnostics never waste extra quota on 401/429 responses.
+  let dashboardReachable = false;
+  let dashboardErr: unknown = null;
+  try {
+    await probeDashboard();
+    dashboardReachable = true;
+  } catch (err) {
+    dashboardErr = err;
+  }
 
-  const dashboardReachable = dashboardRes.status === "fulfilled";
-  const reachable =
-    dashboardReachable ||
-    presetsRes.status === "fulfilled" ||
-    auditRes.status === "fulfilled" ||
-    workerRes.status === "fulfilled";
+  let workerStatus: JsonSerializable = null;
+  let workerReachable = false;
+  const blockedByAuthOrQuota =
+    dashboardErr instanceof MunowatchApiError &&
+    (dashboardErr.status === 401 || dashboardErr.status === 429);
 
+  if (!blockedByAuthOrQuota) {
+    try {
+      workerStatus = await munoFetchJson<JsonSerializable>("/api/worker-status", {
+        timeoutMs: 6_000,
+        retries: 0,
+        suppressErrorLog: true,
+      });
+      workerReachable = true;
+    } catch {
+      workerStatus = null;
+    }
+  }
+
+  const reachable = dashboardReachable || workerReachable;
   let offlineReason: string | null = null;
   let authError = false;
+  let quotaExceeded = false;
   if (!dashboardReachable) {
-    const reason = dashboardRes.reason;
-    if (reason instanceof MunowatchApiError && reason.status === 401) {
-      authError = true;
+    if (dashboardErr instanceof MunowatchApiError) {
+      if (dashboardErr.status === 401) authError = true;
+      if (dashboardErr.status === 429) quotaExceeded = true;
     }
     offlineReason =
-      reason instanceof Error
-        ? scrubMunowatchSecrets(reason.message)
+      dashboardErr instanceof Error
+        ? scrubMunowatchSecrets(dashboardErr.message)
         : `Munowatch upstream (${baseUrl}) is not reachable on /dashboard.`;
   }
 
@@ -1444,12 +1738,15 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
     baseUrl,
     apiKeyConfigured: isMunowatchApiKeyConfigured(),
     authError,
+    quotaExceeded,
+    quotaRemaining: getMunowatchQuotaRemaining(),
     reachable,
     dashboardReachable,
     offlineReason,
-    presets: presetsRes.status === "fulfilled" ? presetsRes.value : null,
-    audit: auditRes.status === "fulfilled" ? auditRes.value : null,
-    workerCode: workerRes.status === "fulfilled" ? workerRes.value : null,
+    presets: null,
+    audit: null,
+    workerCode: workerStatus,
+    workerStatus,
     checkedAt: new Date().toISOString(),
     recentErrors: getMunowatchRecentErrors(),
   };
@@ -1523,27 +1820,55 @@ export async function resolveMunowatchPlayUrl(
       );
       let deadItemUpstream = false;
       try {
+        const apiKey = munowatchApiKey();
         const res = await fetch(targetUrl, {
           method: "GET",
           headers: {
             Accept: "application/json,*/*",
+            ...(apiKey ? { "X-Api-Key": apiKey } : {}),
           },
           redirect: "manual",
           signal: AbortSignal.timeout(6_000),
         });
+        captureQuotaFromHeaders(res.headers);
         if (res.status >= 300 && res.status < 400) {
           const loc = res.headers.get("location");
           await res.body?.cancel().catch(() => {});
           if (loc) {
-            const candidate = stripMunowatchApiKeyFromRedirect(
+            let candidate = stripMunowatchApiKeyFromRedirect(
               new URL(loc, `${baseUrl}/`).toString(),
               baseUrl,
             );
+            try {
+              const parsedCandidate = new URL(candidate);
+              if (
+                parsedCandidate.protocol === "http:" &&
+                parsedCandidate.hostname.toLowerCase().endsWith(".b-cdn.net")
+              ) {
+                parsedCandidate.protocol = "https:";
+                candidate = parsedCandidate.toString();
+              }
+            } catch {
+              // keep candidate as-is
+            }
             if (isSafeMunowatchMediaUrl(candidate)) return candidate;
           }
         } else if (!res.ok) {
           const snippet = await readErrorBodySnippet(res);
-          if (isMunowatchDeadItemResponse(res.status, snippet)) {
+          if (res.status === 401 || res.status === 403 || res.status === 429) {
+            deadItemUpstream = true;
+            recordMunowatchError(
+              `/movie/${cleanId}/play`,
+              res.status,
+              formatMunowatchErrorMessage(
+                res.status,
+                `/movie/${cleanId}/play`,
+                snippet,
+                res.headers.get("content-type") ?? "",
+                baseUrl,
+              ),
+            );
+          } else if (isMunowatchDeadItemResponse(res.status, snippet)) {
             deadItemUpstream = true;
             markMunowatchMovieUnavailable(cleanId, res.status, snippet || "Unavailable upstream");
           }
@@ -1563,8 +1888,26 @@ export async function resolveMunowatchPlayUrl(
           retries: 0,
           suppressErrorLog: true,
         });
-        const direct = detail.playingurl?.trim() || detail.streamurl?.trim() || "";
-        if (isSafeMunowatchMediaUrl(direct)) return direct;
+        const playing = detail.playingurl?.trim() || "";
+        if (isSafeMunowatchMediaUrl(playing)) return playing;
+        const streamRaw = detail.streamurl?.trim() || "";
+        if (streamRaw) {
+          try {
+            const parsedStream = new URL(
+              streamRaw.startsWith("/") ? streamRaw : streamRaw,
+              `${baseUrl}/`,
+            );
+            // Strip any masked/embedded api_key query param; fetchMunowatchMediaSafe attaches the real server key.
+            parsedStream.searchParams.delete("api_key");
+            const resolvedStream = stripMunowatchApiKeyFromRedirect(
+              parsedStream.toString(),
+              baseUrl,
+            );
+            if (isSafeMunowatchMediaUrl(resolvedStream)) return resolvedStream;
+          } catch {
+            // ignore malformed streamurl
+          }
+        }
       } catch {
         // Ignore fallback failure
       }

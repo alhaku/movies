@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Clapperboard, Layers, Loader2, Search, SearchX, Tv, X } from "lucide-react";
 import {
+  HIDE_ALL_PUBLIC_CATALOG,
   catalogSummaryQuery,
   categoriesQuery,
   genresQuery,
@@ -173,7 +174,9 @@ export function MovieBrowser({
   });
 
   const firstPageFacetsMissing =
-    !isLoading && (!data?.pages[0] || (data.pages[0].genres?.length ?? 0) === 0);
+    !HIDE_ALL_PUBLIC_CATALOG &&
+    !isLoading &&
+    (!data?.pages[0] || (data.pages[0].genres?.length ?? 0) === 0);
   const { data: fallbackGenres = [] } = useQuery({
     ...genresQuery(),
     enabled: firstPageFacetsMissing,
@@ -565,23 +568,27 @@ export function MovieBrowser({
         <div className="flex flex-col items-center gap-3 py-16 text-center sm:py-24">
           <SearchX className="size-12 text-muted-foreground sm:size-14" />
           <h2 className="text-2xl sm:text-3xl">
-            No {effectiveType === "series" ? "series" : effectiveType === "movie" ? "movies" : "titles"}{" "}
-            found
+            {HIDE_ALL_PUBLIC_CATALOG && !hasActiveFilters
+              ? `No ${effectiveType === "series" ? "series" : effectiveType === "movie" ? "movies" : "titles"} available yet`
+              : `No ${effectiveType === "series" ? "series" : effectiveType === "movie" ? "movies" : "titles"} found`}
           </h2>
           <p className="max-w-md text-sm text-muted-foreground sm:text-base">
-            We couldn&apos;t find anything matching your search. Try a different title, genre, VJ,
-            category, or year, or clear some filters.
+            {HIDE_ALL_PUBLIC_CATALOG && !hasActiveFilters
+              ? "The catalog is currently being updated with new releases. Check back shortly."
+              : "We couldn't find anything matching your search. Try a different title, genre, VJ, category, or year, or clear some filters."}
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setQueryInput("");
-              onChange({});
-            }}
-            className="mt-2 min-h-[40px] px-3 text-sm font-semibold text-primary hover:underline"
-          >
-            Clear all filters
-          </button>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setQueryInput("");
+                onChange({});
+              }}
+              className="mt-2 min-h-[40px] px-3 text-sm font-semibold text-primary hover:underline"
+            >
+              Clear all filters
+            </button>
+          )}
         </div>
       ) : (
         <>

@@ -3,6 +3,8 @@ import { checkFreePreviewPlaybackAllowed, verifyActiveSubscription } from "@/lib
 import { isAbortError } from "@/lib/error-capture";
 import {
   boundMunowatchProxyRange,
+  fetchMunowatchMediaSafe,
+  getRecentMunowatchAuthOrQuotaError,
   invalidateMunowatchPlayUrl,
   isSafeMunowatchMediaUrl,
   resolveMunowatchChannelPlayUrl,
@@ -48,24 +50,8 @@ async function fetchUpstreamMedia(
   signal: AbortSignal,
   reqMethod: "GET" | "HEAD",
 ): Promise<Response> {
-  // IMPORTANT: Deliberately omit Referer/Origin headers because munotek-vault.b-cdn.net
-  // returns 403 Forbidden whenever a browser/app Referer header is forwarded.
-  const res = await fetch(mediaUrl, {
-    method: reqMethod,
-    headers: extraHeaders,
-    redirect: "follow",
-    signal,
-  });
-  if (reqMethod === "HEAD" && (res.status === 405 || res.status === 501)) {
-    await res.body?.cancel().catch(() => {});
-    return fetch(mediaUrl, {
-      method: "GET",
-      headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
-      redirect: "follow",
-      signal,
-    });
-  }
-  return res;
+  // Attaches `?api_key=` strictly on Munowatch API-origin hops and omits Referer/Origin for Bunny CDN.
+  return fetchMunowatchMediaSafe(mediaUrl, extraHeaders, signal, reqMethod);
 }
 
 async function resolveTargetUrl(
@@ -172,13 +158,14 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   try {
     let resolvedUrl = await targetUrlPromise;
     if (!resolvedUrl || !isSafeMunowatchMediaUrl(resolvedUrl)) {
+      const authOrQuotaErr = getRecentMunowatchAuthOrQuotaError();
       return new Response(
         JSON.stringify({
-          error: "playback_unavailable",
-          message: "Munowatch media URL could not be resolved.",
+          error: authOrQuotaErr ? "provider_auth_error" : "playback_unavailable",
+          message: authOrQuotaErr?.message ?? "Munowatch media URL could not be resolved.",
         }),
         {
-          status: 502,
+          status: authOrQuotaErr?.status === 429 ? 429 : 502,
           headers: { "content-type": "application/json", "cache-control": "no-store" },
         },
       );

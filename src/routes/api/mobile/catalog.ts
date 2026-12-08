@@ -7,11 +7,13 @@ import {
 } from "@/lib/cache.server";
 import {
   CATALOG_PROVIDER_CACHE_SCOPE,
+  HIDE_ALL_PUBLIC_CATALOG,
   MOVIE_CARD_SELECT,
   MOVIE_SELECT,
   YOCINEMA_ONLY_CATALOG,
   isVisiblePublicCatalogRecord,
   normaliseMovie,
+  type Movie,
 } from "@/lib/catalog";
 import { getBunnyCdnOriginServer } from "@/lib/env.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
@@ -119,16 +121,15 @@ export const Route = createFileRoute("/api/mobile/catalog")({
 
         const assetOrigin = getMobileRequestOrigin(request);
 
-        const mapMovie = (row: unknown) => {
-          const m = normaliseMovie(row);
-          return {
-            ...m,
-            poster_url: resolveMobileAssetUrl(m.poster_url, request),
-            backdrop_url: resolveMobileAssetUrl(m.backdrop_url || m.poster_url, request),
-            stills_url: resolveMobileAssetUrl(m.stills_url, request),
-            trailer_url: resolveMobileAssetUrl(m.trailer_url, request),
-          };
-        };
+        const withMobileMovieAssets = (m: Movie): Movie => ({
+          ...m,
+          poster_url: resolveMobileAssetUrl(m.poster_url, request),
+          backdrop_url: resolveMobileAssetUrl(m.backdrop_url || m.poster_url, request),
+          stills_url: resolveMobileAssetUrl(m.stills_url, request),
+          trailer_url: resolveMobileAssetUrl(m.trailer_url, request),
+        });
+
+        const mapMovie = (row: unknown) => withMobileMovieAssets(normaliseMovie(row));
 
         const mapSeries = (row: Record<string, unknown>) => {
           const rawEpisodes = Array.isArray(row["episodes"])
@@ -163,6 +164,9 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         };
 
         if (type === "movie" && slug) {
+          if (HIDE_ALL_PUBLIC_CATALOG) {
+            return mobileJson({ error: "Movie not found" }, 404, request);
+          }
           const row = await catalogCache.getOrLoad(
             `mobile:movie:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
             async () => {
@@ -182,8 +186,15 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   .maybeSingle();
                 data = byId.data;
               }
-              if (!data || !isVisiblePublicCatalogRecord(data)) return null;
-              return data;
+              if (data && isVisiblePublicCatalogRecord(data)) {
+                return data;
+              }
+              if (!YOCINEMA_ONLY_CATALOG) {
+                const { lookupDirectCdnMovieByIdOrSlug } = await import("@/lib/direct-cdn.server");
+                const directHit = lookupDirectCdnMovieByIdOrSlug(slug);
+                if (directHit) return directHit.movie;
+              }
+              return null;
             },
             { ttlMs: 90_000, staleTtlMs: 300_000 },
           );
@@ -192,6 +203,9 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         }
 
         if (type === "series-detail" && slug) {
+          if (HIDE_ALL_PUBLIC_CATALOG) {
+            return mobileJson({ error: "Series not found" }, 404, request);
+          }
           const row = await catalogCache.getOrLoad(
             `mobile:series:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
             async () => {
@@ -267,6 +281,23 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               async () => {
                 const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
+                if (HIDE_ALL_PUBLIC_CATALOG) {
+                  const plansRes = await supabaseAdmin
+                    .from("subscription_plans")
+                    .select("*")
+                    .eq("active", true)
+                    .order("sort_order");
+                  return {
+                    moviesRaw: [],
+                    totalMoviesAll: 0,
+                    seriesRaw: [],
+                    totalSeriesAll: 0,
+                    genres: [],
+                    categories: [],
+                    plans: plansRes.data ?? [],
+                  };
+                }
+
                 const fetchAllMovies = async () => {
                   const rows: unknown[] = [];
                   for (let offset = 0; offset < MAX_MOVIES_FETCH; offset += PAGE_CHUNK) {
@@ -284,7 +315,12 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                     rows.push(...data.filter(isVisiblePublicCatalogRecord));
                     if (data.length < PAGE_CHUNK) break;
                   }
-                  return rows;
+                  const normalizedDb = rows.map(normaliseMovie);
+                  if (!YOCINEMA_ONLY_CATALOG) {
+                    const { mergeDbMoviesWithDirectCdnCatalog } = await import("@/lib/direct-cdn.server");
+                    return mergeDbMoviesWithDirectCdnCatalog(normalizedDb);
+                  }
+                  return normalizedDb;
                 };
 
                 const fetchAllSeries = async () => {
@@ -340,13 +376,13 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             const needMovies = type !== "series" || includeTaxonomy;
             const needSeries = type !== "movies" || includeTaxonomy;
 
-            const allMappedMovies = needMovies ? snapshot.moviesRaw.map(mapMovie) : [];
+            const allMappedMovies: Movie[] = needMovies ? snapshot.moviesRaw : [];
             const allMappedSeries = needSeries
               ? snapshot.seriesRaw.map((s) => mapSeries(s))
               : [];
 
             const isFiltering = Boolean(q || genreSlug || categorySlug || vjFilter || yearFilter);
-            let movies = type === "series" ? [] : allMappedMovies;
+            let movies: Movie[] = type === "series" ? [] : allMappedMovies;
             let series = type === "movies" ? [] : allMappedSeries;
 
             if (genreSlug) {
@@ -561,25 +597,48 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                         c.rating - a.rating ||
                         c.created_at.localeCompare(a.created_at),
                     )
-                    .slice(0, 15),
+                    .slice(0, 15)
+                    .map(withMobileMovieAssets),
                 }));
 
-              // Categories with live counts
-              const catCountMap = new Map<string, number>();
-              for (const m of allMappedMovies) {
-                for (const c of m.categories) {
-                  catCountMap.set(c.slug, (catCountMap.get(c.slug) ?? 0) + 1);
-                }
-              }
-              sortedCategories = (snapshot.categories ?? [])
-                .map((c: { id: string; name: string; slug: string; description?: string }) => ({
+              // Categories with live counts (include DB categories + any categories on direct-link movies)
+              const catMetaMap = new Map<
+                string,
+                { id: string; name: string; slug: string; description: string; count: number }
+              >();
+              for (const c of (snapshot.categories ?? []) as Array<{
+                id: string;
+                name: string;
+                slug: string;
+                description?: string;
+              }>) {
+                catMetaMap.set(c.slug, {
                   id: c.id,
                   name: c.name,
                   slug: c.slug,
                   description: c.description ?? "",
-                  count: catCountMap.get(c.slug) ?? 0,
-                }))
-                .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+                  count: 0,
+                });
+              }
+              for (const m of allMappedMovies) {
+                for (const c of m.categories) {
+                  let entry = catMetaMap.get(c.slug);
+                  if (!entry) {
+                    entry = {
+                      id: c.id,
+                      name: c.name,
+                      slug: c.slug,
+                      description: "",
+                      count: 0,
+                    };
+                    catMetaMap.set(c.slug, entry);
+                  }
+                  entry.count += 1;
+                }
+              }
+              sortedCategories = Array.from(catMetaMap.values()).sort(
+                (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+              );
 
               // VJs across movies & series
               const vjMap = new Map<
@@ -645,8 +704,10 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               }
             }
 
+            const pagedMovies = movies.map(withMobileMovieAssets);
+
             return {
-              movies,
+              movies: pagedMovies,
               series,
               genres: includeTaxonomy ? sortedGenres : [],
               categories: includeTaxonomy ? sortedCategories : [],

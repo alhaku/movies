@@ -45,6 +45,8 @@ export type ResponsiveImageProps = {
 const CDN_STATIC_EXT_RE = /\.(?:css|js|mjs|svg|ico|png|jpe?g|webp|avif|gif|woff2?|ttf|eot)$/i;
 const PRIVATE_OR_LOCAL_HOST_RE =
   /^(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0|169\.254\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/i;
+// Bunny Stream video-delivery zones (vz-*.b-cdn.net) only serve HLS video libraries, never web Pull Zone assets/posters.
+const BUNNY_VIDEO_STREAM_ZONE_RE = /^vz-[a-z0-9-]+\.b-cdn\.net$/i;
 const CF_IMAGE_PREFIX_RE = /^\/cdn-cgi\/image\/[^/]+\/(.+)$/;
 
 function stripOuterQuotes(raw: string): string {
@@ -81,6 +83,7 @@ export function normalizeBunnyCdnOrigin(raw: string | null | undefined): string 
     const host = parsed.hostname.toLowerCase();
     if (!host || !host.includes(".")) return null;
     if (PRIVATE_OR_LOCAL_HOST_RE.test(host) || host.endsWith(".local")) return null;
+    if (BUNNY_VIDEO_STREAM_ZONE_RE.test(host)) return null;
     return parsed.origin;
   } catch {
     return null;
@@ -455,4 +458,28 @@ export function applyCdnImageFallback(
   }
 
   return false;
+}
+
+/**
+ * Builds the public self-healing poster fallback endpoint URL (`/api/poster`) used ONLY
+ * when a movie or series has no poster URL or its primary CDN poster fails to load.
+ */
+export function buildPosterFallbackUrl(params: {
+  id?: string | null | undefined;
+  title?: string | null | undefined;
+  year?: number | null | undefined;
+  kind?: "movie" | "series" | undefined;
+}): string | null {
+  const title = params.title?.trim();
+  if (!title) return null;
+  const search = new URLSearchParams();
+  search.set("title", title.slice(0, 140));
+  if (params.year && Number.isFinite(params.year) && params.year >= 1900 && params.year <= 2100) {
+    search.set("year", String(Math.round(params.year)));
+  }
+  search.set("kind", params.kind === "series" ? "series" : "movie");
+  if (params.id && /^[0-9a-f-]{36}$/i.test(params.id.trim())) {
+    search.set("id", params.id.trim());
+  }
+  return `/api/poster?${search.toString()}`;
 }

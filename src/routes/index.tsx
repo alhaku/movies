@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
 import {
+  HIDE_ALL_PUBLIC_CATALOG,
   homepageCatalogQuery,
   isVisiblePublicCatalogRecord,
   normaliseMovie,
@@ -62,7 +63,7 @@ function useContinueWatching() {
   const { user } = useAuth();
   return useQuery({
     queryKey: ["continue", user?.id],
-    enabled: !!user,
+    enabled: !!user && !HIDE_ALL_PUBLIC_CATALOG,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     queryFn: async () => {
@@ -132,9 +133,15 @@ function Home() {
 
   return (
     <div>
-      <Hero movie={rows.featured} movies={featuredMovies} autoRotateMs={10_000} />
-      <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
-        <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore catalogs">
+      <Hero
+        movie={rows.featured}
+        movies={featuredMovies}
+        loading={isLoading}
+        autoRotateMs={10_000}
+      />
+      {!HIDE_ALL_PUBLIC_CATALOG && (
+        <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
+          <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore catalogs">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <Link
               to="/originals"
@@ -315,8 +322,9 @@ function Home() {
           defer
           action={seeAll({ category: "african" })}
         />
-        <MovieRow title="Recommended For You" movies={rows.recommended} loading={isLoading} defer />
-      </div>
+          <MovieRow title="Recommended For You" movies={rows.recommended} loading={isLoading} defer />
+        </div>
+      )}
     </div>
   );
 }

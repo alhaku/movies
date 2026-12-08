@@ -201,7 +201,7 @@ function WatchMovie() {
     return (
       <Paywall
         title={movie.title}
-        backdrop={movie.backdrop_url}
+        backdrop={movie.backdrop_url || movie.poster_url}
         backTo={`/movie/${movie.slug}`}
         variant={s.reason === "promo-expired" ? "promo-expired" : "preview-ended"}
       />
@@ -224,7 +224,7 @@ function WatchMovie() {
         embedUrl={s.embedUrl}
         title={movie.title}
         subtitle={`${movie.release_year} · ${movie.age_rating}`}
-        poster={toCdnAssetUrl(movie.backdrop_url)}
+        poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
         startAt={s.resumePosition ?? 0}
         onProgress={save}
         backTo={`/movie/${movie.slug}`}
@@ -238,10 +238,13 @@ function WatchMovie() {
     <VideoPlayer
       src={s.url}
       fallbackUrl={s.fallbackUrl}
+      fallbackUrls={s.fallbackUrls}
+      movieId={movie.id}
+      externalMovieId={s.externalMovieId}
       alternateAudioSources={s.alternateAudioSources}
       title={movie.title}
       subtitle={`${movie.release_year} · ${movie.age_rating}`}
-      poster={toCdnAssetUrl(movie.backdrop_url)}
+      poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
       startAt={s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}

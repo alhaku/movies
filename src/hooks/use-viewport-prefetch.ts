@@ -175,7 +175,7 @@ export function useViewportPrefetch<T extends HTMLElement = HTMLAnchorElement>({
   kind,
   slug,
   coverUrl,
-  rootMargin = "250px 0px",
+  rootMargin = "250px 220px",
   threshold = 0.01,
   prefetchMetadata = true,
 }: UseViewportPrefetchOptions = {}) {

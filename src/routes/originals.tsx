@@ -260,6 +260,23 @@ function OriginalsPage() {
               </Button>
             </div>
           </div>
+        ) : home.banners.length === 0 && home.sections.length === 0 ? (
+          <div className="mx-auto flex min-h-[65vh] max-w-md flex-col items-center justify-center px-6 pt-20 text-center">
+            <h1 className="font-display text-3xl text-foreground sm:text-4xl">
+              No Originals Available Yet
+            </h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Our movie and series catalog is currently being updated with fresh releases.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <Button asChild variant="hero">
+                <Link to="/sports">Watch Live Sports</Link>
+              </Button>
+              <Button asChild variant="glass">
+                <Link to="/">Back Home</Link>
+              </Button>
+            </div>
+          </div>
         ) : (
           <>
             <AxisHeroCarousel banners={home.banners} />

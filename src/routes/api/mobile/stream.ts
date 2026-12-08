@@ -88,6 +88,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
           munowatch_id?: string | null;
           munowatch_series_code?: string | null;
         } | null = null;
+        let directCatalogHit:
+          | Awaited<ReturnType<(typeof import("@/lib/direct-cdn.server"))["lookupDirectCdnMovieByIdOrSlug"]>>
+          | null = null;
         if (resolvedMovieId) {
           const isUuid = /^[0-9a-f-]{36}$/i.test(resolvedMovieId);
           const { data: movieMeta } = await supabaseAdmin
@@ -98,6 +101,20 @@ export const Route = createFileRoute("/api/mobile/stream")({
           if (movieMeta) {
             resolvedMovieId = movieMeta.id;
             movieRowFallback = movieMeta;
+          } else if (!HIDE_MUNOWATCH_CATALOG) {
+            const { lookupDirectCdnMovieByIdOrSlug } = await import("@/lib/direct-cdn.server");
+            directCatalogHit = lookupDirectCdnMovieByIdOrSlug(resolvedMovieId);
+            if (directCatalogHit) {
+              resolvedMovieId = directCatalogHit.movie.id;
+              movieRowFallback = {
+                id: directCatalogHit.movie.id,
+                slug: directCatalogHit.movie.slug,
+                published: true,
+                yocinema_id: null,
+                munowatch_id: directCatalogHit.record.externalMovieId,
+                munowatch_series_code: null,
+              };
+            }
           }
         }
 
@@ -331,7 +348,39 @@ export const Route = createFileRoute("/api/mobile/stream")({
         let bunnyLibraryId: string | null = null;
         let bunnyVideoId: string | null = null;
         let fallbackUrl: string | null = null;
+        let fallbackUrls: string[] = [];
+        let cdnDomain: string | null = null;
         let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
+
+        const { classifyStreamingUrl } = await import("@/lib/direct-cdn");
+        const { lookupDirectCdnRecordByExternalId } = await import("@/lib/direct-cdn.server");
+        const directCandidates: string[] = [];
+        const pushDirectCandidate = (candidate: string | null | undefined) => {
+          if (!candidate) return;
+          const cls = classifyStreamingUrl(candidate);
+          if (cls.isPlayableDirect && cls.normalizedUrl && !directCandidates.includes(cls.normalizedUrl)) {
+            directCandidates.push(cls.normalizedUrl);
+          }
+        };
+        const movieAny = movieRowFallback as Record<string, unknown> | null;
+        if (typeof movieAny?.["playback_url"] === "string") {
+          pushDirectCandidate(movieAny["playback_url"]);
+        }
+        const srcAny = src as Record<string, unknown> | null;
+        if (typeof srcAny?.["playback_url"] === "string") {
+          pushDirectCandidate(srcAny["playback_url"]);
+        }
+        pushDirectCandidate(src?.video_url);
+        const directIndexMatch = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
+        pushDirectCandidate(directCatalogHit?.playbackUrl);
+        pushDirectCandidate(directIndexMatch?.playbackUrl);
+        for (const fb of directCatalogHit?.fallbackUrls ?? []) {
+          pushDirectCandidate(fb);
+        }
+        for (const fb of directIndexMatch?.alternativeUrls ?? []) {
+          pushDirectCandidate(fb);
+        }
+        const directPrimaryUrl = directCandidates[0] ?? null;
 
         if (bunnyRef) {
           provider = "bunny";
@@ -348,7 +397,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
             expiresUnixSec,
             resumeSeconds: resumePosition,
             autoplay: true,
-            preload: true,
+            preload: false,
             responsive: true,
           });
           const signedHls = bunnyCfg.cdnHostname
@@ -377,6 +426,12 @@ export const Route = createFileRoute("/api/mobile/stream")({
               tokenAuthKey: bunnyCfg.tokenAuthKey,
               expiresUnixSec,
             }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
+        } else if (directPrimaryUrl) {
+          provider = "direct";
+          url = directPrimaryUrl;
+          fallbackUrls = directCandidates.slice(1);
+          fallbackUrl = fallbackUrls[0] ?? null;
+          cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
         } else if (munowatchId || munowatchSeriesCode) {
           provider = "munowatch";
           const ticketTtl = premium
@@ -412,7 +467,11 @@ export const Route = createFileRoute("/api/mobile/stream")({
                 .catch(() => null);
               directCdnUrl = seriesRes?.cdnUrl ?? null;
             }
-            if (directCdnUrl && munoMod.isSafeMunowatchMediaUrl(directCdnUrl)) {
+            if (
+              directCdnUrl &&
+              munoMod.isSafeMunowatchMediaUrl(directCdnUrl) &&
+              !munoMod.isMunowatchApiOriginUrl(directCdnUrl)
+            ) {
               url = directCdnUrl;
               fallbackUrl = proxyUrl;
             } else {
@@ -543,7 +602,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
         const isWorkersRuntime =
           typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
-        if (resolvedMovieId && premium && !isWorkersRuntime) {
+        if (resolvedMovieId && premium && !isWorkersRuntime && !directCatalogHit) {
           const movieIdToBump = resolvedMovieId;
           void Promise.resolve(
             supabaseAdmin
@@ -572,6 +631,10 @@ export const Route = createFileRoute("/api/mobile/stream")({
             bunnyLibraryId,
             bunnyVideoId,
             fallbackUrl: fallbackUrl ? resolveMobileAssetUrl(fallbackUrl, request) : null,
+            fallbackUrls: fallbackUrls.map((u) => resolveMobileAssetUrl(u, request)),
+            cdnDomain,
+            externalMovieId: munowatchId ?? null,
+            supportsRangeRequests: true,
             subtitleUrl: src?.subtitle_url ? resolveMobileAssetUrl(src.subtitle_url, request) : null,
             subtitleLabel: src?.subtitle_label ?? null,
             previewRemaining,

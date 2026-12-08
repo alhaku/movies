@@ -60,6 +60,8 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const aborted = isAbortError(error);
   const dynamicImportFailed = isDynamicImportError(error);
+  const [reloading, setReloading] = useState(false);
+
   useEffect(() => {
     if (aborted) return;
     if (dynamicImportFailed && typeof window !== "undefined") {
@@ -67,6 +69,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
         const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
         if (Date.now() - last > 15_000) {
           sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          setReloading(true);
           window.location.reload();
           return;
         }
@@ -77,24 +80,40 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
     console.error(error);
   }, [error, aborted, dynamicImportFailed]);
 
+  if (reloading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="max-w-md text-center">
+          <p className="text-sm text-muted-foreground">Refreshing application…</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          This page didn't load
+          This page didn&apos;t load
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Something went wrong on our end. You can try refreshing or head back home.
+          {dynamicImportFailed
+            ? "A newer version of this page is available. Refresh to load the latest update."
+            : "Something went wrong on our end. You can try refreshing or head back home."}
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
+              if (dynamicImportFailed && typeof window !== "undefined") {
+                window.location.reload();
+                return;
+              }
               router.invalidate();
               reset();
             }}
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Try again
+            {dynamicImportFailed ? "Refresh page" : "Try again"}
           </button>
           <a
             href="/"

@@ -1,5 +1,6 @@
 import "./lib/error-capture";
 
+import { HIDE_ALL_PUBLIC_CATALOG } from "./lib/catalog";
 import { isCdnEligiblePath } from "./lib/cdn";
 import {
   assertNoClientSecretLeak,
@@ -146,6 +147,7 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/cron/",
   "/api/local-db",
   "/api/vitals",
+  "/api/movies/",
   "/api/maintenance/",
   "/maintenance",
 ];
@@ -156,11 +158,13 @@ const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
   "/api/yocinema/play",
   "/api/yocinema/download",
   "/api/yocinema/image",
+  "/api/poster",
   "/api/download",
   "/api/app/download",
   "/api/preview/beat",
   "/api/mobile/preview-heartbeat",
   "/api/mobile/stream",
+  "/api/movies/",
   "/api/public/marzpay/webhook",
   "/api/cron/",
 ];
@@ -400,16 +404,28 @@ export default {
     }
     if (!catalogSchedulersBootstrapped) {
       catalogSchedulersBootstrapped = true;
-      void Promise.all([
-        import("./lib/munowatch-sync.server").then(({ ensureMunowatchScheduler }) =>
-          ensureMunowatchScheduler(),
-        ),
-        import("./lib/yocinema-sync.server").then(({ ensureYocinemaScheduler }) =>
-          ensureYocinemaScheduler(),
-        ),
-      ]).catch(() => {
-        catalogSchedulersBootstrapped = false;
-      });
+      if (!HIDE_ALL_PUBLIC_CATALOG) {
+        const startSchedulers = () => {
+          void Promise.all([
+            import("./lib/munowatch-sync.server").then(({ ensureMunowatchScheduler }) =>
+              ensureMunowatchScheduler(),
+            ),
+            import("./lib/yocinema-sync.server").then(({ ensureYocinemaScheduler }) =>
+              ensureYocinemaScheduler(),
+            ),
+          ]).catch(() => {
+            catalogSchedulersBootstrapped = false;
+          });
+        };
+        if (typeof setTimeout === "function") {
+          const t = setTimeout(startSchedulers, 8_000);
+          if (typeof t === "object" && t && "unref" in t && typeof t.unref === "function") {
+            t.unref();
+          }
+        } else {
+          startSchedulers();
+        }
+      }
     }
 
     const pathname = new URL(request.url).pathname;

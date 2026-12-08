@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   CATALOG_PROVIDER_CACHE_SCOPE,
+  HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   YOCINEMA_ONLY_CATALOG,
   isVisiblePublicCatalogRecord,
@@ -19,6 +20,42 @@ async function assertAdmin(ctx: {
 
 /** Public SWR-cached showcase of today's stats, VJs, sections, and live TV channels. */
 export const getMunowatchPublicShowcase = createServerFn({ method: "GET" }).handler(async () => {
+  if (HIDE_ALL_PUBLIC_CATALOG) {
+    return {
+      today: {
+        date: new Date().toISOString().slice(0, 10),
+        moviesAddedToday: 0,
+        seriesAddedToday: 0,
+        episodesAddedToday: 0,
+        totalAddedToday: 0,
+        itemsUpdatedToday: 0,
+        syncRunsToday: 0,
+        lastSuccessfulSyncAt: null,
+        latestUpstreamTimestamp: null,
+        newTitlesToday: [],
+      },
+      totals: {
+        totalMovies: 0,
+        totalSeries: 0,
+        totalEpisodes: 0,
+        totalCatalogItems: 0,
+        uniqueVjsCount: 0,
+        sectionsCount: 0,
+        channelsCount: 0,
+        estimatedTotalGb: 0,
+      },
+      vjs: [],
+      sections: [],
+      scheduler: {
+        enabled: false,
+        isSyncing: false,
+        intervalMinutes: 15,
+        lastSyncAt: null,
+        nextEstimatedSyncAt: null,
+      },
+      channels: [],
+    };
+  }
   const { catalogCache } = await import("./cache.server");
   const { ensureMunowatchScheduler, getMunowatchAnalytics } =
     await import("./munowatch-sync.server");
@@ -154,6 +191,16 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
+    if (HIDE_ALL_PUBLIC_CATALOG) {
+      return {
+        query: data.query,
+        total: 0,
+        movies: [],
+        series: [],
+        upstreamOffline: false,
+        upstreamMessage: null as string | null,
+      };
+    }
     const {
       extractMunowatchExplicitReleaseYear,
       extractReleaseYearFromPlayUrl,
@@ -436,7 +483,7 @@ export const getChannelStreamFn = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { getRemainingPreviewSeconds, verifyActiveSubscription } =
       await import("./access.server");
-    const { resolveMunowatchChannelPlayUrl, signMunowatchTicket } =
+    const { isMunowatchApiOriginUrl, resolveMunowatchChannelPlayUrl, signMunowatchTicket } =
       await import("./munowatch.server");
 
     const [verification, remaining] = await Promise.all([
@@ -453,10 +500,10 @@ export const getChannelStreamFn = createServerFn({ method: "POST" })
     }
 
     // Subscribers with unlimited access get direct Bunny CDN edge playback for instant high-speed Live TV;
-    // free-preview accounts always stream through the server-enforced signed proxy so the 2-minute cap is strictly enforced.
+    // API-origin URLs (requiring ?api_key=) and free-preview accounts always stream through our signed proxy.
     if (premium) {
       const directUrl = await resolveMunowatchChannelPlayUrl(data.externalId).catch(() => null);
-      if (directUrl) {
+      if (directUrl && !isMunowatchApiOriginUrl(directUrl)) {
         return {
           ok: true as const,
           url: directUrl,

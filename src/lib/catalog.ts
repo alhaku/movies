@@ -29,13 +29,22 @@ function isMissingRelationError(err: unknown): boolean {
 }
 
 /**
- * Temporarily hides Munowatch catalog titles across all public web & mobile views
- * and serves only YoCinema titles while the Munowatch upstream API is offline.
- * Set back to `false` to immediately restore Munowatch titles without data loss.
+ * Controls whether ALL existing movies and series are hidden from the user-facing front end.
+ * Set to `false` so the movie catalog is active and served with Direct CDN streaming playback.
  */
-export const HIDE_MUNOWATCH_CATALOG = true;
+export const HIDE_ALL_PUBLIC_CATALOG = false;
+
+/**
+ * Controls whether Munowatch catalog titles are hidden across public web & mobile views.
+ * Kept `false` so both YoCinema and Munowatch movies, series, and channels are served together.
+ */
+export const HIDE_MUNOWATCH_CATALOG = false;
 export const YOCINEMA_ONLY_CATALOG = HIDE_MUNOWATCH_CATALOG;
-export const CATALOG_PROVIDER_CACHE_SCOPE = YOCINEMA_ONLY_CATALOG ? "yocinema-only" : "all";
+export const CATALOG_PROVIDER_CACHE_SCOPE = HIDE_ALL_PUBLIC_CATALOG
+  ? "empty"
+  : YOCINEMA_ONLY_CATALOG
+    ? "yocinema-only"
+    : "all";
 
 export type CatalogProviderRecordLike = {
   yocinema_id?: string | null;
@@ -73,13 +82,14 @@ export function isMunowatchCatalogRecord(
 
 /**
  * Determines whether a movie or series record should be visible in public catalog views.
- * When `YOCINEMA_ONLY_CATALOG` is active, Munowatch and non-YoCinema records are hidden
- * without deleting or modifying any database records.
+ * When `HIDE_ALL_PUBLIC_CATALOG` is active, all existing catalog records are hidden from
+ * public views without deleting or modifying any database rows.
  */
 export function isVisiblePublicCatalogRecord(
   row: CatalogProviderRecordLike | null | undefined,
 ): boolean {
   if (!row) return false;
+  if (HIDE_ALL_PUBLIC_CATALOG) return false;
   if (YOCINEMA_ONLY_CATALOG) {
     return isYocinemaCatalogRecord(row);
   }
@@ -398,8 +408,16 @@ export function normaliseMovie(row: unknown): Movie {
     yocinema_id: r.yocinema_id ?? null,
     yocinema_synced_at: r.yocinema_synced_at ?? null,
     created_at: r.created_at ?? "",
-    genres: (r.movie_genres ?? []).map((g) => g.genres!).filter(Boolean),
-    categories: (r.movie_categories ?? []).map((c) => c.categories!).filter(Boolean),
+    genres: Array.isArray(r.movie_genres)
+      ? r.movie_genres.map((g) => g.genres!).filter(Boolean)
+      : Array.isArray(r.genres)
+        ? r.genres
+        : [],
+    categories: Array.isArray(r.movie_categories)
+      ? r.movie_categories.map((c) => c.categories!).filter(Boolean)
+      : Array.isArray(r.categories)
+        ? r.categories
+        : [],
   };
 }
 

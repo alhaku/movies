@@ -352,6 +352,8 @@ export async function resolveDownloadSource(
     src?.munowatch_series_code ?? (munoRef && munoRef.kind === "series" ? munoRef.code : null) ?? null;
   let munowatchFallbackSizeBytes: number | null = null;
 
+  let directCdnDownloadUrl: string | null = null;
+
   if ("movieId" in target) {
     const { data: m } = await admin
       .from("movies")
@@ -366,6 +368,7 @@ export async function resolveDownloadSource(
         munowatch_id?: string | null;
         munowatch_series_code?: string | null;
         munowatch_size?: string | null;
+        playback_url?: string | null;
       };
       filename = sanitizeDownloadFilename(mAny.title || mAny.slug, "moviestream-movie");
       if (!yocinemaId && mAny.yocinema_id) yocinemaId = mAny.yocinema_id;
@@ -375,7 +378,19 @@ export async function resolveDownloadSource(
         const slugMwMatch = /-mw-(\d+)$/i.exec(mAny.slug.trim());
         if (slugMwMatch?.[1]) munowatchId = slugMwMatch[1];
       }
+      if (mAny.playback_url) directCdnDownloadUrl = mAny.playback_url;
       munowatchFallbackSizeBytes = munoMod.parseMunowatchSizeBytes(mAny.munowatch_size);
+    } else {
+      const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
+      const directHit = lookupDirectCdnMovieByIdOrSlug(target.movieId);
+      if (directHit) {
+        filename = sanitizeDownloadFilename(
+          directHit.movie.title || directHit.movie.slug,
+          "moviestream-movie",
+        );
+        munowatchId = directHit.record.externalMovieId;
+        directCdnDownloadUrl = directHit.playbackUrl;
+      }
     }
   } else {
     const { data: ep } = await admin
@@ -507,6 +522,74 @@ export async function resolveDownloadSource(
     }
   }
 
+  // 2a. Direct CDN MP4 download from movies.playback_url, media_sources.video_url, or movieslinks.txt
+  const { classifyStreamingUrl } = await import("./direct-cdn");
+  const { lookupDirectCdnRecordByExternalId } = await import("./direct-cdn.server");
+  const directCandidates = [
+    directCdnDownloadUrl,
+    src?.video_url ?? null,
+    munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId)?.playbackUrl ?? null : null,
+  ];
+  let verifiedDirectDownloadUrl: string | null = null;
+  for (const cand of directCandidates) {
+    if (!cand) continue;
+    const cls = classifyStreamingUrl(cand);
+    if (
+      cls.isPlayableDirect &&
+      cls.normalizedUrl &&
+      cls.kind !== "hls" &&
+      !parseBunnyEmbedUrl(cls.normalizedUrl)
+    ) {
+      verifiedDirectDownloadUrl = cls.normalizedUrl;
+      break;
+    }
+  }
+  if (verifiedDirectDownloadUrl) {
+    if (!probeUpstream) {
+      return {
+        ok: true,
+        provider: "direct",
+        filename,
+        sizeBytes: munowatchFallbackSizeBytes,
+        upstreamUrl: verifiedDirectDownloadUrl,
+        requiresYocinemaKey: false,
+        contentType: "video/mp4",
+      };
+    }
+    try {
+      const res = await fetch(verifiedDirectDownloadUrl, {
+        method: "HEAD",
+        redirect: "follow",
+        signal: AbortSignal.timeout(5000),
+      });
+      const ct = res.headers.get("content-type") || "video/mp4";
+      const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
+      const sizeBytes = ok
+        ? parseTotalBytesFromHeaders(res.headers) ?? munowatchFallbackSizeBytes
+        : munowatchFallbackSizeBytes;
+      await res.body?.cancel().catch(() => {});
+      return {
+        ok: true,
+        provider: "direct",
+        filename,
+        sizeBytes,
+        upstreamUrl: verifiedDirectDownloadUrl,
+        requiresYocinemaKey: false,
+        contentType: ok ? ct : "video/mp4",
+      };
+    } catch {
+      return {
+        ok: true,
+        provider: "direct",
+        filename,
+        sizeBytes: munowatchFallbackSizeBytes,
+        upstreamUrl: verifiedDirectDownloadUrl,
+        requiresYocinemaKey: false,
+        contentType: "video/mp4",
+      };
+    }
+  }
+
   // 2b. Munowatch resolved CDN MP4 download (always fetched server-side without Referer)
   if (munowatchId) {
     const munoUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
@@ -523,10 +606,12 @@ export async function resolveDownloadSource(
         };
       }
       try {
-        const res = await fetch(munoUrl, {
-          method: "HEAD",
-          signal: AbortSignal.timeout(7000),
-        });
+        const res = await munoMod.fetchMunowatchMediaSafe(
+          munoUrl,
+          {},
+          AbortSignal.timeout(7000),
+          "HEAD",
+        );
         const ct = res.headers.get("content-type") || "video/mp4";
         const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
         const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) ?? munowatchFallbackSizeBytes : null;
@@ -747,6 +832,9 @@ export async function serveDownloadRequest(
 
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
 
+  const munoMod = await import("./munowatch.server");
+  const isMunoApiOrigin = munoMod.isMunowatchApiOriginUrl(resolved.upstreamUrl);
+
   try {
     // Resolve cached Hop-1 CDN edge URL for YOCINEMA without reading a body from the 302/307 redirect.
     let directEdgeUrl: string | null = null;
@@ -754,9 +842,13 @@ export async function serveDownloadRequest(
       directEdgeUrl = await resolveYocinemaDownloadRedirect(resolved.upstreamUrl, {
         signal: request.signal,
       }).catch(() => null);
-    } else if (resolved.provider !== "munowatch" && isSafePublicDownloadRedirectUrl(resolved.upstreamUrl)) {
-      // Bunny, Supabase signed storage, and direct HTTPS URLs can redirect straight to edge storage.
-      // (Munowatch requires server-side Referer-free proxying so it stays on the proxy path.)
+    } else if (
+      resolved.provider !== "munowatch" &&
+      !isMunoApiOrigin &&
+      isSafePublicDownloadRedirectUrl(resolved.upstreamUrl)
+    ) {
+      // Bunny, Supabase signed storage, and public direct HTTPS URLs can redirect straight to edge storage.
+      // (Munowatch and Munowatch API-origin URLs stay on the server proxy path so ?api_key= stays private.)
       directEdgeUrl = resolved.upstreamUrl;
     }
 
@@ -797,10 +889,22 @@ export async function serveDownloadRequest(
           upstream = await fetchDirectDownloadWithRetry(refreshedUrl, extraHeaders, request.signal, reqMethod);
         }
       }
+    } else if (resolved.requiresYocinemaKey) {
+      upstream = await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod);
+    } else if (resolved.provider === "munowatch" || isMunoApiOrigin) {
+      upstream = await munoMod.fetchMunowatchMediaSafe(
+        resolved.upstreamUrl,
+        extraHeaders,
+        request.signal,
+        reqMethod,
+      );
     } else {
-      upstream = resolved.requiresYocinemaKey
-        ? await fetchYocinemaAsset(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod)
-        : await fetchDirectDownloadWithRetry(resolved.upstreamUrl, extraHeaders, request.signal, reqMethod);
+      upstream = await fetchDirectDownloadWithRetry(
+        resolved.upstreamUrl,
+        extraHeaders,
+        request.signal,
+        reqMethod,
+      );
     }
 
     // If a skipped-probe direct fetch failed with a non-416 error, fall back through probe candidates once.

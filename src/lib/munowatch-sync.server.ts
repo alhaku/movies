@@ -1055,7 +1055,22 @@ export async function syncMunowatchCatalog(
         opts.searchQueries && opts.searchQueries.length > 0
           ? opts.searchQueries
           : discoverViaSearch
-            ? ["a", "e", "o", "the", "vj"]
+            ? [
+                "a",
+                "e",
+                "i",
+                "o",
+                "u",
+                "the",
+                "vj",
+                "action",
+                "love",
+                "war",
+                "king",
+                "2024",
+                "2025",
+                "2026",
+              ]
             : triggerType === "scheduled"
               ? [
                   ROTATING_DISCOVERY_QUERIES[
@@ -1081,6 +1096,12 @@ export async function syncMunowatchCatalog(
           }
         } catch (err) {
           errors.push(`Search "${q}": ${err instanceof Error ? err.message : String(err)}`);
+          if (
+            err instanceof MunowatchApiError &&
+            (err.status === 401 || err.status === 403 || err.status === 429)
+          ) {
+            break;
+          }
         }
       }
 
@@ -1780,11 +1801,14 @@ export async function syncMunowatchCatalog(
       );
       if (
         fatalErr instanceof MunowatchApiError &&
-        (fatalErr.status === 401 || fatalErr.status === 404 || fatalErr.status === 502)
+        (fatalErr.status === 401 ||
+          fatalErr.status === 404 ||
+          fatalErr.status === 429 ||
+          fatalErr.status === 502)
       ) {
         consecutiveUpstreamOfflineCount = Math.min(4, consecutiveUpstreamOfflineCount + 1);
         const backoffMs =
-          fatalErr.status === 401
+          fatalErr.status === 401 || fatalErr.status === 429
             ? Math.min(30 * 60_000, 5 * 60_000 * consecutiveUpstreamOfflineCount)
             : Math.min(4 * 60 * 60_000, 60 * 60_000 * consecutiveUpstreamOfflineCount);
         upstreamOfflineBackoffUntilMs = Date.now() + backoffMs;
