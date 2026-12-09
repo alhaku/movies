@@ -63,6 +63,8 @@ fs.writeFileSync(
       launcherType: "Nodejs",
       shouldAddHelpers: false,
       supportsResponseStreaming: true,
+      maxDuration: 60,
+      regions: ["lhr1"],
     },
     null,
     2,
@@ -218,7 +220,7 @@ const vercelConfig = {
       continue: true,
     },
     {
-      src: "^/api/(mobile/auth|mobile/account|mobile/payments|mobile/stream|mobile/download|mobile/health|movies/[^/]+/playback|movies/playback-failure|preview/.*|download|yocinema/play|yocinema/download|public/marzpay/.*|cron/.*|local-db)(/.*)?$",
+      src: "^/api/(mobile/auth|mobile/account|mobile/payments|mobile/stream|mobile/download|mobile/health|movies/[^/]+/playback|movies/playback-failure|preview/.*|download|munowatch/play|yocinema/play|yocinema/download|public/marzpay/.*|cron/.*|local-db)(/.*)?$",
       headers: {
         "Cache-Control": "private, no-store, no-cache, must-revalidate",
         "CDN-Cache-Control": "no-store",

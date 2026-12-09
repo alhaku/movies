@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
+import { checkFreePreviewPlaybackAllowed, verifyActiveSubscription } from "@/lib/access.server";
 import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catalog";
 import { isAbortError } from "@/lib/error-capture";
 import {
@@ -10,10 +10,53 @@ import {
   resolveMunowatchChannelPlayUrl,
   resolveMunowatchPlayUrl,
   resolveMunowatchSeriesPlayUrl,
+  unsealMunowatchUpstreamUrl,
   verifyMunowatchTicket,
   type MunowatchPlaybackTicketPayload,
 } from "@/lib/munowatch.server";
 import { logSecurityEvent } from "@/lib/security-log.server";
+
+// Short-lived entitlement caches prevent 6–8 redundant Supabase DB round-trips during the
+// 3–5 initial MP4 byte-range probes while keeping revocation and the 2-minute cutoff strict.
+const paidEntitlementCache = new Map<string, { allowed: boolean; expiresAtMs: number }>();
+const previewEntitlementCache = new Map<string, { expiresAtMs: number }>();
+
+async function verifyCachedPaidEntitlement(userId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = paidEntitlementCache.get(userId);
+  if (cached && cached.expiresAtMs > now) return cached.allowed;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const verification = await verifyActiveSubscription(supabaseAdmin, userId);
+  if (paidEntitlementCache.size > 2000) {
+    paidEntitlementCache.clear();
+  }
+  paidEntitlementCache.set(userId, {
+    allowed: verification.hasUnlimitedAccess,
+    expiresAtMs: now + 30_000,
+  });
+  return verification.hasUnlimitedAccess;
+}
+
+async function verifyCachedFreePreviewAllowed(userId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = previewEntitlementCache.get(userId);
+  if (cached && cached.expiresAtMs > now) return true;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const gate = await checkFreePreviewPlaybackAllowed(supabaseAdmin, userId);
+  if (!gate.allowed) {
+    previewEntitlementCache.delete(userId);
+    return false;
+  }
+  if (gate.remaining >= 15) {
+    if (previewEntitlementCache.size > 2000) {
+      previewEntitlementCache.clear();
+    }
+    previewEntitlementCache.set(userId, { expiresAtMs: now + 5_000 });
+  } else {
+    previewEntitlementCache.delete(userId);
+  }
+  return true;
+}
 
 const DISCONNECTED_RESPONSE = () =>
   new Response(
@@ -43,6 +86,10 @@ async function resolveTicketMediaUrl(
   payload: MunowatchPlaybackTicketPayload,
   forceRefresh = false,
 ): Promise<string | null> {
+  if (!forceRefresh && payload.sealedUrl) {
+    const unsealed = unsealMunowatchUpstreamUrl(payload.sealedUrl);
+    if (unsealed) return unsealed;
+  }
   if (payload.kind === "channel") {
     return resolveMunowatchChannelPlayUrl(payload.munowatchId, { forceRefresh });
   }
@@ -95,9 +142,8 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     return jsonError("Invalid or expired playback ticket.", 403);
   }
 
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const verification = await verifyActiveSubscription(supabaseAdmin, payload.userId);
-  if (!verification.hasUnlimitedAccess) {
+  const hasUnlimitedAccess = await verifyCachedPaidEntitlement(payload.userId);
+  if (!hasUnlimitedAccess) {
     if (!payload.isFreePreview) {
       logSecurityEvent({
         event: "video.entitlement_denied",
@@ -109,8 +155,8 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
       });
       return jsonError("Active subscription required to continue watching.", 403);
     }
-    const remaining = await getRemainingPreviewSeconds(supabaseAdmin, payload.userId);
-    if (remaining <= 0) {
+    const previewAllowed = await verifyCachedFreePreviewAllowed(payload.userId);
+    if (!previewAllowed) {
       logSecurityEvent({
         event: "video.entitlement_denied",
         severity: "info",

@@ -89,7 +89,19 @@ const target = z.union([
 ]);
 
 const streamTarget = z.union([
-  z.object({ movieId: z.string().uuid(), forceRefresh: z.boolean().optional() }).strict(),
+  z
+    .object({
+      movieId: z.string().uuid(),
+      movieSlug: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .regex(/^[a-zA-Z0-9_-]+$/)
+        .optional(),
+      forceRefresh: z.boolean().optional(),
+    })
+    .strict(),
   z
     .object({
       movieSlug: z
@@ -382,7 +394,7 @@ export const getStream = createServerFn({ method: "POST" })
     // Resolve slug or ID & published state in parallel with subscription, preview, media_sources, and watch_history checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
     let moviePublished: boolean | null = null;
-    let movieSlugFallback: string | null = "movieSlug" in data ? data.movieSlug : null;
+    let movieSlugFallback: string | null = "movieSlug" in data ? (data.movieSlug ?? null) : null;
     let movieYocinemaFallback: string | null = null;
     let movieMunowatchFallback: string | null = null;
     let movieMunowatchSeriesFallback: string | null = null;
@@ -452,7 +464,10 @@ export const getStream = createServerFn({ method: "POST" })
       historyRes = histRes;
       if (!movieMeta && !HIDE_MUNOWATCH_CATALOG) {
         const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
-        const liveHit = await lookupLiveMunowatchStreamRef({ movieId: resolvedMovieId });
+        const liveHit = await lookupLiveMunowatchStreamRef({
+          movieId: resolvedMovieId,
+          movieSlug: movieSlugFallback,
+        });
         if (liveHit) {
           isLiveMunowatchTarget = true;
           movieMeta = {
@@ -469,11 +484,12 @@ export const getStream = createServerFn({ method: "POST" })
       if (!movieMeta) {
         return { ok: false, reason: "not-found" };
       }
-    } else if ("movieSlug" in data) {
+    } else if ("movieSlug" in data && data.movieSlug) {
+      const targetMovieSlug = data.movieSlug;
       const [acc, prev, bundle] = await Promise.all([
         accessPromise,
         previewPromise,
-        loadCachedMovieStreamBundleBySlug(data.movieSlug, forceRefresh),
+        loadCachedMovieStreamBundleBySlug(targetMovieSlug, forceRefresh),
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
@@ -495,7 +511,7 @@ export const getStream = createServerFn({ method: "POST" })
           const { lookupLiveMunowatchStreamRef, munowatchMovieUuid } = await import(
             "./munowatch-live.server"
           );
-          liveHit = await lookupLiveMunowatchStreamRef({ movieSlug: data.movieSlug });
+          liveHit = await lookupLiveMunowatchStreamRef({ movieSlug: targetMovieSlug });
           if (liveHit) {
             isLiveMunowatchTarget = true;
             movieMeta = {
@@ -811,25 +827,6 @@ export const getStream = createServerFn({ method: "POST" })
       cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
-      const ticketTtl = premium
-        ? PAID_SIGNED_URL_TTL_SECONDS
-        : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
-      const ticket = munoMod.signMunowatchTicket({
-        kind: munowatchId ? (episodeId ? "episode" : "movie") : "series",
-        munowatchId: munowatchId ?? munowatchSeriesCode!,
-        season: munowatchSeasonNum,
-        episode: munowatchEpisodeNum,
-        userId: context.userId,
-        isFreePreview: !premium,
-        exp: Math.floor(Date.now() / 1000) + ticketTtl,
-      });
-      const proxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
-
-      // Munowatch Bunny CDN pull zones enforce hotlink protection (HTTP 403 whenever a
-      // browser sends a `Referer` header), and HTML `<video>` elements ignore `referrerPolicy`.
-      // Always stream web playback through our signed, Referer-stripped byte-range proxy
-      // (`/api/munowatch/play`), while pre-warming the CDN URL cache here so the first
-      // `<video>` Range request starts immediately with zero upstream resolution delay.
       let resolvedUpstream: string | null = null;
       let resolvedFormat: "mp4" | "hls" | "webm" | "mkv" | "unknown" | undefined;
       let resolvedQuality: string | null | undefined;
@@ -873,8 +870,40 @@ export const getStream = createServerFn({ method: "POST" })
         };
       }
 
-      url = proxyUrl;
-      fallbackUrl = null;
+      const ticketTtl = premium
+        ? PAID_SIGNED_URL_TTL_SECONDS
+        : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+      const ticket = munoMod.signMunowatchTicket({
+        kind: munowatchId ? (episodeId ? "episode" : "movie") : "series",
+        munowatchId: munowatchId ?? munowatchSeriesCode!,
+        season: munowatchSeasonNum,
+        episode: munowatchEpisodeNum,
+        userId: context.userId,
+        isFreePreview: !premium,
+        sealedUrl: munoMod.sealMunowatchUpstreamUrl(resolvedUpstream),
+        exp: Math.floor(Date.now() / 1000) + ticketTtl,
+      });
+      const proxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
+
+      // Paid subscribers stream directly from the nearest BunnyCDN edge PoP (zero Vercel
+      // serverless hop, single-request EOF moov fetch) because VideoPlayer sets
+      // `<meta name="referrer" content="no-referrer">` before attaching `<video src>`.
+      // Keep the signed Referer-stripped proxy as an instant automatic fallbackUrl if any
+      // browser/webview still sends a Referer header. Free-preview users ALWAYS stay on
+      // the server-enforced proxy so the 2-minute allowance remains strictly enforced.
+      const canUseDirectCdn =
+        premium &&
+        munoMod.isSafeMunowatchMediaUrl(resolvedUpstream) &&
+        !munoMod.isMunowatchApiOriginUrl(resolvedUpstream);
+
+      if (canUseDirectCdn) {
+        url = resolvedUpstream;
+        fallbackUrl = proxyUrl;
+        cdnDomain = classifyStreamingUrl(resolvedUpstream).cdnDomain;
+      } else {
+        url = proxyUrl;
+        fallbackUrl = null;
+      }
       videoFormat = resolvedFormat;
       videoQuality = resolvedQuality;
       cacheStatus = resolvedCacheStatus;

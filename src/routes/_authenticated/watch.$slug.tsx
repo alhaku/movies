@@ -8,7 +8,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { getMoviePreview, movieQuery } from "@/lib/catalog";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { reportPlaybackMetric } from "@/lib/playback-metrics";
-import { consumePlayClickStart, preconnectKnownVideoCdn } from "@/lib/stream-warm";
+import {
+  consumePlayClickStart,
+  preconnectKnownVideoCdn,
+  preconnectMediaOrigin,
+} from "@/lib/stream-warm";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import {
   buildAuthRedirectSearch,
@@ -33,7 +37,9 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
       gcTime: 180_000,
       queryFn: () =>
         getStream({
-          data: verifiedMovieId ? { movieId: verifiedMovieId } : { movieSlug: params.slug },
+          data: verifiedMovieId
+            ? { movieId: verifiedMovieId, movieSlug: params.slug }
+            : { movieSlug: params.slug },
         }),
     });
   },
@@ -79,9 +85,16 @@ function WatchMovie() {
       try {
         const res = await fetchStream({
           data: canonicalMovieId
-            ? { movieId: canonicalMovieId, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) }
+            ? {
+                movieId: canonicalMovieId,
+                movieSlug: slug,
+                ...(refreshNonce > 0 ? { forceRefresh: true } : {}),
+              }
             : { movieSlug: slug, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) },
         });
+        if (res.ok && res.url.startsWith("https://")) {
+          preconnectMediaOrigin(res.url, { cors: res.videoFormat === "hls" });
+        }
         const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
         setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
         if (!res.ok && res.reason === "provider-error") {

@@ -41,9 +41,11 @@ import {
   resolveMunowatchPlayUrl,
   resolveMunowatchReleaseYear,
   scrubMunowatchSecrets,
+  sealMunowatchUpstreamUrl,
   searchMunowatch,
   setMunowatchBaseUrlOverride,
   signMunowatchTicket,
+  unsealMunowatchUpstreamUrl,
   verifyMunowatchTicket,
 } from "./munowatch.server";
 
@@ -110,30 +112,40 @@ describe("munowatch parsers & validators", () => {
     expect(isSafeMunowatchMediaUrl("https://user:pass@cdn.example.com/video.mp4")).toBe(false);
   });
 
-  it("bounds open-ended and oversized proxy Range headers to fast 2–4 MB chunks", () => {
-    expect(boundMunowatchProxyRange(null)).toBe(`bytes=0-${2 * 1024 * 1024 - 1}`);
-    expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${2 * 1024 * 1024 - 1}`);
+  it("bounds open-ended and oversized proxy Range headers to 256 KB initial probe and 3.5 MB chunks", () => {
+    expect(boundMunowatchProxyRange(null)).toBe(`bytes=0-${256 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${256 * 1024 - 1}`);
     expect(boundMunowatchProxyRange("bytes=1048576-")).toBe(
-      `bytes=1048576-${1048576 + 4 * 1024 * 1024 - 1}`,
+      `bytes=1048576-${1048576 + 3_670_016 - 1}`,
     );
     expect(boundMunowatchProxyRange("bytes=0-65535")).toBe("bytes=0-65535");
-    expect(boundMunowatchProxyRange("bytes=0-50000000")).toBe(`bytes=0-${4 * 1024 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=0-50000000")).toBe(`bytes=0-${3_670_016 - 1}`);
     expect(boundMunowatchProxyRange("bytes=-65536")).toBe("bytes=-65536");
   });
 
-  it("signs, verifies, and rejects tampered or expired playback tickets", () => {
+  it("signs, verifies, seals upstream URLs with AES-256-GCM, and rejects tampered or expired playback tickets", () => {
     const now = Math.floor(Date.now() / 1000);
+    const cdnUrl = "https://munotech2.b-cdn.net/sample/movie.mp4";
+    const sealed = sealMunowatchUpstreamUrl(cdnUrl);
+    expect(sealed).toBeTruthy();
+    expect(sealed).not.toContain("b-cdn.net");
+    expect(unsealMunowatchUpstreamUrl(sealed)).toBe(cdnUrl);
+    expect(unsealMunowatchUpstreamUrl(`${sealed}tampered`)).toBeNull();
+    expect(sealMunowatchUpstreamUrl("http://127.0.0.1/private.mp4")).toBeUndefined();
+
     const valid = signMunowatchTicket({
       kind: "movie",
       munowatchId: "69022",
       userId: "user-123",
       isFreePreview: false,
+      sealedUrl: sealed,
       exp: now + 300,
     });
     const verified = verifyMunowatchTicket(valid);
     expect(verified).not.toBeNull();
     expect(verified?.munowatchId).toBe("69022");
     expect(verified?.userId).toBe("user-123");
+    expect(unsealMunowatchUpstreamUrl(verified?.sealedUrl)).toBe(cdnUrl);
 
     const [payloadB64, sigB64] = valid.split(".");
     expect(verifyMunowatchTicket(`${payloadB64}.tampered_${sigB64}`)).toBeNull();

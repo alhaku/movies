@@ -15,7 +15,11 @@ import {
 let ephemeralPlaybackSecret: string | null = null;
 
 function getPlaybackTicketSecret(): Buffer {
-  const baseSecret = getServerEnv("PLAYBACK_TICKET_SECRET");
+  const baseSecret =
+    getServerEnv("PLAYBACK_TICKET_SECRET") ||
+    getServerEnv("MUNOWATCH_TICKET_SECRET") ||
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
+    getServerEnv("MUNOWATCH_API_KEY");
   if (baseSecret) {
     return crypto
       .createHmac("sha256", baseSecret)

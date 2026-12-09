@@ -656,6 +656,20 @@ export function VideoPlayer({
     v.volume = volumeRef.current > 0 ? volumeRef.current : 1;
     v.muted = mutedRef.current;
 
+    // Guarantee <meta name="referrer" content="no-referrer"> is already in document.head
+    // synchronously before attaching a direct CDN URL to <video src>.
+    if (typeof document !== "undefined" && document.head && /^https:\/\//i.test(activeSrc)) {
+      const refMeta = document.head.querySelector('meta[name="referrer"]') as HTMLMetaElement | null;
+      if (refMeta) {
+        refMeta.setAttribute("content", "no-referrer");
+      } else {
+        const meta = document.createElement("meta");
+        meta.name = "referrer";
+        meta.content = "no-referrer";
+        document.head.appendChild(meta);
+      }
+    }
+
     const isHls = /\.m3u8($|\?)/i.test(activeSrc);
     preconnectMediaOrigin(activeSrc, { cors: isHls });
 
@@ -1821,7 +1835,21 @@ export function VideoPlayer({
           // Report broken/expired URL diagnostics asynchronously to Admin Streaming Dashboard
           reportPlaybackFailureToServer(activeSrc, errCodeStr, errMsgStr);
 
-          // 1. Controlled exponential backoff retry on transient network errors (1s -> 2s -> 4s)
+          // 1. Immediate deterministic failover when an authorized fallback exists and the
+          // current source failed with HTTP 403/404/unsupported/decode error (no 3s wasted retries).
+          const hasFallback = fallbackIndex + 1 < orderedFallbacks.length;
+          const isImmediateFailoverErr =
+            mediaErrCode === 4 || mediaErrCode === 3 || mediaErrCode === undefined;
+          if (hasFallback && isImmediateFailoverErr) {
+            mp4RetryCountRef.current = 0;
+            setRetryAttemptUi(0);
+            setRetrying(true);
+            setLoading(true);
+            setFallbackIndex((idx) => idx + 1);
+            return;
+          }
+
+          // 2. Controlled exponential backoff retry on transient network errors (1s -> 2s -> 4s)
           if (mp4RetryCountRef.current < 2 && mediaErrCode !== 3) {
             mp4RetryCountRef.current++;
             const attempt = mp4RetryCountRef.current;
@@ -1836,8 +1864,8 @@ export function VideoPlayer({
             return;
           }
 
-          // 2. Deterministic failover to next authorized alternative CDN URL (never random rotation)
-          if (fallbackIndex + 1 < orderedFallbacks.length) {
+          // 3. Deterministic failover to next authorized alternative CDN/proxy URL
+          if (hasFallback) {
             mp4RetryCountRef.current = 0;
             setRetryAttemptUi(0);
             setRetrying(true);

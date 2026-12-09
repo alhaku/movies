@@ -1788,13 +1788,14 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
   };
 }
 
-const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB for fast initial MP4 probe/startup
-const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB cap keeps serverless/Vercel responses fast & below 4.5 MB limit
+const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 256 * 1024; // 256 KB initial probe locates EOF moov atom fast without wasting 2 MB
+const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
 
 /**
  * Bounds incoming browser `Range` headers for the Munowatch server proxy so open-ended
- * requests (`Range: bytes=0-` or missing `Range`) stream in fast 2–4 MB `206 Partial Content`
- * chunks instead of holding an 800 MB pipe open through serverless functions.
+ * requests (`Range: bytes=0-` or missing `Range`) fetch only a fast 256 KB initial probe
+ * (letting EOF-moov MP4s jump to the moov atom immediately) and 3.5 MB `206 Partial Content`
+ * chunks for subsequent slices without hitting serverless payload limits.
  */
 export function boundMunowatchProxyRange(rawRange: string | null | undefined): string {
   const trimmed = rawRange?.trim() ?? "";
@@ -2355,21 +2356,68 @@ export async function resolveMunowatchChannelPlayUrl(
 
 let ephemeralMunowatchSecret: string | null = null;
 
-function getMunowatchTicketSecret(): Buffer {
-  const baseSecret = getServerEnv("MUNOWATCH_TICKET_SECRET");
-  if (baseSecret) {
-    return crypto
-      .createHmac("sha256", baseSecret)
-      .update("moviestream:munowatch-ticket:v1")
-      .digest();
-  }
+function getMunowatchTicketBaseSecret(): string {
+  // Derive a deterministic key across stateless Vercel serverless instances from configured
+  // server secrets so tickets signed in one container always verify in another container.
+  const configured =
+    getServerEnv("MUNOWATCH_TICKET_SECRET") ||
+    getServerEnv("PLAYBACK_TICKET_SECRET") ||
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
+    getServerEnv("MUNOWATCH_API_KEY");
+  if (configured) return configured;
   if (!ephemeralMunowatchSecret) {
     ephemeralMunowatchSecret = crypto.randomBytes(32).toString("hex");
   }
+  return ephemeralMunowatchSecret;
+}
+
+function getMunowatchTicketSecret(): Buffer {
   return crypto
-    .createHmac("sha256", ephemeralMunowatchSecret)
+    .createHmac("sha256", getMunowatchTicketBaseSecret())
     .update("moviestream:munowatch-ticket:v1")
     .digest();
+}
+
+function getMunowatchSealKey(): Buffer {
+  return crypto
+    .createHmac("sha256", getMunowatchTicketBaseSecret())
+    .update("moviestream:munowatch-seal:v1")
+    .digest();
+}
+
+/**
+ * Encrypts a resolved upstream CDN URL with AES-256-GCM so cold serverless instances
+ * handling `/api/munowatch/play` Range requests can start streaming in <1ms without
+ * repeating an upstream MunoWatch `/movie/{id}/play` call, while keeping the URL opaque.
+ */
+export function sealMunowatchUpstreamUrl(rawUrl: string): string | undefined {
+  if (!rawUrl || !isSafeMunowatchMediaUrl(rawUrl)) return undefined;
+  try {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", getMunowatchSealKey(), iv);
+    const ciphertext = Buffer.concat([cipher.update(rawUrl, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return Buffer.concat([iv, tag, ciphertext]).toString("base64url");
+  } catch {
+    return undefined;
+  }
+}
+
+export function unsealMunowatchUpstreamUrl(sealed: string | null | undefined): string | null {
+  if (!sealed || typeof sealed !== "string") return null;
+  try {
+    const raw = Buffer.from(sealed, "base64url");
+    if (raw.length < 12 + 16 + 8) return null;
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getMunowatchSealKey(), iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return isSafeMunowatchMediaUrl(plain) ? plain : null;
+  } catch {
+    return null;
+  }
 }
 
 export type MunowatchPlaybackTicketPayload = {
@@ -2379,6 +2427,8 @@ export type MunowatchPlaybackTicketPayload = {
   episode?: number | null;
   userId: string;
   isFreePreview: boolean;
+  /** Optional AES-256-GCM encrypted upstream CDN URL hint (server-readable only). */
+  sealedUrl?: string | undefined;
   exp: number;
 };
 
