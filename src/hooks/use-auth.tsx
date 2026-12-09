@@ -246,13 +246,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [userId, isAdmin, isAdminLoading, loading, usableSession?.access_token]);
 
-  // Monitor live Maintenance Mode status (on mount, window focus, and every 15s)
+  // Monitor live Maintenance Mode status (15s + focus for viewers; throttled 60s without focus spam for verified admins in /admin)
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (typeof process !== "undefined" && process.env["VITEST"]) return;
     let active = true;
 
+    const isAdminContext =
+      isAdmin &&
+      !isAdminLoading &&
+      window.location.pathname.startsWith("/admin");
+
     const checkMaintenance = async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
       try {
         const res = await fetch("/api/maintenance/status", {
           method: "GET",
@@ -270,11 +278,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     void checkMaintenance();
+    const intervalMs = isAdminContext ? 60_000 : 15_000;
     const interval = window.setInterval(() => {
       void checkMaintenance();
-    }, 15_000);
+    }, intervalMs);
     const onFocus = () => {
-      void checkMaintenance();
+      if (!isAdminContext) {
+        void checkMaintenance();
+      }
     };
     window.addEventListener("focus", onFocus);
     return () => {
@@ -282,7 +293,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.clearInterval(interval);
       window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [isAdmin, isAdminLoading]);
 
   // Immediately sign out every logged-in non-admin user while Maintenance Mode is active
   useEffect(() => {

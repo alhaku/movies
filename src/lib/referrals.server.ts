@@ -1138,7 +1138,39 @@ export type AdminReferralsDashboardData = {
   auditLogs: Array<ReferralAuditLogRow & { actorEmail: string }>;
 };
 
-export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashboardData> {
+async function loadProfilesMapForUserIds(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  userIds: string[],
+): Promise<Map<string, { full_name?: string | null; email?: string | null }>> {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  const map = new Map<string, { full_name?: string | null; email?: string | null }>();
+  if (uniqueIds.length === 0) return map;
+
+  const CHUNK = 200;
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+    chunks.push(uniqueIds.slice(i, i + CHUNK));
+  }
+  const results = await Promise.all(
+    chunks.map((ids) => admin.from("profiles").select("id, full_name, email").in("id", ids)),
+  );
+  for (const res of results) {
+    for (const p of (res?.data ?? []) as Array<{
+      id: string;
+      full_name?: string | null;
+      email?: string | null;
+    }>) {
+      map.set(p.id, { full_name: p.full_name ?? null, email: p.email ?? null });
+    }
+  }
+  return map;
+}
+
+export async function getAdminReferralsDataServer(options?: {
+  includeLists?: boolean;
+}): Promise<AdminReferralsDashboardData> {
+  const includeLists = options?.includeLists ?? false;
   const ready = await ensureReferralSchema();
   const admin = await getAdminClient();
 
@@ -1178,15 +1210,34 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
     };
   }
 
-  const [settings, codesRes, referralsRes, rewardsRes, withdrawalsRes, auditRes, profilesRes] =
+  const [settings, codesRes, referralsRes, rewardsRes, withdrawalsRes, auditRes] =
     await Promise.all([
       getReferralSettings(),
-      admin.from("referral_codes").select("*").limit(2000),
-      admin.from("referrals").select("*").order("created_at", { ascending: false }).limit(2000),
-      admin.from("referral_rewards").select("*").order("created_at", { ascending: false }).limit(2000),
-      admin.from("referral_withdrawals").select("*").order("created_at", { ascending: false }).limit(1000),
-      admin.from("referral_audit_logs").select("*").order("created_at", { ascending: false }).limit(100),
-      admin.from("profiles").select("id, full_name, email").limit(5000),
+      admin.from("referral_codes").select("user_id, referral_code").limit(2000),
+      admin
+        .from("referrals")
+        .select("id, referrer_user_id, referred_user_id, subscription_status")
+        .order("created_at", { ascending: false })
+        .limit(2000),
+      admin
+        .from("referral_rewards")
+        .select(
+          includeLists
+            ? "id, referrer_user_id, referred_user_id, subscription_id, amount, currency, status, notes, created_at, paid_at"
+            : "id, referrer_user_id, referred_user_id, amount, status",
+        )
+        .order("created_at", { ascending: false })
+        .limit(2000),
+      admin
+        .from("referral_withdrawals")
+        .select(
+          includeLists
+            ? "id, user_id, amount, payment_network, phone_number, status, transaction_reference, admin_notes, created_at, processed_at"
+            : "id, user_id, amount, status",
+        )
+        .order("created_at", { ascending: false })
+        .limit(1000),
+      admin.from("referral_audit_logs").select("*").order("created_at", { ascending: false }).limit(60),
     ]);
 
   const codes = (codesRes.data ?? []) as ReferralCodeRow[];
@@ -1195,21 +1246,198 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
   const withdrawals = (withdrawalsRes.data ?? []) as ReferralWithdrawalRow[];
   const auditLogsRaw = (auditRes.data ?? []) as ReferralAuditLogRow[];
 
-  const profilesById = new Map<string, { full_name?: string | null; email?: string | null }>();
-  for (const p of (profilesRes.data ?? []) as Array<{ id: string; full_name?: string | null; email?: string | null }>) {
-    profilesById.set(p.id, { full_name: p.full_name ?? null, email: p.email ?? null });
-  }
   const codeByUserId = new Map(codes.map((c) => [c.user_id, c.referral_code]));
 
-  const analytics = computeReferralAnalytics({
+  // First pass computes analytics + identifies the exact top referrer user IDs
+  const prelimAnalytics = computeReferralAnalytics({
     referrals,
     rewards,
     withdrawals,
     codes,
-    profilesById,
+    profilesById: new Map(),
   });
 
-  const transactions: AdminReferralTransactionView[] = rewards.map((rw) => {
+  // Collect ONLY the user IDs actually needed instead of scanning 5,000 unrelated profiles
+  const neededUserIds: string[] = [];
+  for (const top of prelimAnalytics.topReferrers) neededUserIds.push(top.userId);
+  for (const log of auditLogsRaw) neededUserIds.push(log.actor_user_id);
+  if (includeLists) {
+    for (const rw of rewards) {
+      neededUserIds.push(rw.referrer_user_id, rw.referred_user_id);
+    }
+    for (const w of withdrawals) neededUserIds.push(w.user_id);
+  }
+
+  const profilesById = await loadProfilesMapForUserIds(admin, neededUserIds);
+
+  const analytics: ReferralAnalytics = {
+    ...prelimAnalytics,
+    topReferrers: prelimAnalytics.topReferrers.map((t) => {
+      const prof = profilesById.get(t.userId);
+      return {
+        ...t,
+        name: prof?.full_name?.trim() || t.name,
+        email: prof?.email?.trim() || t.email,
+      };
+    }),
+  };
+
+  const transactions: AdminReferralTransactionView[] = includeLists
+    ? rewards.map((rw) => {
+        const referrer = profilesById.get(rw.referrer_user_id);
+        const referred = profilesById.get(rw.referred_user_id);
+        return {
+          id: rw.id,
+          referrerUserId: rw.referrer_user_id,
+          referrerName: referrer?.full_name?.trim() || "Movie Room User",
+          referrerEmail: referrer?.email?.trim() || "",
+          referralCode: codeByUserId.get(rw.referrer_user_id) ?? "",
+          referredUserId: rw.referred_user_id,
+          referredName: referred?.full_name?.trim() || "Movie Room User",
+          referredEmail: referred?.email?.trim() || "",
+          subscriptionId: rw.subscription_id,
+          amount: Number(rw.amount ?? 0),
+          currency: rw.currency || "UGX",
+          status: rw.status,
+          notes: rw.notes ?? null,
+          createdAt: rw.created_at,
+          paidAt: rw.paid_at,
+        };
+      })
+    : [];
+
+  const withdrawalsView: AdminWithdrawalView[] = includeLists
+    ? withdrawals.map((w) => {
+        const prof = profilesById.get(w.user_id);
+        return {
+          ...w,
+          payment_network: (w.payment_network || "MTN") as MobileMoneyNetwork,
+          userName: prof?.full_name?.trim() || "Movie Room User",
+          userEmail: prof?.email?.trim() || "",
+        };
+      })
+    : [];
+
+  const auditLogs = auditLogsRaw.map((log) => ({
+    ...log,
+    actorEmail: profilesById.get(log.actor_user_id)?.email?.trim() || log.actor_user_id.slice(0, 8),
+  }));
+
+  return {
+    tablesReady: true,
+    setupSql: REFERRAL_SETUP_SQL,
+    syncError: null,
+    missingTables: [],
+    databaseUrlConfigured: getDatabaseUrl() !== null,
+    settings,
+    plans,
+    analytics,
+    transactions,
+    withdrawals: withdrawalsView,
+    auditLogs,
+  };
+}
+
+export type PaginatedReferralTransactionsResult = {
+  items: AdminReferralTransactionView[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+};
+
+export async function getAdminReferralTransactionsServer(params?: {
+  page?: number | undefined;
+  pageSize?: number | undefined;
+  status?: "all" | ReferralRewardStatus | undefined;
+  search?: string | undefined;
+  fromDate?: string | undefined;
+}): Promise<PaginatedReferralTransactionsResult> {
+  const { buildPaginatedResult, normalizePagination, sanitizePostgrestSearch } =
+    await import("./admin-pagination");
+  const { page, pageSize, from, to } = normalizePagination(params?.page, params?.pageSize, {
+    defaultPageSize: 25,
+    maxPageSize: 100,
+  });
+
+  const ready = await ensureReferralSchema();
+  if (!ready && !_tablesAvailable) {
+    return buildPaginatedResult([], 0, page, pageSize);
+  }
+
+  const admin = await getAdminClient();
+  const statusFilter = params?.status ?? "all";
+  const search = sanitizePostgrestSearch(params?.search);
+  const fromDate = (params?.fromDate ?? "").trim();
+
+  let matchedUserIds: string[] | null = null;
+  if (search) {
+    const pat = `%${search}%`;
+    const [profRes, codeRes] = await Promise.all([
+      admin
+        .from("profiles")
+        .select("id")
+        .or(`full_name.ilike.${pat},email.ilike.${pat}`)
+        .limit(400),
+      admin.from("referral_codes").select("user_id").ilike("referral_code", pat).limit(200),
+    ]);
+    const idSet = new Set<string>();
+    for (const p of (profRes?.data ?? []) as Array<{ id: string }>) idSet.add(p.id);
+    for (const c of (codeRes?.data ?? []) as Array<{ user_id: string }>) idSet.add(c.user_id);
+    matchedUserIds = [...idSet];
+    if (matchedUserIds.length === 0) {
+      return buildPaginatedResult([], 0, page, pageSize);
+    }
+  }
+
+  let query = admin
+    .from("referral_rewards")
+    .select(
+      "id, referrer_user_id, referred_user_id, subscription_id, amount, currency, status, notes, created_at, paid_at",
+      { count: "exact" },
+    )
+    .order("created_at", { ascending: false });
+
+  if (statusFilter !== "all") {
+    query = query.eq("status", statusFilter);
+  }
+  if (fromDate && /^\d{4}-\d{2}-\d{2}/.test(fromDate)) {
+    query = query.gte("created_at", `${fromDate.slice(0, 10)}T00:00:00.000Z`);
+  }
+  if (matchedUserIds) {
+    const inList = matchedUserIds.slice(0, 200).join(",");
+    query = query.or(`referrer_user_id.in.(${inList}),referred_user_id.in.(${inList})`);
+  }
+
+  const { data: rowsRaw, count, error } = await query.range(from, to);
+  if (error) throw new Error(error.message || "Failed to load referral transactions");
+
+  const rows = (rowsRaw ?? []) as ReferralRewardRow[];
+  const userIds: string[] = [];
+  const referrerIds = new Set<string>();
+  for (const rw of rows) {
+    userIds.push(rw.referrer_user_id, rw.referred_user_id);
+    referrerIds.add(rw.referrer_user_id);
+  }
+
+  const [profilesById, codesRes] = await Promise.all([
+    loadProfilesMapForUserIds(admin, userIds),
+    referrerIds.size > 0
+      ? admin
+          .from("referral_codes")
+          .select("user_id, referral_code")
+          .in("user_id", [...referrerIds])
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const codeByUserId = new Map<string, string>();
+  for (const c of (codesRes?.data ?? []) as Array<{ user_id: string; referral_code: string }>) {
+    codeByUserId.set(c.user_id, c.referral_code);
+  }
+
+  const items: AdminReferralTransactionView[] = rows.map((rw) => {
     const referrer = profilesById.get(rw.referrer_user_id);
     const referred = profilesById.get(rw.referred_user_id);
     return {
@@ -1231,7 +1459,79 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
     };
   });
 
-  const withdrawalsView: AdminWithdrawalView[] = withdrawals.map((w) => {
+  return buildPaginatedResult(items, count ?? items.length, page, pageSize);
+}
+
+export type PaginatedReferralWithdrawalsResult = {
+  items: AdminWithdrawalView[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+};
+
+export async function getAdminReferralWithdrawalsServer(params?: {
+  page?: number | undefined;
+  pageSize?: number | undefined;
+  status?: "all" | ReferralWithdrawalStatus | undefined;
+  search?: string | undefined;
+}): Promise<PaginatedReferralWithdrawalsResult> {
+  const { buildPaginatedResult, normalizePagination, sanitizePostgrestSearch } =
+    await import("./admin-pagination");
+  const { page, pageSize, from, to } = normalizePagination(params?.page, params?.pageSize, {
+    defaultPageSize: 25,
+    maxPageSize: 100,
+  });
+
+  const ready = await ensureReferralSchema();
+  if (!ready && !_tablesAvailable) {
+    return buildPaginatedResult([], 0, page, pageSize);
+  }
+
+  const admin = await getAdminClient();
+  const statusFilter = params?.status ?? "all";
+  const search = sanitizePostgrestSearch(params?.search);
+
+  let query = admin
+    .from("referral_withdrawals")
+    .select(
+      "id, user_id, amount, payment_network, phone_number, status, transaction_reference, admin_notes, created_at, processed_at",
+      { count: "exact" },
+    )
+    .order("created_at", { ascending: false });
+
+  if (statusFilter !== "all") {
+    query = query.eq("status", statusFilter);
+  }
+  if (search) {
+    const pat = `%${search}%`;
+    const { data: matchedProfiles } = await admin
+      .from("profiles")
+      .select("id")
+      .or(`full_name.ilike.${pat},email.ilike.${pat}`)
+      .limit(300);
+    const userIds = (matchedProfiles ?? []).map((p: { id: string }) => p.id);
+    if (userIds.length > 0) {
+      query = query.or(
+        `phone_number.ilike.${pat},transaction_reference.ilike.${pat},user_id.in.(${userIds.slice(0, 200).join(",")})`,
+      );
+    } else {
+      query = query.or(`phone_number.ilike.${pat},transaction_reference.ilike.${pat}`);
+    }
+  }
+
+  const { data: rowsRaw, count, error } = await query.range(from, to);
+  if (error) throw new Error(error.message || "Failed to load referral withdrawals");
+
+  const rows = (rowsRaw ?? []) as ReferralWithdrawalRow[];
+  const profilesById = await loadProfilesMapForUserIds(
+    admin,
+    rows.map((w) => w.user_id),
+  );
+
+  const items: AdminWithdrawalView[] = rows.map((w) => {
     const prof = profilesById.get(w.user_id);
     return {
       ...w,
@@ -1241,24 +1541,7 @@ export async function getAdminReferralsDataServer(): Promise<AdminReferralsDashb
     };
   });
 
-  const auditLogs = auditLogsRaw.map((log) => ({
-    ...log,
-    actorEmail: profilesById.get(log.actor_user_id)?.email?.trim() || log.actor_user_id.slice(0, 8),
-  }));
-
-  return {
-    tablesReady: true,
-    setupSql: REFERRAL_SETUP_SQL,
-    syncError: null,
-    missingTables: [],
-    databaseUrlConfigured: getDatabaseUrl() !== null,
-    settings,
-    plans,
-    analytics,
-    transactions,
-    withdrawals: withdrawalsView,
-    auditLogs,
-  };
+  return buildPaginatedResult(items, count ?? items.length, page, pageSize);
 }
 
 export async function adminUpdateReferralRewardServer(params: {

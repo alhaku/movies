@@ -7,6 +7,8 @@ import {
   adminUpdateReferralRewardServer,
   adminUpdateWithdrawalServer,
   getAdminReferralsDataServer,
+  getAdminReferralTransactionsServer,
+  getAdminReferralWithdrawalsServer,
   getUserReferralDashboard,
   registerReferralAttribution,
   requestReferralWithdrawalServer,
@@ -14,6 +16,8 @@ import {
   updateReferralSettingsServer,
   validateReferralCodePublic,
   type AdminReferralsDashboardData,
+  type PaginatedReferralTransactionsResult,
+  type PaginatedReferralWithdrawalsResult,
   type ReferralSchemaSyncResult,
   type UserReferralDashboardData,
 } from "./referrals.server";
@@ -91,12 +95,59 @@ export const requestReferralWithdrawalFn = createServerFn({ method: "POST" })
     });
   });
 
-/** Admin: load Referral Management analytics, settings, transactions, withdrawals, and audit logs. */
+/** Admin: load Referral Management analytics, settings, plans, and audit logs. */
 export const getAdminReferralsDataFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }): Promise<AdminReferralsDashboardData> => {
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        includeLists: z.boolean().optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ context, data }): Promise<AdminReferralsDashboardData> => {
     await assertAdmin(context);
-    return getAdminReferralsDataServer();
+    return getAdminReferralsDataServer({ includeLists: data?.includeLists ?? false });
+  });
+
+/** Admin: server-side paginated referral reward transactions. */
+export const getAdminReferralTransactionsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        page: z.number().int().min(1).optional(),
+        pageSize: z.number().int().min(5).max(100).optional(),
+        status: z.enum(["all", "pending", "approved", "rejected", "reversed"]).optional(),
+        search: z.string().max(120).optional(),
+        fromDate: z.string().max(32).optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ context, data }): Promise<PaginatedReferralTransactionsResult> => {
+    await assertAdmin(context);
+    return getAdminReferralTransactionsServer(data);
+  });
+
+/** Admin: server-side paginated referral withdrawal requests. */
+export const getAdminReferralWithdrawalsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        page: z.number().int().min(1).optional(),
+        pageSize: z.number().int().min(5).max(100).optional(),
+        status: z.enum(["all", "pending", "approved", "processing", "paid", "rejected"]).optional(),
+        search: z.string().max(120).optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ context, data }): Promise<PaginatedReferralWithdrawalsResult> => {
+    await assertAdmin(context);
+    return getAdminReferralWithdrawalsServer(data);
   });
 
 /** Admin: force-sync referral PostgreSQL tables & reload Supabase PostgREST schema cache. */

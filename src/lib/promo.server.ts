@@ -437,24 +437,33 @@ export async function expireStalePromotionalAccessServer(
       user_id: string;
     }>;
 
-    for (const row of stale) {
-      await admin
-        .from("promo_code_redemptions")
-        .update({ redemption_status: "expired" })
-        .eq("id", row.id)
-        .eq("redemption_status", "active");
-      if (row.subscription_id) {
-        try {
-          await admin
-            .from("subscriptions")
-            .update({ subscription_status: "expired" })
-            .eq("id", row.subscription_id);
-        } catch {
-          // Non-fatal if subscriptions table doesn't yet have subscription_status column
-        }
+    if (stale.length > 0) {
+      const staleIds = stale.map((r) => r.id);
+      const staleSubIds = stale
+        .map((r) => r.subscription_id)
+        .filter((id): id is string => Boolean(id));
+
+      await Promise.all([
+        admin
+          .from("promo_code_redemptions")
+          .update({ redemption_status: "expired" })
+          .in("id", staleIds)
+          .eq("redemption_status", "active"),
+        staleSubIds.length > 0
+          ? admin
+              .from("subscriptions")
+              .update({ subscription_status: "expired" })
+              .in("id", staleSubIds)
+              .catch(() => {
+                // Non-fatal if subscriptions table doesn't yet have subscription_status column
+              })
+          : Promise.resolve(),
+      ]);
+
+      for (const row of stale) {
+        invalidatePreviewGateCache(row.user_id);
       }
-      invalidatePreviewGateCache(row.user_id);
-      expiredCount++;
+      expiredCount = stale.length;
     }
   } catch {
     // Non-fatal
@@ -1221,7 +1230,7 @@ export async function getAdminPromoDashboardServer(): Promise<AdminPromoDashboar
   await expireStalePromotionalAccessServer(undefined, now);
 
   const admin = await getAdminClient();
-  const [codesRes, redemptionsRes, attemptsRes, profilesRes] = await Promise.all([
+  const [codesRes, redemptionsRes, attemptsRes] = await Promise.all([
     admin.from("promo_codes").select("*").order("created_at", { ascending: false }).limit(200),
     admin
       .from("promo_code_redemptions")
@@ -1233,16 +1242,34 @@ export async function getAdminPromoDashboardServer(): Promise<AdminPromoDashboar
       .select("*")
       .order("created_at", { ascending: false })
       .limit(500),
-    admin.from("profiles").select("id, email, full_name").limit(1000),
   ]);
 
+  const rawRedemptions = (redemptionsRes?.data ?? []) as PromoRedemptionRecord[];
+  const attempts = (attemptsRes?.data ?? []) as PromoAttemptRecord[];
+  const failedRaw = attempts.filter((a) => a.outcome !== "success").slice(0, 100);
+
+  // Only look up profiles for users missing cached email/name on redemption rows or present in failed attempts
+  const missingProfileIds = new Set<string>();
+  for (const r of rawRedemptions) {
+    if ((!r.user_email || !r.user_name) && r.user_id) missingProfileIds.add(r.user_id);
+  }
+  for (const a of failedRaw) {
+    if (a.user_id) missingProfileIds.add(a.user_id);
+  }
+
   const profileMap = new Map<string, { email: string; full_name: string }>();
-  for (const p of (profilesRes?.data ?? []) as Array<{ id: string; email?: string; full_name?: string }>) {
-    profileMap.set(p.id, { email: p.email ?? "", full_name: p.full_name ?? "" });
+  if (missingProfileIds.size > 0) {
+    const { data: profs } = await admin
+      .from("profiles")
+      .select("id, email, full_name")
+      .in("id", [...missingProfileIds].slice(0, 400));
+    for (const p of (profs ?? []) as Array<{ id: string; email?: string; full_name?: string }>) {
+      profileMap.set(p.id, { email: p.email ?? "", full_name: p.full_name ?? "" });
+    }
   }
 
   const allCodes = (codesRes?.data ?? []) as PromoCodeRecord[];
-  const redemptions = ((redemptionsRes?.data ?? []) as PromoRedemptionRecord[]).map((r) => {
+  const redemptions = rawRedemptions.map((r) => {
     const prof = profileMap.get(r.user_id);
     return {
       ...r,
@@ -1251,16 +1278,12 @@ export async function getAdminPromoDashboardServer(): Promise<AdminPromoDashboar
       effective_status: resolveEffectiveRedemptionStatus(r, now),
     };
   });
-  const attempts = (attemptsRes?.data ?? []) as PromoAttemptRecord[];
 
   const analytics = computePromoAnalytics(allCodes, redemptions, attempts, now);
-  const failedAttempts = attempts
-    .filter((a) => a.outcome !== "success")
-    .slice(0, 100)
-    .map((a) => ({
-      ...a,
-      user_email: profileMap.get(a.user_id)?.email || a.user_id.slice(0, 8),
-    }));
+  const failedAttempts = failedRaw.map((a) => ({
+    ...a,
+    user_email: profileMap.get(a.user_id)?.email || a.user_id.slice(0, 8),
+  }));
 
   return {
     schemaReady: true,

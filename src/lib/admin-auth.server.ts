@@ -60,31 +60,110 @@ function sanitizeMetadata(meta?: Record<string, unknown>): Record<string, unknow
   }
 }
 
-export async function inspectAdminSession(ctx: AdminAuthContext): Promise<AdminSessionStatus> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data: isAdminFlag, error: roleErr } = await supabaseAdmin.rpc("has_role", {
-    _user_id: ctx.userId,
-    _role: "admin",
+type CachedAdminAuthRecord = {
+  isAdmin: boolean;
+  hasVerifiedMfa: boolean;
+  expiresAt: number;
+};
+
+const ADMIN_AUTH_CACHE_TTL_MS = 30_000;
+const ADMIN_AUTH_CACHE_MAX_ENTRIES = 500;
+
+const adminAuthStateCache = new Map<string, CachedAdminAuthRecord>();
+const adminAuthInFlight = new Map<string, Promise<CachedAdminAuthRecord>>();
+
+/**
+ * Immediately clears cached admin role/MFA metadata (called on role changes, MFA updates, and tests).
+ */
+export function invalidateAdminAuthCache(userId?: string): void {
+  if (userId) {
+    adminAuthStateCache.delete(userId);
+    adminAuthInFlight.delete(userId);
+  } else {
+    adminAuthStateCache.clear();
+    adminAuthInFlight.clear();
+  }
+}
+
+async function resolveAdminRoleAndMfa(
+  userId: string,
+  mfaSupported: boolean,
+  bypassCache = false,
+): Promise<CachedAdminAuthRecord> {
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = adminAuthStateCache.get(userId);
+    if (cached && cached.expiresAt > now) {
+      return cached;
+    }
+    const pending = adminAuthInFlight.get(userId);
+    if (pending) {
+      return pending;
+    }
+  }
+
+  const loader = (async (): Promise<CachedAdminAuthRecord> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: isAdminFlag, error: roleErr } = await supabaseAdmin.rpc("has_role", {
+      _user_id: userId,
+      _role: "admin",
+    });
+
+    const isAdmin = !roleErr && isAdminFlag === true;
+    let hasVerifiedMfa = false;
+    if (isAdmin && mfaSupported && typeof supabaseAdmin.auth?.admin?.getUserById === "function") {
+      try {
+        const userRes = await supabaseAdmin.auth.admin.getUserById(userId);
+        const factors = userRes.data?.user?.factors ?? [];
+        hasVerifiedMfa = factors.some((f) => f.status === "verified");
+      } catch {
+        // If MFA factor lookup fails transiently, do not crash; enforce AAL2 if policy demands it
+        hasVerifiedMfa = false;
+      }
+    }
+
+    const record: CachedAdminAuthRecord = {
+      isAdmin,
+      hasVerifiedMfa,
+      expiresAt: Date.now() + ADMIN_AUTH_CACHE_TTL_MS,
+    };
+
+    // Only cache positive lookups (or confirmed non-admin when no transient RPC error occurred)
+    if (!roleErr) {
+      if (adminAuthStateCache.size >= ADMIN_AUTH_CACHE_MAX_ENTRIES) {
+        const oldestKey = adminAuthStateCache.keys().next().value;
+        if (oldestKey !== undefined) adminAuthStateCache.delete(oldestKey);
+      }
+      adminAuthStateCache.set(userId, record);
+    }
+
+    return record;
+  })().finally(() => {
+    adminAuthInFlight.delete(userId);
   });
 
-  const isAdmin = !roleErr && isAdminFlag === true;
+  if (!bypassCache) {
+    adminAuthInFlight.set(userId, loader);
+  }
+  return loader;
+}
+
+export async function inspectAdminSession(
+  ctx: AdminAuthContext,
+  options?: { bypassCache?: boolean },
+): Promise<AdminSessionStatus> {
   const email = typeof ctx.claims?.email === "string" ? ctx.claims.email : "";
+  // Always evaluate AAL & MFA policy live from the verified JWT and env — never cached
   const aal: "aal1" | "aal2" = ctx.claims?.aal === "aal2" ? "aal2" : "aal1";
   const cfg = resolveServerSupabaseConfig();
   const mfaSupported = Boolean(cfg.url && cfg.publishableKey);
   const mfaPolicyEnforced = isAdminMfaPolicyEnforced();
 
-  let hasVerifiedMfa = false;
-  if (isAdmin && mfaSupported && typeof supabaseAdmin.auth?.admin?.getUserById === "function") {
-    try {
-      const userRes = await supabaseAdmin.auth.admin.getUserById(ctx.userId);
-      const factors = userRes.data?.user?.factors ?? [];
-      hasVerifiedMfa = factors.some((f) => f.status === "verified");
-    } catch {
-      // If MFA factor lookup fails transiently, do not crash; enforce AAL2 if policy demands it
-      hasVerifiedMfa = false;
-    }
-  }
+  const { isAdmin, hasVerifiedMfa } = await resolveAdminRoleAndMfa(
+    ctx.userId,
+    mfaSupported,
+    options?.bypassCache ?? false,
+  );
 
   const mfaRequired =
     isAdmin &&

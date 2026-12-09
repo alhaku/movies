@@ -4,101 +4,316 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { TablesUpdate } from "@/integrations/supabase/types";
 
+import {
+  aggregateOverviewStats,
+  buildPaginatedResult,
+  normalizePagination,
+  sanitizePostgrestSearch,
+} from "./admin-pagination";
+
+const VerifyAdminInput = z
+  .object({
+    fresh: z.boolean().optional(),
+  })
+  .optional();
+
 export const verifyAdminSessionFn = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator((data: z.infer<typeof VerifyAdminInput>) => VerifyAdminInput.parse(data))
+  .handler(async ({ context, data }) => {
     const { inspectAdminSession } = await import("./admin-auth.server");
-    return inspectAdminSession(context);
+    return inspectAdminSession(context, { bypassCache: data?.fresh === true });
   });
+
+/**
+ * Fetches rows in bounded 1,000-row range pages so server-side aggregates never silently
+ * truncate at PostgREST's default 1,000-row cap while keeping memory usage strictly bounded.
+ */
+async function fetchProjectedRowsBatched<T>(
+  queryFactory: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+  maxRows = 25_000,
+): Promise<T[]> {
+  const PAGE = 1000;
+  const out: T[] = [];
+  for (let offset = 0; offset < maxRows; offset += PAGE) {
+    const { data, error } = await queryFactory(offset, offset + PAGE - 1);
+    if (error || !Array.isArray(data) || data.length === 0) break;
+    out.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return out;
+}
 
 export const getAdminOverviewFn = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const { requireAdminAccess } = await import("./admin-auth.server");
     await requireAdminAccess(context);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { adminStatsCache } = await import("./cache.server");
 
-    const now = new Date().toISOString();
-    const [usersRes, subsRes, paysRes, topMoviesRes, auditRes] = await Promise.all([
-      supabaseAdmin.from("profiles").select("id, created_at", { count: "exact" }),
-      supabaseAdmin.from("subscriptions").select("user_id, expires_at"),
-      supabaseAdmin.from("payments").select("amount_ugx, status, created_at"),
-      supabaseAdmin
-        .from("movies")
-        .select("id, title, view_count")
-        .order("view_count", { ascending: false })
-        .limit(8),
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (supabaseAdmin as any)
-        .from("admin_audit_logs")
-        .select("id, actor_email, action, target_type, target_id, aal, created_at")
-        .order("created_at", { ascending: false })
-        .limit(12),
-    ]);
+    return adminStatsCache.getOrLoad(
+      "overview:v1",
+      async () => {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const nowMs = Date.now();
+        const fourteenDaysAgoIso = new Date(nowMs - 14 * 86_400_000).toISOString();
 
-    const latestByUser = new Map<string, string>();
-    for (const s of subsRes.data ?? []) {
-      if (!latestByUser.has(s.user_id) || latestByUser.get(s.user_id)! < s.expires_at) {
-        latestByUser.set(s.user_id, s.expires_at);
-      }
-    }
-    const active = [...latestByUser.values()].filter((e) => e > now).length;
-    const expired = latestByUser.size - active;
-    const ok = (paysRes.data ?? []).filter(
-      (p) => p.status === "successful" || p.status === "completed",
+        const [
+          usersCountRes,
+          recentSignups,
+          subs,
+          confirmedPayments,
+          topMoviesRes,
+          auditRes,
+        ] = await Promise.all([
+          supabaseAdmin.from("profiles").select("id", { count: "exact", head: true }),
+          fetchProjectedRowsBatched<{ created_at: string | null }>((from, to) =>
+            supabaseAdmin
+              .from("profiles")
+              .select("created_at")
+              .gte("created_at", fourteenDaysAgoIso)
+              .order("created_at", { ascending: false })
+              .range(from, to),
+          ),
+          fetchProjectedRowsBatched<{ user_id: string; expires_at: string }>((from, to) =>
+            supabaseAdmin
+              .from("subscriptions")
+              .select("user_id, expires_at")
+              .range(from, to),
+          ),
+          fetchProjectedRowsBatched<{ amount_ugx: number | null; created_at: string | null }>(
+            (from, to) =>
+              supabaseAdmin
+                .from("payments")
+                .select("amount_ugx, created_at")
+                .in("status", ["successful", "completed"])
+                .range(from, to),
+          ),
+          supabaseAdmin
+            .from("movies")
+            .select("id, title, view_count")
+            .order("view_count", { ascending: false })
+            .limit(8),
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (supabaseAdmin as any)
+            .from("admin_audit_logs")
+            .select("id, actor_email, action, target_type, target_id, aal, created_at")
+            .order("created_at", { ascending: false })
+            .limit(12),
+        ]);
+
+        const summary = aggregateOverviewStats({
+          subscriptions: subs,
+          confirmedPayments,
+          recentSignupTimestamps: recentSignups,
+          nowMs,
+          windowDays: 14,
+        });
+
+        return {
+          users: usersCountRes.count ?? 0,
+          active: summary.active,
+          expired: summary.expired,
+          revenue: summary.revenue,
+          days: summary.days,
+          top: topMoviesRes.data ?? [],
+          recentAuditLogs: (auditRes?.data ?? []) as Array<{
+            id: string;
+            actor_email: string;
+            action: string;
+            target_type: string;
+            target_id: string;
+            aal: string;
+            created_at: string;
+          }>,
+        };
+      },
+      { ttlMs: 20_000, staleTtlMs: 40_000, allowDistributed: false },
     );
-    const revenue = ok.reduce((sum, row) => sum + Number(row.amount_ugx ?? 0), 0);
-    const days = Array.from({ length: 14 }).map((_, i) => {
-      const d = new Date(Date.now() - (13 - i) * 864e5).toISOString().slice(0, 10);
-      return {
-        day: d.slice(5),
-        revenue: ok
-          .filter((p) => p.created_at?.slice(0, 10) === d)
-          .reduce((a, p) => a + Number(p.amount_ugx ?? 0), 0),
-        signups: (usersRes.data ?? []).filter((u) => u.created_at?.slice(0, 10) === d).length,
-      };
-    });
-
-    return {
-      users: usersRes.count ?? 0,
-      active,
-      expired,
-      revenue,
-      days,
-      top: topMoviesRes.data ?? [],
-      recentAuditLogs: (auditRes?.data ?? []) as Array<{
-        id: string;
-        actor_email: string;
-        action: string;
-        target_type: string;
-        target_id: string;
-        aal: string;
-        created_at: string;
-      }>,
-    };
   });
+
+const AdminUsersQueryInput = z
+  .object({
+    page: z.number().int().min(1).optional(),
+    pageSize: z.number().int().min(5).max(100).optional(),
+    search: z.string().max(120).optional(),
+    role: z.enum(["all", "admin", "user"]).optional(),
+    subscriptionStatus: z.enum(["all", "active"]).optional(),
+  })
+  .optional();
 
 export const getAdminUsersFn = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator((data: z.infer<typeof AdminUsersQueryInput>) => AdminUsersQueryInput.parse(data))
+  .handler(async ({ context, data }) => {
     const { requireAdminAccess } = await import("./admin-auth.server");
     await requireAdminAccess(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const [profilesRes, rolesRes, subsRes] = await Promise.all([
-      supabaseAdmin.from("profiles").select("*").order("created_at", { ascending: false }),
-      supabaseAdmin.from("user_roles").select("user_id, role"),
-      supabaseAdmin
-        .from("subscriptions")
-        .select("user_id, expires_at, subscription_plans(name)")
-        .order("expires_at", { ascending: false }),
-    ]);
+    const { page, pageSize, from, to } = normalizePagination(data?.page, data?.pageSize, {
+      defaultPageSize: 25,
+      maxPageSize: 100,
+    });
+    const search = sanitizePostgrestSearch(data?.search);
+    const roleFilter = data?.role ?? "all";
+    const subFilter = data?.subscriptionStatus ?? "all";
+
+    let restrictUserIds: string[] | null = null;
+    if (roleFilter === "admin") {
+      const { data: adminRoles } = await supabaseAdmin
+        .from("user_roles")
+        .select("user_id")
+        .eq("role", "admin");
+      restrictUserIds = [...new Set((adminRoles ?? []).map((r) => r.user_id))];
+      if (restrictUserIds.length === 0) {
+        return {
+          profiles: [],
+          roles: [],
+          subs: [],
+          ...buildPaginatedResult([], 0, page, pageSize),
+        };
+      }
+    }
+
+    if (subFilter === "active") {
+      const nowIso = new Date().toISOString();
+      const activeSubs = await fetchProjectedRowsBatched<{ user_id: string }>((f, t) =>
+        supabaseAdmin
+          .from("subscriptions")
+          .select("user_id")
+          .gt("expires_at", nowIso)
+          .range(f, t),
+      );
+      const activeSet = new Set(activeSubs.map((s) => s.user_id));
+      restrictUserIds = restrictUserIds
+        ? restrictUserIds.filter((id) => activeSet.has(id))
+        : [...activeSet];
+      if (restrictUserIds.length === 0) {
+        return {
+          profiles: [],
+          roles: [],
+          subs: [],
+          ...buildPaginatedResult([], 0, page, pageSize),
+        };
+      }
+    }
+
+    let query = supabaseAdmin
+      .from("profiles")
+      .select("id, full_name, email, phone, created_at", { count: "exact" })
+      .order("created_at", { ascending: false });
+
+    if (search) {
+      const pat = `%${search}%`;
+      query = query.or(`full_name.ilike.${pat},email.ilike.${pat},phone.ilike.${pat}`);
+    }
+    if (restrictUserIds) {
+      query = query.in("id", restrictUserIds.slice(0, 1000));
+    }
+
+    const profilesRes = await query.range(from, to);
+    if (profilesRes.error) throw new Error(profilesRes.error.message);
+
+    const pageProfiles = profilesRes.data ?? [];
+    const pageUserIds = pageProfiles.map((p) => p.id);
+
+    const [rolesRes, subsRes] =
+      pageUserIds.length > 0
+        ? await Promise.all([
+            supabaseAdmin
+              .from("user_roles")
+              .select("user_id, role")
+              .in("user_id", pageUserIds),
+            supabaseAdmin
+              .from("subscriptions")
+              .select("user_id, expires_at, subscription_plans(name)")
+              .in("user_id", pageUserIds)
+              .order("expires_at", { ascending: false }),
+          ])
+        : [{ data: [] }, { data: [] }];
+
+    const pagination = buildPaginatedResult(
+      pageProfiles,
+      profilesRes.count ?? pageProfiles.length,
+      page,
+      pageSize,
+    );
 
     return {
-      profiles: profilesRes.data ?? [],
+      profiles: pageProfiles,
       roles: rolesRes.data ?? [],
       subs: subsRes.data ?? [],
+      total: pagination.total,
+      page: pagination.page,
+      pageSize: pagination.pageSize,
+      totalPages: pagination.totalPages,
+      hasNextPage: pagination.hasNextPage,
+      hasPrevPage: pagination.hasPrevPage,
     };
+  });
+
+const AdminSubscriptionsQueryInput = z
+  .object({
+    page: z.number().int().min(1).optional(),
+    pageSize: z.number().int().min(5).max(100).optional(),
+    status: z.enum(["all", "active", "expired"]).optional(),
+    search: z.string().max(120).optional(),
+  })
+  .optional();
+
+export const getAdminSubscriptionsFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminSubscriptionsQueryInput>) =>
+    AdminSubscriptionsQueryInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { page, pageSize, from, to } = normalizePagination(data?.page, data?.pageSize, {
+      defaultPageSize: 25,
+      maxPageSize: 100,
+    });
+    const statusFilter = data?.status ?? "all";
+    const search = sanitizePostgrestSearch(data?.search);
+    const nowIso = new Date().toISOString();
+
+    let matchingUserIds: string[] | null = null;
+    if (search) {
+      const pat = `%${search}%`;
+      const { data: matchedProfiles } = await supabaseAdmin
+        .from("profiles")
+        .select("id")
+        .or(`full_name.ilike.${pat},email.ilike.${pat},phone.ilike.${pat}`)
+        .limit(500);
+      matchingUserIds = (matchedProfiles ?? []).map((p) => p.id);
+      if (matchingUserIds.length === 0) {
+        return buildPaginatedResult([], 0, page, pageSize);
+      }
+    }
+
+    let query = supabaseAdmin
+      .from("subscriptions")
+      .select(
+        "id, user_id, plan_id, starts_at, expires_at, created_at, cancelled_at, profiles(full_name, email), subscription_plans(name, price_ugx)",
+        { count: "exact" },
+      )
+      .order("expires_at", { ascending: false });
+
+    if (statusFilter === "active") {
+      query = query.gt("expires_at", nowIso);
+    } else if (statusFilter === "expired") {
+      query = query.lte("expires_at", nowIso);
+    }
+    if (matchingUserIds) {
+      query = query.in("user_id", matchingUserIds);
+    }
+
+    const { data: rows, count, error } = await query.range(from, to);
+    if (error) throw new Error(error.message);
+
+    return buildPaginatedResult(rows ?? [], count ?? (rows?.length ?? 0), page, pageSize);
   });
 
 const SetUserRoleInput = z.object({
@@ -110,7 +325,8 @@ export const setUserAdminRoleFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: z.infer<typeof SetUserRoleInput>) => SetUserRoleInput.parse(data))
   .handler(async ({ context, data }) => {
-    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const { requireAdminAccess, logAdminAction, invalidateAdminAuthCache } =
+      await import("./admin-auth.server");
     const actor = await requireAdminAccess(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
@@ -143,6 +359,8 @@ export const setUserAdminRoleFn = createServerFn({ method: "POST" })
       if (error) throw new Error(error.message);
     }
 
+    invalidateAdminAuthCache(data.targetUserId);
+
     await logAdminAction({
       actor,
       action: data.makeAdmin ? "admin.user.promote_admin" : "admin.user.revoke_admin",
@@ -154,20 +372,333 @@ export const setUserAdminRoleFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+const AdminPaymentsQueryInput = z
+  .object({
+    page: z.number().int().min(1).optional(),
+    pageSize: z.number().int().min(5).max(100).optional(),
+    status: z.enum(["all", "successful", "completed", "pending", "failed"]).optional(),
+    search: z.string().max(120).optional(),
+  })
+  .optional();
+
 export const getAdminPaymentsFn = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator((data: z.infer<typeof AdminPaymentsQueryInput>) =>
+    AdminPaymentsQueryInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { adminStatsCache } = await import("./cache.server");
+
+    const { page, pageSize, from, to } = normalizePagination(data?.page, data?.pageSize, {
+      defaultPageSize: 25,
+      maxPageSize: 100,
+    });
+    const statusFilter = data?.status ?? "all";
+    const search = sanitizePostgrestSearch(data?.search);
+
+    let query = supabaseAdmin
+      .from("payments")
+      .select(
+        "id, created_at, amount_ugx, phone, reference, provider_reference, status, failure_reason, user_id, plan_id, profiles(full_name, email), subscription_plans(name)",
+        { count: "exact" },
+      )
+      .order("created_at", { ascending: false });
+
+    if (statusFilter === "successful") {
+      query = query.in("status", ["successful", "completed"]);
+    } else if (statusFilter !== "all") {
+      query = query.eq("status", statusFilter);
+    }
+
+    if (search) {
+      const pat = `%${search}%`;
+      query = query.or(
+        `reference.ilike.${pat},provider_reference.ilike.${pat},phone.ilike.${pat}`,
+      );
+    }
+
+    const [pageRes, confirmedRevenueUgx] = await Promise.all([
+      query.range(from, to),
+      adminStatsCache.getOrLoad(
+        "payments:confirmed-total:v1",
+        async () => {
+          const confirmed = await fetchProjectedRowsBatched<{ amount_ugx: number | null }>(
+            (f, t) =>
+              supabaseAdmin
+                .from("payments")
+                .select("amount_ugx")
+                .in("status", ["successful", "completed"])
+                .range(f, t),
+          );
+          return confirmed.reduce((sum, row) => sum + Number(row.amount_ugx ?? 0), 0);
+        },
+        { ttlMs: 20_000, staleTtlMs: 40_000, allowDistributed: false },
+      ),
+    ]);
+
+    if (pageRes.error) throw new Error(pageRes.error.message);
+
+    const rows = pageRes.data ?? [];
+    const paged = buildPaginatedResult(rows, pageRes.count ?? rows.length, page, pageSize);
+
+    return {
+      ...paged,
+      confirmedRevenueUgx,
+    };
+  });
+
+const AdminMoviesQueryInput = z
+  .object({
+    page: z.number().int().min(1).optional(),
+    pageSize: z.number().int().min(5).max(100).optional(),
+    search: z.string().max(120).optional(),
+    status: z.enum(["all", "published", "draft", "featured"]).optional(),
+  })
+  .optional();
+
+export const getAdminMoviesFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminMoviesQueryInput>) =>
+    AdminMoviesQueryInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
     const { requireAdminAccess } = await import("./admin-auth.server");
     await requireAdminAccess(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data, error } = await supabaseAdmin
-      .from("payments")
-      .select("*, profiles(full_name, email), subscription_plans(name)")
-      .order("created_at", { ascending: false })
-      .limit(200);
+    const { page, pageSize, from, to } = normalizePagination(data?.page, data?.pageSize, {
+      defaultPageSize: 25,
+      maxPageSize: 100,
+    });
+    const search = sanitizePostgrestSearch(data?.search);
+    const statusFilter = data?.status ?? "all";
+
+    let query = supabaseAdmin
+      .from("movies")
+      .select(
+        "id, title, slug, description, release_year, duration_minutes, age_rating, rating, cast_members, director, poster_url, backdrop_url, trailer_url, qualities, is_featured, published, view_count, created_at, movie_genres(genre_id), movie_categories(category_id)",
+        { count: "exact" },
+      )
+      .order("created_at", { ascending: false });
+
+    if (statusFilter === "published") query = query.eq("published", true);
+    else if (statusFilter === "draft") query = query.eq("published", false);
+    else if (statusFilter === "featured") query = query.eq("is_featured", true);
+
+    if (search) {
+      const pat = `%${search}%`;
+      query = query.or(`title.ilike.${pat},slug.ilike.${pat},director.ilike.${pat}`);
+    }
+
+    const { data: movies, count, error } = await query.range(from, to);
     if (error) throw new Error(error.message);
-    return data ?? [];
+
+    const pageMovies = movies ?? [];
+    const movieIds = pageMovies.map((m) => m.id);
+    const mediaByMovieId: Record<
+      string,
+      {
+        video_path: string | null;
+        video_url: string | null;
+        bunny_video_id: string | null;
+        bunny_status: string | null;
+        bunny_encode_progress: number | null;
+        bunny_duration_seconds: number | null;
+        bunny_thumbnail_url: string | null;
+        subtitle_url: string | null;
+        subtitle_label: string | null;
+        yocinema_movie_id: string | null;
+      }
+    > = {};
+
+    if (movieIds.length > 0) {
+      const { data: sources } = await supabaseAdmin
+        .from("media_sources")
+        .select(
+          "movie_id, video_path, video_url, bunny_video_id, bunny_status, bunny_encode_progress, bunny_duration_seconds, bunny_thumbnail_url, subtitle_url, subtitle_label, yocinema_movie_id",
+        )
+        .in("movie_id", movieIds);
+      for (const s of sources ?? []) {
+        if (s.movie_id) {
+          mediaByMovieId[s.movie_id] = {
+            video_path: s.video_path,
+            video_url: s.video_url,
+            bunny_video_id: s.bunny_video_id,
+            bunny_status: s.bunny_status,
+            bunny_encode_progress: s.bunny_encode_progress,
+            bunny_duration_seconds: s.bunny_duration_seconds,
+            bunny_thumbnail_url: s.bunny_thumbnail_url,
+            subtitle_url: s.subtitle_url,
+            subtitle_label: s.subtitle_label,
+            yocinema_movie_id: s.yocinema_movie_id,
+          };
+        }
+      }
+    }
+
+    const items = pageMovies.map((m) => {
+      const mGenres = (m as unknown as { movie_genres?: Array<{ genre_id: string }> }).movie_genres ?? [];
+      const mCats =
+        (m as unknown as { movie_categories?: Array<{ category_id: string }> }).movie_categories ??
+        [];
+      return {
+        id: m.id,
+        title: m.title,
+        slug: m.slug,
+        description: m.description ?? "",
+        release_year: m.release_year,
+        duration_minutes: m.duration_minutes,
+        age_rating: m.age_rating,
+        rating: m.rating,
+        cast_members: m.cast_members ?? [],
+        director: m.director ?? "",
+        poster_url: m.poster_url ?? "",
+        backdrop_url: m.backdrop_url ?? "",
+        trailer_url: m.trailer_url ?? "",
+        qualities: m.qualities ?? [],
+        is_featured: Boolean(m.is_featured),
+        published: Boolean(m.published),
+        view_count: Number(m.view_count ?? 0),
+        created_at: m.created_at,
+        genreIds: mGenres.map((g) => g.genre_id),
+        categoryIds: mCats.map((c) => c.category_id),
+        mediaSource: mediaByMovieId[m.id] ?? null,
+      };
+    });
+
+    return buildPaginatedResult(items, count ?? items.length, page, pageSize);
+  });
+
+const AdminSeriesQueryInput = z
+  .object({
+    page: z.number().int().min(1).optional(),
+    pageSize: z.number().int().min(5).max(100).optional(),
+    search: z.string().max(120).optional(),
+  })
+  .optional();
+
+export const getAdminSeriesFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminSeriesQueryInput>) =>
+    AdminSeriesQueryInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { page, pageSize, from, to } = normalizePagination(data?.page, data?.pageSize, {
+      defaultPageSize: 20,
+      maxPageSize: 100,
+    });
+    const search = sanitizePostgrestSearch(data?.search);
+
+    let query = supabaseAdmin
+      .from("series")
+      .select(
+        "id, title, slug, description, release_year, age_rating, rating, genre, cast_members, poster_url, backdrop_url, trailer_url, is_featured, created_at",
+        { count: "exact" },
+      )
+      .order("created_at", { ascending: false });
+
+    if (search) {
+      const pat = `%${search}%`;
+      query = query.or(`title.ilike.${pat},slug.ilike.${pat},genre.ilike.${pat}`);
+    }
+
+    const { data: rows, count, error } = await query.range(from, to);
+    if (error) throw new Error(error.message);
+
+    const pageSeries = rows ?? [];
+    const seriesIds = pageSeries.map((s) => s.id);
+    const epCountBySeries = new Map<string, number>();
+
+    if (seriesIds.length > 0) {
+      const { data: epRows } = await supabaseAdmin
+        .from("episodes")
+        .select("series_id")
+        .in("series_id", seriesIds);
+      for (const ep of epRows ?? []) {
+        if (ep.series_id) {
+          epCountBySeries.set(ep.series_id, (epCountBySeries.get(ep.series_id) ?? 0) + 1);
+        }
+      }
+    }
+
+    const items = pageSeries.map((s) => ({
+      ...s,
+      episode_count: epCountBySeries.get(s.id) ?? 0,
+    }));
+
+    return buildPaginatedResult(items, count ?? items.length, page, pageSize);
+  });
+
+const AdminSeriesEpisodesInput = z.object({
+  seriesId: z.string().uuid(),
+});
+
+export const getAdminSeriesEpisodesFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminSeriesEpisodesInput>) =>
+    AdminSeriesEpisodesInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: episodes, error } = await supabaseAdmin
+      .from("episodes")
+      .select("id, series_id, season_number, episode_number, title, description, duration_minutes, thumbnail_url")
+      .eq("series_id", data.seriesId)
+      .order("season_number")
+      .order("episode_number");
+    if (error) throw new Error(error.message);
+
+    const rows = episodes ?? [];
+    const epIds = rows.map((e) => e.id);
+    const mediaByEpId: Record<
+      string,
+      {
+        video_path: string | null;
+        video_url: string | null;
+        bunny_video_id: string | null;
+        bunny_status: string | null;
+        bunny_encode_progress: number | null;
+        bunny_duration_seconds: number | null;
+        bunny_thumbnail_url: string | null;
+      }
+    > = {};
+
+    if (epIds.length > 0) {
+      const { data: sources } = await supabaseAdmin
+        .from("media_sources")
+        .select(
+          "episode_id, video_path, video_url, bunny_video_id, bunny_status, bunny_encode_progress, bunny_duration_seconds, bunny_thumbnail_url",
+        )
+        .in("episode_id", epIds);
+      for (const s of sources ?? []) {
+        if (s.episode_id) {
+          mediaByEpId[s.episode_id] = {
+            video_path: s.video_path,
+            video_url: s.video_url,
+            bunny_video_id: s.bunny_video_id,
+            bunny_status: s.bunny_status,
+            bunny_encode_progress: s.bunny_encode_progress,
+            bunny_duration_seconds: s.bunny_duration_seconds,
+            bunny_thumbnail_url: s.bunny_thumbnail_url,
+          };
+        }
+      }
+    }
+
+    return rows.map((e) => ({
+      ...e,
+      mediaSource: mediaByEpId[e.id] ?? null,
+    }));
   });
 
 export const getAdminPlansFn = createServerFn({ method: "GET" })
@@ -211,6 +742,9 @@ export const saveAdminPlanFn = createServerFn({ method: "POST" })
       : await supabaseAdmin.from("subscription_plans").insert(row).select("id").single();
     if (res.error) throw new Error(res.error.message);
 
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
+
     await logAdminAction({
       actor,
       action: id ? "admin.plan.update" : "admin.plan.create",
@@ -233,6 +767,9 @@ export const deleteAdminPlanFn = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { error } = await supabaseAdmin.from("subscription_plans").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
+
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
 
     await logAdminAction({
       actor,
@@ -400,28 +937,32 @@ export const saveAdminMovieFn = createServerFn({ method: "POST" })
     if (res.error) throw new Error(res.error.message);
     const id = res.data.id;
 
-    await supabaseAdmin.from("movie_genres").delete().eq("movie_id", id);
-    if (data.genreIds.length) {
-      await supabaseAdmin
-        .from("movie_genres")
-        .insert(data.genreIds.map((genre_id) => ({ movie_id: id, genre_id })));
-    }
-    await supabaseAdmin.from("movie_categories").delete().eq("movie_id", id);
-    if (data.categoryIds.length) {
-      await supabaseAdmin
-        .from("movie_categories")
-        .insert(data.categoryIds.map((category_id) => ({ movie_id: id, category_id })));
-    }
-    const { data: existing } = await supabaseAdmin
-      .from("media_sources")
-      .select("id")
-      .eq("movie_id", id)
-      .maybeSingle();
     const mediaPatch = cleanMediaSourcePatch(data.mediaSource);
-    const r2 = existing
-      ? await supabaseAdmin.from("media_sources").update(mediaPatch).eq("id", existing.id)
-      : await supabaseAdmin.from("media_sources").insert({ movie_id: id, ...mediaPatch });
+    const [, , existingMediaRes] = await Promise.all([
+      supabaseAdmin.from("movie_genres").delete().eq("movie_id", id),
+      supabaseAdmin.from("movie_categories").delete().eq("movie_id", id),
+      supabaseAdmin.from("media_sources").select("id").eq("movie_id", id).maybeSingle(),
+    ]);
+
+    const [, , r2] = await Promise.all([
+      data.genreIds.length
+        ? supabaseAdmin
+            .from("movie_genres")
+            .insert(data.genreIds.map((genre_id) => ({ movie_id: id, genre_id })))
+        : Promise.resolve({ error: null }),
+      data.categoryIds.length
+        ? supabaseAdmin
+            .from("movie_categories")
+            .insert(data.categoryIds.map((category_id) => ({ movie_id: id, category_id })))
+        : Promise.resolve({ error: null }),
+      existingMediaRes.data
+        ? supabaseAdmin.from("media_sources").update(mediaPatch).eq("id", existingMediaRes.data.id)
+        : supabaseAdmin.from("media_sources").insert({ movie_id: id, ...mediaPatch }),
+    ]);
     if (r2.error) throw new Error(r2.error.message);
+
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
 
     await logAdminAction({
       actor,
@@ -454,6 +995,9 @@ export const toggleAdminMovieFlagFn = createServerFn({ method: "POST" })
     const { error } = await supabaseAdmin.from("movies").update(patch).eq("id", data.id);
     if (error) throw new Error(error.message);
 
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
+
     await logAdminAction({
       actor,
       action: `admin.movie.toggle_${data.field}`,
@@ -474,6 +1018,9 @@ export const deleteAdminMovieFn = createServerFn({ method: "POST" })
 
     const { error } = await supabaseAdmin.from("movies").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
+
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
 
     await logAdminAction({
       actor,
@@ -601,6 +1148,9 @@ export const saveAdminSeriesFn = createServerFn({ method: "POST" })
       : await supabaseAdmin.from("series").insert(data.row).select("id").single();
     if (res.error) throw new Error(res.error.message);
 
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
+
     await logAdminAction({
       actor,
       action: data.id ? "admin.series.update" : "admin.series.create",
@@ -621,6 +1171,9 @@ export const deleteAdminSeriesFn = createServerFn({ method: "POST" })
 
     const { error } = await supabaseAdmin.from("series").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
+
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
 
     await logAdminAction({
       actor,

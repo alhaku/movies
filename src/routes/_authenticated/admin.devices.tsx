@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { memo, useEffect, useState, type FormEvent } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import {
@@ -30,6 +30,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ms/PageHeader";
+import { AdminPagination } from "@/components/ms/admin/AdminPagination";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 
 export const Route = createFileRoute("/_authenticated/admin/devices")({
   head: () => ({ meta: [{ title: "Device Management — Admin — MovieStream" }] }),
@@ -42,14 +44,28 @@ function AdminDevicesPage() {
   const manageFn = useServerFn(adminManageDeviceFn);
   const updateLimitFn = useServerFn(updateMaxDevicesSettingFn);
 
-  const query = useQuery<AdminDevicesDashboardData>({
-    queryKey: ["admin-devices"],
-    queryFn: () => loadData(),
-  });
-
   const [maxDevicesInput, setMaxDevicesInput] = useState("3");
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "revoked" | "blocked">("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+
+  const query = useQuery<AdminDevicesDashboardData>({
+    queryKey: ["admin-devices", page, pageSize, statusFilter, debouncedSearch],
+    queryFn: () =>
+      loadData({
+        data: {
+          page,
+          pageSize,
+          status: statusFilter,
+          search: debouncedSearch || undefined,
+        },
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
 
   useEffect(() => {
     if (query.data?.settings) {
@@ -91,20 +107,7 @@ function AdminDevicesPage() {
     onError: (err: Error) => toast.error(err.message),
   });
 
-  const filteredDevices = useMemo(() => {
-    const rows = query.data?.devices ?? [];
-    const q = search.trim().toLowerCase();
-    return rows.filter((d) => {
-      if (statusFilter !== "all" && d.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        d.userName.toLowerCase().includes(q) ||
-        d.userEmail.toLowerCase().includes(q) ||
-        d.deviceName.toLowerCase().includes(q) ||
-        d.deviceType.toLowerCase().includes(q)
-      );
-    });
-  }, [query.data?.devices, search, statusFilter]);
+  const filteredDevices = query.data?.devices ?? [];
 
   function onSaveLimit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -211,7 +214,7 @@ function AdminDevicesPage() {
       <Tabs defaultValue="devices">
         <TabsList className="mb-4">
           <TabsTrigger value="devices">
-            <MonitorSmartphone className="mr-1.5 size-4" />Registered Devices ({data.devices.length})
+            <MonitorSmartphone className="mr-1.5 size-4" />Registered Devices ({data.total.toLocaleString()})
           </TabsTrigger>
           <TabsTrigger value="history">
             <History className="mr-1.5 size-4" />Registration History ({data.events.length})
@@ -228,7 +231,10 @@ function AdminDevicesPage() {
                   id="dev-search"
                   placeholder="User email, name, device name, or OS…"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
                   className="bg-background pl-9"
                 />
               </div>
@@ -238,7 +244,10 @@ function AdminDevicesPage() {
               <select
                 id="dev-status"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value as "all" | "active" | "revoked" | "blocked");
+                  setPage(1);
+                }}
                 className="h-10 rounded-md border border-input bg-background px-3 text-sm"
               >
                 <option value="all">All statuses</option>
@@ -249,7 +258,8 @@ function AdminDevicesPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-border bg-surface">
+          <div className="overflow-hidden rounded-2xl border border-border bg-surface">
+            <div className="overflow-x-auto">
             <table className="w-full min-w-[820px] text-sm">
               <thead className="bg-background/70 text-left text-xs uppercase text-muted-foreground">
                 <tr>
@@ -371,6 +381,20 @@ function AdminDevicesPage() {
                 )}
               </tbody>
             </table>
+            </div>
+            <AdminPagination
+              page={data.page}
+              pageSize={pageSize}
+              total={data.total}
+              totalPages={data.totalPages}
+              isFetching={query.isFetching}
+              onPageChange={setPage}
+              onPageSizeChange={(n) => {
+                setPageSize(n);
+                setPage(1);
+              }}
+              itemLabel="devices"
+            />
           </div>
         </TabsContent>
 
@@ -421,7 +445,7 @@ function AdminDevicesPage() {
   );
 }
 
-function StatTile({
+const StatTile = memo(function StatTile({
   icon: Icon,
   label,
   value,
@@ -441,4 +465,4 @@ function StatTile({
       <p className={`mt-2 font-display text-2xl sm:text-3xl ${accent}`}>{value}</p>
     </div>
   );
-}
+});

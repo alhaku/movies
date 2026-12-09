@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState, type FormEvent } from "react";
+import { memo, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -36,12 +36,14 @@ import {
   type PromoCodeRecord,
 } from "@/lib/promo-rules";
 import { formatDateTime } from "@/lib/format";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ms/PageHeader";
+import { AdminPagination } from "@/components/ms/admin/AdminPagination";
 
 export const Route = createFileRoute("/_authenticated/admin/promo-codes")({
   head: () => ({ meta: [{ title: "Promo Codes — Admin — MovieStream" }] }),
@@ -117,15 +119,23 @@ function AdminPromoCodesPage() {
   const query = useQuery<AdminPromoDashboardData>({
     queryKey: ["admin-promo-codes"],
     queryFn: () => loadDashboard(),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
   });
 
   // Active tab & filters
   const [activeTab, setActiveTab] = useState("codes");
   const [codeSearch, setCodeSearch] = useState("");
+  const debouncedCodeSearch = useDebouncedValue(codeSearch, 200);
   const [codeStatusFilter, setCodeStatusFilter] = useState("all");
   const [redemptionSearch, setRedemptionSearch] = useState("");
+  const debouncedRedemptionSearch = useDebouncedValue(redemptionSearch, 200);
   const [redemptionCodeFilter, setRedemptionCodeFilter] = useState("all");
   const [redemptionStatusFilter, setRedemptionStatusFilter] = useState("all");
+  const [redemptionPage, setRedemptionPage] = useState(1);
+  const [redemptionPageSize, setRedemptionPageSize] = useState(25);
+  const [attemptsPage, setAttemptsPage] = useState(1);
+  const [attemptsPageSize, setAttemptsPageSize] = useState(25);
 
   // Create/Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -235,11 +245,18 @@ function AdminPromoCodesPage() {
   });
 
   const data = query.data;
-  const nowMs = Date.now();
+  const nowMs = useMemo(
+    () => (query.dataUpdatedAt > 0 ? query.dataUpdatedAt : Date.now()),
+    [query.dataUpdatedAt],
+  );
+
+  useEffect(() => {
+    setRedemptionPage(1);
+  }, [debouncedRedemptionSearch, redemptionCodeFilter, redemptionStatusFilter, redemptionPageSize]);
 
   const filteredCodes = useMemo(() => {
     const list = data?.promoCodes ?? [];
-    const q = codeSearch.trim().toLowerCase();
+    const q = debouncedCodeSearch.trim().toLowerCase();
     return list.filter((p) => {
       const isExpired = Boolean(
         p.expiration_date && Number.isFinite(new Date(p.expiration_date).getTime()) && new Date(p.expiration_date).getTime() <= nowMs,
@@ -254,11 +271,11 @@ function AdminPromoCodesPage() {
         formatBenefitSummary(p).toLowerCase().includes(q)
       );
     });
-  }, [data?.promoCodes, codeSearch, codeStatusFilter, nowMs]);
+  }, [data?.promoCodes, debouncedCodeSearch, codeStatusFilter, nowMs]);
 
   const filteredRedemptions = useMemo(() => {
     const list = data?.redemptions ?? [];
-    const q = redemptionSearch.trim().toLowerCase();
+    const q = debouncedRedemptionSearch.trim().toLowerCase();
     return list.filter((r) => {
       if (redemptionCodeFilter !== "all" && r.promo_code_text !== redemptionCodeFilter) return false;
       if (redemptionStatusFilter !== "all" && r.effective_status !== redemptionStatusFilter) return false;
@@ -270,7 +287,23 @@ function AdminPromoCodesPage() {
         r.user_id.toLowerCase().includes(q)
       );
     });
-  }, [data?.redemptions, redemptionSearch, redemptionCodeFilter, redemptionStatusFilter]);
+  }, [data?.redemptions, debouncedRedemptionSearch, redemptionCodeFilter, redemptionStatusFilter]);
+
+  const redemptionTotalPages = Math.max(1, Math.ceil(filteredRedemptions.length / redemptionPageSize));
+  const pagedRedemptions = useMemo(() => {
+    const start = (redemptionPage - 1) * redemptionPageSize;
+    return filteredRedemptions.slice(start, start + redemptionPageSize);
+  }, [filteredRedemptions, redemptionPage, redemptionPageSize]);
+
+  const failedAttemptsList = useMemo(
+    () => data?.failedAttempts ?? [],
+    [data?.failedAttempts],
+  );
+  const attemptsTotalPages = Math.max(1, Math.ceil(failedAttemptsList.length / attemptsPageSize));
+  const pagedAttempts = useMemo(() => {
+    const start = (attemptsPage - 1) * attemptsPageSize;
+    return failedAttemptsList.slice(start, start + attemptsPageSize);
+  }, [failedAttemptsList, attemptsPage, attemptsPageSize]);
 
   const distinctRedemptionCodes = useMemo(() => {
     const set = new Set<string>();
@@ -615,14 +648,14 @@ function AdminPromoCodesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredRedemptions.length === 0 ? (
+                {pagedRedemptions.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="p-8 text-center text-muted-foreground">
                       No promo code redemptions found.
                     </td>
                   </tr>
                 ) : (
-                  filteredRedemptions.map((r) => (
+                  pagedRedemptions.map((r) => (
                     <tr key={r.id} className="hover:bg-background/30">
                       <td className="p-3.5">
                         <div className="font-medium text-foreground">{r.user_email || "—"}</div>
@@ -671,9 +704,21 @@ function AdminPromoCodesPage() {
               </tbody>
             </table>
           </div>
+          <AdminPagination
+            page={redemptionPage}
+            pageSize={redemptionPageSize}
+            total={filteredRedemptions.length}
+            totalPages={redemptionTotalPages}
+            onPageChange={setRedemptionPage}
+            onPageSizeChange={(size) => {
+              setRedemptionPageSize(size);
+              setRedemptionPage(1);
+            }}
+            itemLabel="redemptions"
+          />
         </TabsContent>
 
-        <TabsContent value="attempts">
+        <TabsContent value="attempts" className="space-y-4">
           <div className="overflow-x-auto rounded-2xl border border-border bg-surface">
             <table className="w-full min-w-[680px] text-sm">
               <thead className="border-b border-border bg-background/50 text-left text-xs uppercase tracking-wider text-muted-foreground">
@@ -686,14 +731,14 @@ function AdminPromoCodesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {(data?.failedAttempts ?? []).length === 0 ? (
+                {pagedAttempts.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="p-8 text-center text-muted-foreground">
                       No failed redemption attempts logged yet.
                     </td>
                   </tr>
                 ) : (
-                  data!.failedAttempts.map((a) => (
+                  pagedAttempts.map((a) => (
                     <tr key={a.id} className="hover:bg-background/30">
                       <td className="whitespace-nowrap p-3.5 text-xs text-muted-foreground">
                         {formatDateTime(a.created_at)}
@@ -712,6 +757,18 @@ function AdminPromoCodesPage() {
               </tbody>
             </table>
           </div>
+          <AdminPagination
+            page={attemptsPage}
+            pageSize={attemptsPageSize}
+            total={failedAttemptsList.length}
+            totalPages={attemptsTotalPages}
+            onPageChange={setAttemptsPage}
+            onPageSizeChange={(size) => {
+              setAttemptsPageSize(size);
+              setAttemptsPage(1);
+            }}
+            itemLabel="attempts"
+          />
         </TabsContent>
       </Tabs>
 
@@ -1006,7 +1063,7 @@ function AdminPromoCodesPage() {
   );
 }
 
-function StatCard({
+const StatCard = memo(function StatCard({
   label,
   value,
   icon: Icon,
@@ -1036,9 +1093,9 @@ function StatCard({
       <p className="mt-2 font-display text-3xl leading-none text-foreground">{value}</p>
     </div>
   );
-}
+});
 
-function RedemptionStatusBadge({ status }: { status: string }) {
+const RedemptionStatusBadge = memo(function RedemptionStatusBadge({ status }: { status: string }) {
   const cls =
     status === "active"
       ? "bg-success/15 text-success"
@@ -1052,4 +1109,4 @@ function RedemptionStatusBadge({ status }: { status: string }) {
       {status}
     </span>
   );
-}
+});

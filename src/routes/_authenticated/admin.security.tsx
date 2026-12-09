@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -20,7 +20,9 @@ import {
   type AdminSecurityEventItem,
 } from "@/lib/admin.functions";
 import { formatDateTime } from "@/lib/format";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { Spinner } from "@/components/ms/PageHeader";
+import { AdminPagination } from "@/components/ms/admin/AdminPagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,12 +109,18 @@ function AdminSecurityEventsPage() {
   const unlockAccountFn = useServerFn(unlockAdminAccountLockoutFn);
   const [filter, setFilter] = useState<EventFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebouncedValue(searchQuery, 200);
+  const [eventsPage, setEventsPage] = useState(1);
+  const [eventsPageSize, setEventsPageSize] = useState(25);
   const [unlockingEmail, setUnlockingEmail] = useState<string | null>(null);
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ["admin-security-events"],
     queryFn: () => fetchSecurity(),
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
     refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
 
   const unlockMutation = useMutation({
@@ -132,9 +140,13 @@ function AdminSecurityEventsPage() {
     },
   });
 
+  useEffect(() => {
+    setEventsPage(1);
+  }, [filter, debouncedSearch, eventsPageSize]);
+
   const filteredEvents = useMemo(() => {
     const list = data?.events ?? [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return list.filter((ev) => {
       if (!matchesFilter(ev, filter)) return false;
       if (!q) return true;
@@ -146,7 +158,13 @@ function AdminSecurityEventsPage() {
         ev.reason.toLowerCase().includes(q)
       );
     });
-  }, [data?.events, filter, searchQuery]);
+  }, [data?.events, filter, debouncedSearch]);
+
+  const eventsTotalPages = Math.max(1, Math.ceil(filteredEvents.length / eventsPageSize));
+  const pagedEvents = useMemo(() => {
+    const start = (eventsPage - 1) * eventsPageSize;
+    return filteredEvents.slice(start, start + eventsPageSize);
+  }, [filteredEvents, eventsPage, eventsPageSize]);
 
   if (isLoading || !data) return <Spinner />;
 
@@ -405,7 +423,7 @@ function AdminSecurityEventsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredEvents.map((ev) => (
+                {pagedEvents.map((ev) => (
                   <tr key={ev.id} className="border-t border-border align-top">
                     <td className="py-2.5 pr-3 whitespace-nowrap text-muted-foreground">
                       {formatDateTime(ev.createdAt)}
@@ -440,6 +458,20 @@ function AdminSecurityEventsPage() {
             </table>
           </div>
         )}
+        <div className="mt-4">
+          <AdminPagination
+            page={eventsPage}
+            pageSize={eventsPageSize}
+            total={filteredEvents.length}
+            totalPages={eventsTotalPages}
+            onPageChange={setEventsPage}
+            onPageSizeChange={(size) => {
+              setEventsPageSize(size);
+              setEventsPage(1);
+            }}
+            itemLabel="events"
+          />
+        </div>
       </div>
     </div>
   );

@@ -111,12 +111,24 @@ export const revokeCurrentDeviceOnLogoutFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-/** Admin: view all users' devices, registration history, and max-device limit setting. */
+/** Admin: view paginated users' devices, registration history, and max-device limit setting. */
 export const getAdminDevicesDataFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }): Promise<AdminDevicesDashboardData> => {
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        page: z.number().int().min(1).optional(),
+        pageSize: z.number().int().min(5).max(100).optional(),
+        status: z.enum(["all", "active", "revoked", "blocked"]).optional(),
+        search: z.string().max(120).optional(),
+        includeEvents: z.boolean().optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ context, data }): Promise<AdminDevicesDashboardData> => {
     await assertAdmin(context);
-    return getAdminDevicesDataServer();
+    return getAdminDevicesDataServer(data);
   });
 
 /** Admin: remove, revoke, temporarily block, or unblock a user's device. */

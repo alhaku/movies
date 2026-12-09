@@ -626,20 +626,43 @@ export const syncLiveChannelsNowFn = createServerFn({ method: "POST" })
 /** Admin: full Munowatch dashboard analytics, auto-sync status, endpoints diagnostics, and logs. */
 export const getMunowatchAdminDashboard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        forceRefresh: z.boolean().optional(),
+        includeDiagnostics: z.boolean().optional(),
+      })
+      .optional()
+      .parse(d),
+  )
+  .handler(async ({ context, data }) => {
     await assertAdmin(context);
+    const { adminStatsCache } = await import("./cache.server");
     const { fetchMunowatchDiagnostics } = await import("./munowatch.server");
     const { ensureMunowatchBaseUrlLoaded, ensureMunowatchScheduler, getMunowatchAnalytics } =
       await import("./munowatch-sync.server");
     ensureMunowatchScheduler();
     await ensureMunowatchBaseUrlLoaded();
 
-    const [analytics, diagnostics] = await Promise.all([
-      getMunowatchAnalytics(),
-      fetchMunowatchDiagnostics(),
-    ]);
+    const includeDiagnostics = data?.includeDiagnostics ?? true;
+    const cacheKey = `munowatch:admin-dashboard:${includeDiagnostics ? "full" : "lite"}`;
+    if (data?.forceRefresh) {
+      adminStatsCache.invalidate(cacheKey);
+    }
 
-    return { analytics, diagnostics };
+    return adminStatsCache.getOrLoad(
+      cacheKey,
+      async () => {
+        const [analytics, diagnostics] = await Promise.all([
+          getMunowatchAnalytics(),
+          includeDiagnostics
+            ? fetchMunowatchDiagnostics()
+            : Promise.resolve(null),
+        ]);
+        return { analytics, diagnostics };
+      },
+      { ttlMs: 30_000, staleTtlMs: 60_000, allowDistributed: false },
+    );
   });
 
 /** Admin: update or reset the Munowatch upstream proxy base URL and test live connectivity. */

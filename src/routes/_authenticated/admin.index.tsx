@@ -1,19 +1,20 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { lazy, memo, Suspense } from "react";
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import { Clapperboard, DollarSign, Globe, Radio, RefreshCw, Shield, ShieldAlert, UserCheck, UserX, Users } from "lucide-react";
+  DollarSign,
+  Globe,
+  Radio,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+  UserCheck,
+  UserX,
+  Users,
+} from "lucide-react";
 import { getAdminOverviewFn } from "@/lib/admin.functions";
+import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
 import { getMunowatchAdminDashboard } from "@/lib/munowatch.functions";
 import { getYocinemaDashboard } from "@/lib/yocinema.functions";
 import { getAxisAdminDashboardFn } from "@/lib/yocinema-axis.functions";
@@ -21,9 +22,11 @@ import { formatDateTime, formatUGX } from "@/lib/format";
 import { Spinner } from "@/components/ms/PageHeader";
 import { Button } from "@/components/ui/button";
 
+const AdminOverviewCharts = lazy(() => import("@/components/ms/admin/AdminOverviewCharts"));
+
 export const Route = createFileRoute("/_authenticated/admin/")({ component: Overview });
 
-function Stat({
+const Stat = memo(function Stat({
   label,
   value,
   icon: Icon,
@@ -41,6 +44,18 @@ function Stat({
       <p className="mt-2 truncate font-display text-3xl sm:text-4xl">{value}</p>
     </div>
   );
+});
+
+function ChartsSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="h-[316px] animate-pulse rounded-2xl border border-border bg-surface" />
+        <div className="h-[316px] animate-pulse rounded-2xl border border-border bg-surface" />
+      </div>
+      <div className="h-[336px] animate-pulse rounded-2xl border border-border bg-surface" />
+    </div>
+  );
 }
 
 function Overview() {
@@ -48,30 +63,42 @@ function Overview() {
   const fetchYo = useServerFn(getYocinemaDashboard);
   const fetchAxis = useServerFn(getAxisAdminDashboardFn);
   const fetchMuno = useServerFn(getMunowatchAdminDashboard);
-  const yo = useQuery({ queryKey: ["admin-yocinema"], queryFn: () => fetchYo() });
+
+  // Skip querying disconnected YoCinema/Axis APIs on Overview to avoid 11+ redundant DB/probe calls
+  const yo = useQuery({
+    queryKey: ["admin-yocinema"],
+    queryFn: () => fetchYo(),
+    enabled: !HIDE_YOCINEMA_CATALOG,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
   const axis = useQuery({
     queryKey: ["admin-non-translated"],
     queryFn: () => fetchAxis(),
-    staleTime: 30_000,
+    enabled: !HIDE_YOCINEMA_CATALOG,
+    staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
-  const muno = useQuery({ queryKey: ["admin-munowatch"], queryFn: () => fetchMuno() });
+  const muno = useQuery({
+    queryKey: ["admin-munowatch-overview"],
+    queryFn: () => fetchMuno({ data: { includeDiagnostics: false } }),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
   const { data, isLoading } = useQuery({
     queryKey: ["admin-stats"],
     queryFn: () => fetchOverview(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
+
   if (isLoading || !data) return <Spinner />;
-  const tip = {
-    contentStyle: {
-      background: "var(--popover)",
-      border: "1px solid var(--border)",
-      borderRadius: 8,
-    },
-  };
+
   const lastLog = yo.data?.logs?.[0] as
     | { finished_at?: string | null; status?: string }
     | undefined;
   const munoAnalytics = muno.data?.analytics;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
@@ -85,7 +112,7 @@ function Overview() {
           {munoAnalytics && (
             <div className="flex w-full flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs sm:w-auto sm:gap-3 sm:px-4 sm:text-sm">
               <span
-                className={`size-2.5 shrink-0 rounded-full ${muno.data?.diagnostics?.reachable ? "bg-success" : "bg-warning"}`}
+                className={`size-2.5 shrink-0 rounded-full ${munoAnalytics.scheduler?.enabled ? "bg-success" : "bg-warning"}`}
               />
               <span className="min-w-0 flex-1 break-words">
                 Munowatch: {munoAnalytics.totals.munowatchMovies}m,{" "}
@@ -141,62 +168,9 @@ function Overview() {
         <Stat label="Expired subscriptions" value={data.expired} icon={UserX} />
         <Stat label="Total revenue" value={formatUGX(data.revenue)} icon={DollarSign} />
       </div>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
-          <h2 className="mb-4 text-xl sm:text-2xl">Revenue · last 14 days</h2>
-          <ResponsiveContainer width="100%" height={240}>
-            <LineChart data={data.days}>
-              <CartesianGrid stroke="var(--border)" />
-              <XAxis dataKey="day" stroke="var(--muted-foreground)" fontSize={11} />
-              <YAxis width={48} stroke="var(--muted-foreground)" fontSize={11} />
-              <Tooltip {...tip} />
-              <Line
-                type="monotone"
-                dataKey="revenue"
-                stroke="var(--primary)"
-                strokeWidth={3}
-                dot={false}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-        <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
-          <h2 className="mb-4 text-xl sm:text-2xl">New sign-ups</h2>
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart data={data.days}>
-              <CartesianGrid stroke="var(--border)" />
-              <XAxis dataKey="day" stroke="var(--muted-foreground)" fontSize={11} />
-              <YAxis
-                width={32}
-                allowDecimals={false}
-                stroke="var(--muted-foreground)"
-                fontSize={11}
-              />
-              <Tooltip {...tip} />
-              <Bar dataKey="signups" fill="var(--chart-2)" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-      <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
-        <h2 className="mb-4 flex items-center gap-2 text-xl sm:text-2xl">
-          <Clapperboard className="size-5 text-primary" /> Most watched
-        </h2>
-        <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={data.top} layout="vertical">
-            <XAxis type="number" stroke="var(--muted-foreground)" fontSize={11} />
-            <YAxis
-              type="category"
-              dataKey="title"
-              width={96}
-              stroke="var(--muted-foreground)"
-              fontSize={11}
-            />
-            <Tooltip {...tip} />
-            <Bar dataKey="view_count" fill="var(--primary)" radius={[0, 4, 4, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      <Suspense fallback={<ChartsSkeleton />}>
+        <AdminOverviewCharts days={data.days} topMovies={data.top} />
+      </Suspense>
       <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5">
         <h2 className="mb-4 flex items-center gap-2 text-xl sm:text-2xl">
           <Shield className="size-5 text-primary" /> Recent admin audit log

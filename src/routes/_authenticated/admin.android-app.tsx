@@ -223,6 +223,8 @@ function AdminAndroidAppPage() {
   const query = useQuery({
     queryKey: ["admin", "android-app"],
     queryFn: () => getAdminAndroidAppData(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
   const releases = useMemo(() => query.data?.releases ?? [], [query.data?.releases]);

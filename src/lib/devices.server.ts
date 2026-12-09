@@ -858,10 +858,29 @@ export type AdminDevicesDashboardData = {
     revokedDevices: number;
   };
   devices: AdminDeviceView[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
   events: Array<DeviceEventRow & { userEmail: string; actorEmail: string }>;
 };
 
-export async function getAdminDevicesDataServer(): Promise<AdminDevicesDashboardData> {
+export async function getAdminDevicesDataServer(params?: {
+  page?: number | undefined;
+  pageSize?: number | undefined;
+  status?: "all" | "active" | "revoked" | "blocked" | undefined;
+  search?: string | undefined;
+  includeEvents?: boolean | undefined;
+}): Promise<AdminDevicesDashboardData> {
+  const { buildPaginatedResult, normalizePagination, sanitizePostgrestSearch } =
+    await import("./admin-pagination");
+  const { page, pageSize, from, to } = normalizePagination(params?.page, params?.pageSize, {
+    defaultPageSize: 25,
+    maxPageSize: 100,
+  });
+
   const ready = await ensureDeviceSchema();
   if (!ready && !_tablesAvailable) {
     return {
@@ -870,32 +889,96 @@ export async function getAdminDevicesDataServer(): Promise<AdminDevicesDashboard
       settings: { ...DEFAULT_DEVICE_SETTINGS },
       stats: { totalActiveDevices: 0, usersAtLimit: 0, blockedDevices: 0, revokedDevices: 0 },
       devices: [],
+      total: 0,
+      page,
+      pageSize,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPrevPage: false,
       events: [],
     };
   }
 
   const admin = await getAdminClient();
-  const [settings, devicesRes, eventsRes, profilesRes] = await Promise.all([
-    getDeviceSettings(),
-    admin.from("user_devices").select("*").order("last_active_at", { ascending: false }).limit(2000),
-    admin.from("device_events").select("*").order("created_at", { ascending: false }).limit(200),
-    admin.from("profiles").select("id, full_name, email").limit(5000),
-  ]);
+  const statusFilter = params?.status ?? "all";
+  const search = sanitizePostgrestSearch(params?.search);
+  const includeEvents = params?.includeEvents ?? true;
 
-  const profilesById = new Map<string, { full_name?: string | null; email?: string | null }>();
-  for (const p of (profilesRes.data ?? []) as Array<{ id: string; full_name?: string | null; email?: string | null }>) {
-    profilesById.set(p.id, { full_name: p.full_name ?? null, email: p.email ?? null });
+  let matchedUserIds: string[] | null = null;
+  if (search) {
+    const pat = `%${search}%`;
+    const { data: matchedProfiles } = await admin
+      .from("profiles")
+      .select("id")
+      .or(`full_name.ilike.${pat},email.ilike.${pat}`)
+      .limit(300);
+    matchedUserIds = (matchedProfiles ?? []).map((p: { id: string }) => p.id);
   }
 
+  let devicesQuery = admin
+    .from("user_devices")
+    .select(
+      "id, user_id, device_name, device_type, platform, user_agent, ip_hint, status, blocked_until, block_reason, registered_at, last_active_at, revoked_at",
+      { count: "exact" },
+    )
+    .order("last_active_at", { ascending: false });
+
+  if (statusFilter !== "all") {
+    devicesQuery = devicesQuery.eq("status", statusFilter);
+  }
+  if (search) {
+    const pat = `%${search}%`;
+    if (matchedUserIds && matchedUserIds.length > 0) {
+      devicesQuery = devicesQuery.or(
+        `device_name.ilike.${pat},device_type.ilike.${pat},user_id.in.(${matchedUserIds.slice(0, 200).join(",")})`,
+      );
+    } else {
+      devicesQuery = devicesQuery.or(`device_name.ilike.${pat},device_type.ilike.${pat}`);
+    }
+  }
+
+  const [settings, devicesRes, statsRes, eventsRes] = await Promise.all([
+    getDeviceSettings(),
+    devicesQuery.range(from, to),
+    admin.from("user_devices").select("user_id, status, blocked_until").limit(10_000),
+    includeEvents
+      ? admin.from("device_events").select("*").order("created_at", { ascending: false }).limit(80)
+      : Promise.resolve({ data: [] }),
+  ]);
+
   const rows = (devicesRes.data ?? []) as UserDeviceRow[];
+  const rawEvents = (eventsRes.data ?? []) as DeviceEventRow[];
+
+  // Fetch profiles ONLY for user IDs present in this page + events (never 5,000 unrelated rows)
+  const neededUserIds = new Set<string>();
+  for (const r of rows) neededUserIds.add(r.user_id);
+  for (const ev of rawEvents) {
+    if (ev.user_id) neededUserIds.add(ev.user_id);
+    if (ev.actor_user_id) neededUserIds.add(ev.actor_user_id);
+  }
+
+  const profilesById = new Map<string, { full_name?: string | null; email?: string | null }>();
+  if (neededUserIds.size > 0) {
+    const { data: profs } = await admin
+      .from("profiles")
+      .select("id, full_name, email")
+      .in("id", [...neededUserIds].slice(0, 400));
+    for (const p of (profs ?? []) as Array<{
+      id: string;
+      full_name?: string | null;
+      email?: string | null;
+    }>) {
+      profilesById.set(p.id, { full_name: p.full_name ?? null, email: p.email ?? null });
+    }
+  }
+
   const now = new Date();
   const activeCountByUser = new Map<string, number>();
   let totalActiveDevices = 0;
   let blockedDevices = 0;
   let revokedDevices = 0;
 
-  const devices: AdminDeviceView[] = rows.map((row) => {
-    const prof = profilesById.get(row.user_id);
+  for (const row of (statsRes.data ?? []) as Array<Pick<UserDeviceRow, "user_id" | "status" | "blocked_until">>) {
     if (row.status === "active") {
       totalActiveDevices += 1;
       activeCountByUser.set(row.user_id, (activeCountByUser.get(row.user_id) ?? 0) + 1);
@@ -904,6 +987,15 @@ export async function getAdminDevicesDataServer(): Promise<AdminDevicesDashboard
     } else if (row.status === "revoked") {
       revokedDevices += 1;
     }
+  }
+
+  let usersAtLimit = 0;
+  for (const count of activeCountByUser.values()) {
+    if (count >= settings.max_devices_per_user) usersAtLimit += 1;
+  }
+
+  const devices: AdminDeviceView[] = rows.map((row) => {
+    const prof = profilesById.get(row.user_id);
     return {
       id: row.id,
       userId: row.user_id,
@@ -922,18 +1014,15 @@ export async function getAdminDevicesDataServer(): Promise<AdminDevicesDashboard
     };
   });
 
-  let usersAtLimit = 0;
-  for (const count of activeCountByUser.values()) {
-    if (count >= settings.max_devices_per_user) usersAtLimit += 1;
-  }
-
-  const events = ((eventsRes.data ?? []) as DeviceEventRow[]).map((ev) => ({
+  const events = rawEvents.map((ev) => ({
     ...ev,
     userEmail: profilesById.get(ev.user_id)?.email?.trim() || ev.user_id.slice(0, 8),
     actorEmail: ev.actor_user_id
       ? profilesById.get(ev.actor_user_id)?.email?.trim() || ev.actor_user_id.slice(0, 8)
       : "",
   }));
+
+  const paged = buildPaginatedResult(devices, devicesRes.count ?? devices.length, page, pageSize);
 
   return {
     tablesReady: true,
@@ -945,7 +1034,13 @@ export async function getAdminDevicesDataServer(): Promise<AdminDevicesDashboard
       blockedDevices,
       revokedDevices,
     },
-    devices,
+    devices: paged.items,
+    total: paged.total,
+    page: paged.page,
+    pageSize: paged.pageSize,
+    totalPages: paged.totalPages,
+    hasNextPage: paged.hasNextPage,
+    hasPrevPage: paged.hasPrevPage,
     events,
   };
 }

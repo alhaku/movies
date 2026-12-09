@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState, type FormEvent } from "react";
+import { memo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { deleteAdminPlanFn, getAdminPlansFn, saveAdminPlanFn } from "@/lib/admin.functions";
@@ -42,7 +42,17 @@ function readForm(e: FormEvent<HTMLFormElement>) {
   };
 }
 
-function PlanForm({ plan, onSubmit, onDelete, submitLabel }: { plan?: Plan; onSubmit: (e: FormEvent<HTMLFormElement>) => void; onDelete?: () => void; submitLabel: string }) {
+const PlanForm = memo(function PlanForm({
+  plan,
+  onSubmit,
+  onDelete,
+  submitLabel,
+}: {
+  plan?: Plan;
+  onSubmit: (e: FormEvent<HTMLFormElement>) => void;
+  onDelete?: () => void;
+  submitLabel: string;
+}) {
   const d = daysToDuration(plan?.duration_days ?? 30);
   return (
     <form onSubmit={onSubmit} className="min-w-0 space-y-3 rounded-2xl border border-border bg-surface p-4 sm:p-5">
@@ -67,7 +77,7 @@ function PlanForm({ plan, onSubmit, onDelete, submitLabel }: { plan?: Plan; onSu
       </div>
     </form>
   );
-}
+});
 
 function AdminPlans() {
   const qc = useQueryClient();
@@ -79,6 +89,8 @@ function AdminPlans() {
   const { data: plans = [], isLoading } = useQuery({
     queryKey: ["admin-plans"],
     queryFn: () => fetchPlans(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["admin-plans"] });

@@ -1,17 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import {
   deleteAdminEpisodeFn,
   deleteAdminSeriesFn,
+  getAdminSeriesEpisodesFn,
+  getAdminSeriesFn,
   saveAdminEpisodeFn,
   saveAdminSeriesFn,
 } from "@/lib/admin.functions";
-import { invalidateCatalogClientAndServer, seriesListQuery } from "@/lib/catalog";
+import { invalidateCatalogClientAndServer } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,13 +30,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { ArtworkField, VideoFields } from "@/components/ms/admin/UploadField";
 import {
   buildMediaSourcePayload,
   hydrateVideoValueFromMediaSource,
   type VideoValue,
 } from "@/lib/bunny-admin-helpers";
 import { Spinner } from "@/components/ms/PageHeader";
+import { AdminPagination } from "@/components/ms/admin/AdminPagination";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+
+const LazyArtworkField = lazy(() =>
+  import("@/components/ms/admin/UploadField").then((m) => ({ default: m.ArtworkField })),
+);
+const LazyVideoFields = lazy(() =>
+  import("@/components/ms/admin/UploadField").then((m) => ({ default: m.VideoFields })),
+);
 
 export const Route = createFileRoute("/_authenticated/admin/series")({ component: AdminSeries });
 
@@ -81,31 +90,51 @@ const emptyEpisodeVideo: VideoValue = {
 
 function AdminSeries() {
   const qc = useQueryClient();
+  const fetchSeries = useServerFn(getAdminSeriesFn);
+  const fetchEpisodes = useServerFn(getAdminSeriesEpisodesFn);
   const saveSeriesServer = useServerFn(saveAdminSeriesFn);
   const deleteSeriesServer = useServerFn(deleteAdminSeriesFn);
   const saveEpisodeServer = useServerFn(saveAdminEpisodeFn);
   const deleteEpisodeServer = useServerFn(deleteAdminEpisodeFn);
-  const { data: list = [], isLoading } = useQuery(seriesListQuery());
+
+  const [q, setQ] = useState("");
+  const debouncedQ = useDebouncedValue(q, 250);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+
+  const seriesRes = useQuery({
+    queryKey: ["admin-series", page, pageSize, debouncedQ],
+    queryFn: () =>
+      fetchSeries({
+        data: {
+          page,
+          pageSize,
+          search: debouncedQ || undefined,
+        },
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const list = seriesRes.data?.items ?? [];
   const [sel, setSel] = useState<string | null>(null);
   const [sf, setSf] = useState<SForm | null>(null);
   const [ef, setEf] = useState<EForm | null>(null);
+
   const episodes = useQuery({
     queryKey: ["admin-episodes", sel],
     enabled: !!sel,
-    queryFn: async () =>
-      (
-        await supabase
-          .from("episodes")
-          .select("*")
-          .eq("series_id", sel!)
-          .order("season_number")
-          .order("episode_number")
-      ).data ?? [],
+    queryFn: () => fetchEpisodes({ data: { seriesId: sel! } }),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
   });
-  const refresh = () => {
-    void invalidateCatalogClientAndServer(qc);
+
+  const refresh = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: ["admin-series"] });
     void qc.invalidateQueries({ queryKey: ["admin-episodes"] });
-  };
+    void invalidateCatalogClientAndServer(qc);
+  }, [qc]);
 
   const saveSeries = useMutation({
     mutationFn: async (f: SForm) => {
@@ -202,11 +231,18 @@ function AdminSeries() {
 
   const selected = list.find((s) => s.id === sel);
 
-  async function editEp(e: NonNullable<typeof episodes.data>[number]) {
-    const { data: src } = await supabase.from("media_sources").select("*").eq("episode_id", e.id).maybeSingle();
+  function editEp(e: NonNullable<typeof episodes.data>[number]) {
+    const src = e.mediaSource;
     setEf({
-      ...e,
-      video: hydrateVideoValueFromMediaSource(src, selected?.yocinema_id),
+      id: e.id,
+      series_id: e.series_id,
+      season_number: e.season_number,
+      episode_number: e.episode_number,
+      title: e.title,
+      description: e.description ?? "",
+      duration_minutes: e.duration_minutes,
+      thumbnail_url: e.thumbnail_url ?? "",
+      video: hydrateVideoValueFromMediaSource(src, null),
       bunnyStatus: src?.bunny_status ?? undefined,
       bunnyThumb: src?.bunny_thumbnail_url ?? null,
       bunnyDuration: src?.bunny_duration_seconds ?? undefined,
@@ -217,31 +253,43 @@ function AdminSeries() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl sm:text-5xl">Series</h1>
-        <Button
-          variant="hero"
-          onClick={() =>
-            setSf({
-              title: "",
-              description: "",
-              release_year: new Date().getFullYear(),
-              age_rating: "PG-13",
-              rating: 7,
-              genre: "Drama",
-              cast: "",
-              poster_url: "",
-              backdrop_url: "",
-              trailer_url: "",
-              is_featured: false,
-            })
-          }
-        >
-          <Plus /> Add series
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            placeholder="Search series…"
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setPage(1);
+            }}
+            className="w-full bg-surface sm:w-52"
+          />
+          <Button
+            variant="hero"
+            onClick={() =>
+              setSf({
+                title: "",
+                description: "",
+                release_year: new Date().getFullYear(),
+                age_rating: "PG-13",
+                rating: 7,
+                genre: "Drama",
+                cast: "",
+                poster_url: "",
+                backdrop_url: "",
+                trailer_url: "",
+                is_featured: false,
+              })
+            }
+          >
+            <Plus /> Add series
+          </Button>
+        </div>
       </div>
-      {isLoading ? (
+
+      {seriesRes.isLoading ? (
         <Spinner />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
+        <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
           <div className="min-w-0 space-y-2">
             {list.map((s) => (
               <button
@@ -251,14 +299,44 @@ function AdminSeries() {
                   sel === s.id ? "border-primary bg-accent" : "border-border bg-surface"
                 }`}
               >
-                <img src={s.poster_url} alt="" className="h-14 w-10 shrink-0 rounded object-cover" />
+                {s.poster_url ? (
+                  <img
+                    src={s.poster_url}
+                    alt=""
+                    width={40}
+                    height={56}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-14 w-10 shrink-0 rounded bg-muted object-cover"
+                  />
+                ) : (
+                  <div className="h-14 w-10 shrink-0 rounded bg-muted" />
+                )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{s.title}</p>
-                  <p className="text-xs text-muted-foreground">{s.episodes?.length ?? 0} episodes</p>
+                  <p className="text-xs text-muted-foreground">{s.episode_count} episodes</p>
                 </div>
               </button>
             ))}
-            {list.length === 0 && <p className="text-sm text-muted-foreground">No series yet.</p>}
+            {list.length === 0 && <p className="text-sm text-muted-foreground">No series found.</p>}
+            {(seriesRes.data?.total ?? 0) > 0 && (
+              <div className="overflow-hidden rounded-xl border border-border">
+                <AdminPagination
+                  page={seriesRes.data?.page ?? page}
+                  pageSize={pageSize}
+                  total={seriesRes.data?.total ?? 0}
+                  totalPages={seriesRes.data?.totalPages ?? 1}
+                  isFetching={seriesRes.isFetching}
+                  onPageChange={setPage}
+                  onPageSizeChange={(n) => {
+                    setPageSize(n);
+                    setPage(1);
+                  }}
+                  pageSizeOptions={[10, 20, 50]}
+                  itemLabel="series"
+                />
+              </div>
+            )}
           </div>
           <div className="min-w-0">
             {!selected ? (
@@ -276,16 +354,16 @@ function AdminSeries() {
                       setSf({
                         id: selected.id,
                         title: selected.title,
-                        description: selected.description,
+                        description: selected.description ?? "",
                         release_year: selected.release_year,
                         age_rating: selected.age_rating,
                         rating: Number(selected.rating),
                         genre: selected.genre,
-                        cast: selected.cast_members.join(", "),
-                        poster_url: selected.poster_url,
-                        backdrop_url: selected.backdrop_url,
-                        trailer_url: selected.trailer_url,
-                        is_featured: selected.is_featured,
+                        cast: (selected.cast_members ?? []).join(", "),
+                        poster_url: selected.poster_url ?? "",
+                        backdrop_url: selected.backdrop_url ?? "",
+                        trailer_url: selected.trailer_url ?? "",
+                        is_featured: Boolean(selected.is_featured),
                       })
                     }
                   >
@@ -318,33 +396,37 @@ function AdminSeries() {
                     <Plus /> Add episode
                   </Button>
                 </div>
-                <div className="divide-y divide-border rounded-xl border border-border">
-                  {(episodes.data ?? []).map((e) => (
-                    <div key={e.id} className="flex flex-wrap items-center gap-2 p-3 text-sm sm:flex-nowrap sm:gap-3">
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground sm:w-16 sm:text-sm">
-                        S{e.season_number} E{e.episode_number}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate font-semibold">{e.title}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{e.duration_minutes}m</span>
-                      <div className="flex shrink-0 items-center">
-                        <Button size="icon" variant="ghost" onClick={() => editEp(e)} aria-label="Edit episode">
-                          <Pencil />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => setPendingDelete({ kind: "episode", id: e.id, title: e.title })}
-                          aria-label="Delete episode"
-                        >
-                          <Trash2 className="text-destructive" />
-                        </Button>
+                {episodes.isLoading ? (
+                  <Spinner />
+                ) : (
+                  <div className="divide-y divide-border rounded-xl border border-border">
+                    {(episodes.data ?? []).map((e) => (
+                      <div key={e.id} className="flex flex-wrap items-center gap-2 p-3 text-sm sm:flex-nowrap sm:gap-3">
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground sm:w-16 sm:text-sm">
+                          S{e.season_number} E{e.episode_number}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-semibold">{e.title}</span>
+                        <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{e.duration_minutes}m</span>
+                        <div className="flex shrink-0 items-center">
+                          <Button size="icon" variant="ghost" onClick={() => editEp(e)} aria-label="Edit episode">
+                            <Pencil />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => setPendingDelete({ kind: "episode", id: e.id, title: e.title })}
+                            aria-label="Delete episode"
+                          >
+                            <Trash2 className="text-destructive" />
+                          </Button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                  {episodes.data?.length === 0 && (
-                    <p className="p-6 text-center text-muted-foreground">No episodes yet.</p>
-                  )}
-                </div>
+                    ))}
+                    {episodes.data?.length === 0 && (
+                      <p className="p-6 text-center text-muted-foreground">No episodes yet.</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -382,139 +464,143 @@ function AdminSeries() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <Dialog open={!!sf} onOpenChange={(o) => !o && setSf(null)}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="font-display text-3xl">{sf?.id ? "Edit series" : "Add series"}</DialogTitle>
-          </DialogHeader>
-          {sf && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                saveSeries.mutate(sf);
-              }}
-              className="grid gap-3 md:grid-cols-2"
-            >
-              <div className="space-y-1.5 md:col-span-2">
-                <Label>Title</Label>
-                <Input required value={sf.title} onChange={(e) => setSf({ ...sf, title: e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5 md:col-span-2">
-                <Label>Description</Label>
-                <Textarea value={sf.description} onChange={(e) => setSf({ ...sf, description: e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Year</Label>
-                <Input type="number" value={sf.release_year} onChange={(e) => setSf({ ...sf, release_year: +e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Genre</Label>
-                <Input value={sf.genre} onChange={(e) => setSf({ ...sf, genre: e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Age rating</Label>
-                <Input value={sf.age_rating} onChange={(e) => setSf({ ...sf, age_rating: e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Rating</Label>
-                <Input type="number" step="0.1" value={sf.rating} onChange={(e) => setSf({ ...sf, rating: +e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5 md:col-span-2">
-                <Label>Cast (comma separated)</Label>
-                <Input value={sf.cast} onChange={(e) => setSf({ ...sf, cast: e.target.value })} className="bg-background" />
-              </div>
-              <ArtworkField label="Poster" value={sf.poster_url} onChange={(v) => setSf({ ...sf, poster_url: v })} />
-              <ArtworkField label="Background" value={sf.backdrop_url} onChange={(v) => setSf({ ...sf, backdrop_url: v })} />
-              <div className="space-y-1.5 md:col-span-2">
-                <Label>Trailer URL</Label>
-                <Input value={sf.trailer_url} onChange={(e) => setSf({ ...sf, trailer_url: e.target.value })} className="bg-background" />
-              </div>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={sf.is_featured} onCheckedChange={(v) => setSf({ ...sf, is_featured: v })} /> Featured
-              </label>
-              <div className="flex justify-end gap-2 md:col-span-2">
-                <Button type="button" variant="ghost" onClick={() => setSf(null)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="hero">
-                  Save
-                </Button>
-              </div>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      {sf && (
+        <Dialog open={!!sf} onOpenChange={(o) => !o && setSf(null)}>
+          <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="font-display text-3xl">{sf?.id ? "Edit series" : "Add series"}</DialogTitle>
+            </DialogHeader>
+            <Suspense fallback={<Spinner />}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveSeries.mutate(sf);
+                }}
+                className="grid gap-3 md:grid-cols-2"
+              >
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label>Title</Label>
+                  <Input required value={sf.title} onChange={(e) => setSf({ ...sf, title: e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label>Description</Label>
+                  <Textarea value={sf.description} onChange={(e) => setSf({ ...sf, description: e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Year</Label>
+                  <Input type="number" value={sf.release_year} onChange={(e) => setSf({ ...sf, release_year: +e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Genre</Label>
+                  <Input value={sf.genre} onChange={(e) => setSf({ ...sf, genre: e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Age rating</Label>
+                  <Input value={sf.age_rating} onChange={(e) => setSf({ ...sf, age_rating: e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Rating</Label>
+                  <Input type="number" step="0.1" value={sf.rating} onChange={(e) => setSf({ ...sf, rating: +e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label>Cast (comma separated)</Label>
+                  <Input value={sf.cast} onChange={(e) => setSf({ ...sf, cast: e.target.value })} className="bg-background" />
+                </div>
+                <LazyArtworkField label="Poster" value={sf.poster_url} onChange={(v) => setSf({ ...sf, poster_url: v })} />
+                <LazyArtworkField label="Background" value={sf.backdrop_url} onChange={(v) => setSf({ ...sf, backdrop_url: v })} />
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label>Trailer URL</Label>
+                  <Input value={sf.trailer_url} onChange={(e) => setSf({ ...sf, trailer_url: e.target.value })} className="bg-background" />
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <Switch checked={sf.is_featured} onCheckedChange={(v) => setSf({ ...sf, is_featured: v })} /> Featured
+                </label>
+                <div className="flex justify-end gap-2 md:col-span-2">
+                  <Button type="button" variant="ghost" onClick={() => setSf(null)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="hero">
+                    Save
+                  </Button>
+                </div>
+              </form>
+            </Suspense>
+          </DialogContent>
+        </Dialog>
+      )}
 
-      <Dialog open={!!ef} onOpenChange={(o) => !o && setEf(null)}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="font-display text-3xl">{ef?.id ? "Edit episode" : "Add episode"}</DialogTitle>
-          </DialogHeader>
-          {ef && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                saveEp.mutate(ef);
-              }}
-              className="grid gap-3 md:grid-cols-3"
-            >
-              <div className="space-y-1.5">
-                <Label>Season</Label>
-                <Input type="number" min={1} value={ef.season_number} onChange={(e) => setEf({ ...ef, season_number: +e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Episode</Label>
-                <Input type="number" min={1} value={ef.episode_number} onChange={(e) => setEf({ ...ef, episode_number: +e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Duration (min)</Label>
-                <Input type="number" value={ef.duration_minutes} onChange={(e) => setEf({ ...ef, duration_minutes: +e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5 md:col-span-3">
-                <Label>Title</Label>
-                <Input required value={ef.title} onChange={(e) => setEf({ ...ef, title: e.target.value })} className="bg-background" />
-              </div>
-              <div className="space-y-1.5 md:col-span-3">
-                <Label>Description</Label>
-                <Textarea value={ef.description} onChange={(e) => setEf({ ...ef, description: e.target.value })} className="bg-background" />
-              </div>
-              <div className="md:col-span-3">
-                <ArtworkField label="Thumbnail" value={ef.thumbnail_url} onChange={(v) => setEf({ ...ef, thumbnail_url: v })} />
-              </div>
-              <div className="md:col-span-3">
-                <VideoFields
-                  value={ef.video}
-                  title={selected ? `${selected.title} S${ef.season_number}E${ef.episode_number} ${ef.title}` : ef.title}
-                  onChange={(v) => setEf({ ...ef, video: v })}
-                  onBunnyReady={(s) =>
-                    setEf(
-                      (p) =>
-                        p && {
-                          ...p,
-                          bunnyStatus: s.status,
-                          bunnyThumb: s.thumbnailUrl,
-                          bunnyDuration: s.durationSeconds,
-                          duration_minutes: s.durationSeconds
-                            ? Math.max(1, Math.round(s.durationSeconds / 60))
-                            : p.duration_minutes,
-                          thumbnail_url: p.thumbnail_url || s.thumbnailUrl || "",
-                        },
-                    )
-                  }
-                />
-              </div>
-              <div className="flex justify-end gap-2 md:col-span-3">
-                <Button type="button" variant="ghost" onClick={() => setEf(null)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="hero" disabled={saveEp.isPending}>
-                  {saveEp.isPending ? "Saving…" : "Save episode"}
-                </Button>
-              </div>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      {ef && (
+        <Dialog open={!!ef} onOpenChange={(o) => !o && setEf(null)}>
+          <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="font-display text-3xl">{ef?.id ? "Edit episode" : "Add episode"}</DialogTitle>
+            </DialogHeader>
+            <Suspense fallback={<Spinner />}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveEp.mutate(ef);
+                }}
+                className="grid gap-3 md:grid-cols-3"
+              >
+                <div className="space-y-1.5">
+                  <Label>Season</Label>
+                  <Input type="number" min={1} value={ef.season_number} onChange={(e) => setEf({ ...ef, season_number: +e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Episode</Label>
+                  <Input type="number" min={1} value={ef.episode_number} onChange={(e) => setEf({ ...ef, episode_number: +e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Duration (min)</Label>
+                  <Input type="number" value={ef.duration_minutes} onChange={(e) => setEf({ ...ef, duration_minutes: +e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5 md:col-span-3">
+                  <Label>Title</Label>
+                  <Input required value={ef.title} onChange={(e) => setEf({ ...ef, title: e.target.value })} className="bg-background" />
+                </div>
+                <div className="space-y-1.5 md:col-span-3">
+                  <Label>Description</Label>
+                  <Textarea value={ef.description} onChange={(e) => setEf({ ...ef, description: e.target.value })} className="bg-background" />
+                </div>
+                <div className="md:col-span-3">
+                  <LazyArtworkField label="Thumbnail" value={ef.thumbnail_url} onChange={(v) => setEf({ ...ef, thumbnail_url: v })} />
+                </div>
+                <div className="md:col-span-3">
+                  <LazyVideoFields
+                    value={ef.video}
+                    title={selected ? `${selected.title} S${ef.season_number}E${ef.episode_number} ${ef.title}` : ef.title}
+                    onChange={(v) => setEf({ ...ef, video: v })}
+                    onBunnyReady={(s) =>
+                      setEf(
+                        (p) =>
+                          p && {
+                            ...p,
+                            bunnyStatus: s.status,
+                            bunnyThumb: s.thumbnailUrl,
+                            bunnyDuration: s.durationSeconds,
+                            duration_minutes: s.durationSeconds
+                              ? Math.max(1, Math.round(s.durationSeconds / 60))
+                              : p.duration_minutes,
+                            thumbnail_url: p.thumbnail_url || s.thumbnailUrl || "",
+                          },
+                      )
+                    }
+                  />
+                </div>
+                <div className="flex justify-end gap-2 md:col-span-3">
+                  <Button type="button" variant="ghost" onClick={() => setEf(null)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="hero" disabled={saveEp.isPending}>
+                    {saveEp.isPending ? "Saving…" : "Save episode"}
+                  </Button>
+                </div>
+              </form>
+            </Suspense>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

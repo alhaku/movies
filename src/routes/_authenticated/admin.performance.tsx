@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Suspense, lazy, memo, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -16,20 +16,7 @@ import {
   Smartphone,
   Tablet,
   Trash2,
-  Zap,
 } from "lucide-react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,12 +27,25 @@ import {
   type PerfMetricsSnapshot,
 } from "@/lib/perf-monitor";
 import { isCloudflareImageResizingEnabled } from "@/lib/cdn";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import type {
   DeviceType,
   MetricAggregate,
   WebVitalName,
   WebVitalRating,
 } from "@/lib/vitals.server";
+
+const LazyPerformanceTrendAndMixCharts = lazy(() =>
+  import("@/components/ms/admin/AdminPerformanceCharts").then((m) => ({
+    default: m.PerformanceTrendAndMixCharts,
+  })),
+);
+
+const LazySlowestRoutesBarChart = lazy(() =>
+  import("@/components/ms/admin/AdminPerformanceCharts").then((m) => ({
+    default: m.SlowestRoutesBarChart,
+  })),
+);
 
 export const Route = createFileRoute("/_authenticated/admin/performance")({
   component: AdminPerformanceDashboard,
@@ -113,7 +113,7 @@ function statusLabel(status: WebVitalRating | "no-data"): string {
   }
 }
 
-function MetricCard({ metric }: { metric: MetricAggregate }) {
+const MetricCard = memo(function MetricCard({ metric }: { metric: MetricAggregate }) {
   const targetText =
     metric.name === "CLS"
       ? `Target <= ${metric.goodThreshold}`
@@ -170,20 +170,14 @@ function MetricCard({ metric }: { metric: MetricAggregate }) {
       </div>
     </div>
   );
-}
+});
 
-function AdminPerformanceDashboard() {
-  const qc = useQueryClient();
-  const [windowHours, setWindowHours] = useState<number>(24);
-  const [deviceType, setDeviceType] = useState<DeviceType | "all">("all");
-  const [routeQuery, setRouteQuery] = useState("");
-  const [culpritTab, setCulpritTab] = useState<"ALL" | "CLS" | "LCP" | "INP">("ALL");
+const CurrentSessionLiveCard = memo(function CurrentSessionLiveCard() {
   const [localSnapshot, setLocalSnapshot] = useState<PerfMetricsSnapshot | null>(null);
-  const [cfResizingActive, setCfResizingActive] = useState(false);
 
   useEffect(() => {
-    setCfResizingActive(isCloudflareImageResizingEnabled());
     const syncLocal = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const snap = getLocalPerformanceSnapshot();
       if (snap) setLocalSnapshot({ ...snap });
     };
@@ -192,17 +186,72 @@ function AdminPerformanceDashboard() {
     return () => window.clearInterval(timer);
   }, []);
 
+  return (
+    <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
+      <h2 className="flex items-center gap-2 text-lg sm:text-xl">
+        <Activity className="size-4 text-emerald-400" /> Current Session Live
+      </h2>
+      <p className="mt-0.5 text-xs text-muted-foreground">
+        Real-time Core Web Vitals measured in your active browser tab
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+        <div className="rounded-lg border border-border bg-background/50 p-2.5">
+          <span className="text-muted-foreground">LCP</span>
+          <p className="mt-0.5 font-semibold">
+            {formatVitalValue("LCP", localSnapshot?.lcpMs ?? null)}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-background/50 p-2.5">
+          <span className="text-muted-foreground">CLS</span>
+          <p className="mt-0.5 font-semibold">
+            {formatVitalValue("CLS", localSnapshot?.cls ?? 0)}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-background/50 p-2.5">
+          <span className="text-muted-foreground">INP</span>
+          <p className="mt-0.5 font-semibold">
+            {formatVitalValue("INP", localSnapshot?.inpMs ?? null)}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-background/50 p-2.5">
+          <span className="text-muted-foreground">TTFB</span>
+          <p className="mt-0.5 font-semibold">
+            {formatVitalValue("TTFB", localSnapshot?.ttfbMs ?? null)}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+function AdminPerformanceDashboard() {
+  const qc = useQueryClient();
+  const [windowHours, setWindowHours] = useState<number>(24);
+  const [deviceType, setDeviceType] = useState<DeviceType | "all">("all");
+  const [routeQuery, setRouteQuery] = useState("");
+  const debouncedRouteQuery = useDebouncedValue(routeQuery, 250);
+  const [culpritTab, setCulpritTab] = useState<"ALL" | "CLS" | "LCP" | "INP">("ALL");
+  const [cfResizingActive, setCfResizingActive] = useState(false);
+
+  useEffect(() => {
+    setCfResizingActive(isCloudflareImageResizingEnabled());
+  }, []);
+
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ["admin-web-vitals", windowHours, deviceType, routeQuery],
+    queryKey: ["admin-web-vitals", windowHours, deviceType, debouncedRouteQuery],
     queryFn: () =>
       getWebVitalsDashboardFn({
         data: {
           windowHours,
           deviceType,
-          routeQuery: routeQuery.trim() || undefined,
+          routeQuery: debouncedRouteQuery.trim() || undefined,
         },
       }),
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
     refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+    placeholderData: keepPreviousData,
   });
 
   const clearMutation = useMutation({
@@ -609,93 +658,23 @@ function AdminPerformanceDashboard() {
         )}
       </div>
 
-      {/* Charts Row */}
-      <div className="grid gap-4 lg:grid-cols-2 sm:gap-6">
-        <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xl sm:text-2xl">LCP &amp; INP Trend (p75 ms)</h2>
-              <p className="text-xs text-muted-foreground">
-                Real-user loading and click responsiveness across time buckets
-              </p>
-            </div>
-            <span className="text-xs text-muted-foreground">
-              {data?.totalSamples ?? 0} samples · {data?.uniqueRoutes ?? 0} routes
-            </span>
+      {/* Charts Row (Lazy-loaded Recharts) */}
+      <Suspense
+        fallback={
+          <div className="grid gap-4 lg:grid-cols-2 sm:gap-6">
+            <div className="h-[348px] animate-pulse rounded-2xl border border-border bg-surface p-4 sm:p-5" />
+            <div className="h-[348px] animate-pulse rounded-2xl border border-border bg-surface p-4 sm:p-5" />
           </div>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={data?.timeline ?? []}>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(220 14% 20%)" />
-                <XAxis dataKey="label" stroke="hsl(215 16% 65%)" fontSize={11} />
-                <YAxis stroke="hsl(215 16% 65%)" fontSize={11} />
-                <Tooltip
-                  contentStyle={{
-                    background: "hsl(220 16% 10%)",
-                    border: "1px solid hsl(220 14% 22%)",
-                    borderRadius: 10,
-                    fontSize: 12,
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Line
-                  type="monotone"
-                  dataKey="lcpP75"
-                  name="LCP p75 (ms)"
-                  stroke="hsl(357 92% 52%)"
-                  strokeWidth={2}
-                  connectNulls
-                  dot={{ r: 3 }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="inpP75"
-                  name="INP p75 (ms)"
-                  stroke="hsl(43 96% 56%)"
-                  strokeWidth={2}
-                  connectNulls
-                  dot={{ r: 3 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xl sm:text-2xl">Core Web Vitals Health Mix (%)</h2>
-              <p className="text-xs text-muted-foreground">
-                Share of real-user page loads rated Good vs Needs Work vs Poor
-              </p>
-            </div>
-            <span className="text-xs text-muted-foreground">
-              Store: {data?.storageBackend === "upstash" ? "Upstash Redis" : "Edge Memory"}
-            </span>
-          </div>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={distributionData} layout="vertical">
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(220 14% 20%)" />
-                <XAxis type="number" domain={[0, 100]} stroke="hsl(215 16% 65%)" fontSize={11} />
-                <YAxis type="category" dataKey="name" stroke="hsl(215 16% 65%)" fontSize={11} width={44} />
-                <Tooltip
-                  contentStyle={{
-                    background: "hsl(220 16% 10%)",
-                    border: "1px solid hsl(220 14% 22%)",
-                    borderRadius: 10,
-                    fontSize: 12,
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="Good" stackId="a" fill="#10b981" radius={[0, 0, 0, 0]} />
-                <Bar dataKey="Needs Work" stackId="a" fill="#f59e0b" />
-                <Bar dataKey="Poor" stackId="a" fill="#f43f5e" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </div>
+        }
+      >
+        <LazyPerformanceTrendAndMixCharts
+          timeline={data?.timeline ?? []}
+          distributionData={distributionData}
+          totalSamples={data?.totalSamples ?? 0}
+          uniqueRoutes={data?.uniqueRoutes ?? 0}
+          storageBackend={data?.storageBackend}
+        />
+      </Suspense>
 
       {/* Layout Shift & Lag Culprits Attribution Table */}
       <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
@@ -840,64 +819,15 @@ function AdminPerformanceDashboard() {
 
         {/* Route Comparison Bar + Live Local Browser Snapshot */}
         <div className="space-y-4">
-          <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
-            <h2 className="mb-3 flex items-center gap-2 text-lg sm:text-xl">
-              <Zap className="size-4 text-primary" /> Slowest Routes (LCP ms)
-            </h2>
-            <div className="h-44">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={routeChartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(220 14% 20%)" />
-                  <XAxis dataKey="path" stroke="hsl(215 16% 65%)" fontSize={10} />
-                  <YAxis stroke="hsl(215 16% 65%)" fontSize={10} />
-                  <Tooltip
-                    contentStyle={{
-                      background: "hsl(220 16% 10%)",
-                      border: "1px solid hsl(220 14% 22%)",
-                      borderRadius: 10,
-                      fontSize: 12,
-                    }}
-                  />
-                  <Bar dataKey="LCP" fill="hsl(357 92% 52%)" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+          <Suspense
+            fallback={
+              <div className="h-[244px] animate-pulse rounded-2xl border border-border bg-surface p-4 sm:p-5" />
+            }
+          >
+            <LazySlowestRoutesBarChart routeChartData={routeChartData} />
+          </Suspense>
 
-          <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
-            <h2 className="flex items-center gap-2 text-lg sm:text-xl">
-              <Activity className="size-4 text-emerald-400" /> Current Session Live
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Real-time Core Web Vitals measured in your active browser tab
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg border border-border bg-background/50 p-2.5">
-                <span className="text-muted-foreground">LCP</span>
-                <p className="mt-0.5 font-semibold">
-                  {formatVitalValue("LCP", localSnapshot?.lcpMs ?? null)}
-                </p>
-              </div>
-              <div className="rounded-lg border border-border bg-background/50 p-2.5">
-                <span className="text-muted-foreground">CLS</span>
-                <p className="mt-0.5 font-semibold">
-                  {formatVitalValue("CLS", localSnapshot?.cls ?? 0)}
-                </p>
-              </div>
-              <div className="rounded-lg border border-border bg-background/50 p-2.5">
-                <span className="text-muted-foreground">INP</span>
-                <p className="mt-0.5 font-semibold">
-                  {formatVitalValue("INP", localSnapshot?.inpMs ?? null)}
-                </p>
-              </div>
-              <div className="rounded-lg border border-border bg-background/50 p-2.5">
-                <span className="text-muted-foreground">TTFB</span>
-                <p className="mt-0.5 font-semibold">
-                  {formatVitalValue("TTFB", localSnapshot?.ttfbMs ?? null)}
-                </p>
-              </div>
-            </div>
-          </div>
+          <CurrentSessionLiveCard />
         </div>
       </div>
     </div>

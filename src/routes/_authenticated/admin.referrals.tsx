@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { memo, useEffect, useState, type FormEvent } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import {
@@ -22,6 +22,8 @@ import {
   adminUpdateReferralRewardFn,
   adminUpdateWithdrawalFn,
   getAdminReferralsDataFn,
+  getAdminReferralTransactionsFn,
+  getAdminReferralWithdrawalsFn,
   syncReferralSchemaFn,
   updateReferralSettingsFn,
 } from "@/lib/referrals.functions";
@@ -33,6 +35,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ms/PageHeader";
+import { AdminPagination } from "@/components/ms/admin/AdminPagination";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 
 export const Route = createFileRoute("/_authenticated/admin/referrals")({
   head: () => ({ meta: [{ title: "Referral Management — Admin — MovieStream" }] }),
@@ -42,14 +46,20 @@ export const Route = createFileRoute("/_authenticated/admin/referrals")({
 function AdminReferralsPage() {
   const qc = useQueryClient();
   const loadData = useServerFn(getAdminReferralsDataFn);
+  const loadTransactions = useServerFn(getAdminReferralTransactionsFn);
+  const loadWithdrawals = useServerFn(getAdminReferralWithdrawalsFn);
   const syncSchemaFn = useServerFn(syncReferralSchemaFn);
   const saveSettingsFn = useServerFn(updateReferralSettingsFn);
   const updateRewardFn = useServerFn(adminUpdateReferralRewardFn);
   const updateWithdrawalFn = useServerFn(adminUpdateWithdrawalFn);
 
+  const [activeTab, setActiveTab] = useState("analytics");
+
   const query = useQuery<AdminReferralsDashboardData>({
     queryKey: ["admin-referrals"],
-    queryFn: () => loadData(),
+    queryFn: () => loadData({ data: { includeLists: false } }),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
   });
 
   // Settings form state
@@ -63,11 +73,57 @@ function AdminReferralsPage() {
   const [campaignStart, setCampaignStart] = useState("");
   const [campaignEnd, setCampaignEnd] = useState("");
 
-  // Filters
+  // Paginated filters — Transactions
   const [txSearch, setTxSearch] = useState("");
-  const [txStatus, setTxStatus] = useState("all");
+  const debouncedTxSearch = useDebouncedValue(txSearch, 250);
+  const [txStatus, setTxStatus] = useState<"all" | "pending" | "approved" | "rejected" | "reversed">("all");
   const [txFromDate, setTxFromDate] = useState("");
-  const [withdrawalFilter, setWithdrawalFilter] = useState("all");
+  const [txPage, setTxPage] = useState(1);
+  const [txPageSize, setTxPageSize] = useState(25);
+
+  // Paginated filters — Withdrawals
+  const [withdrawalFilter, setWithdrawalFilter] = useState<
+    "all" | "pending" | "approved" | "processing" | "paid" | "rejected"
+  >("all");
+  const [wdSearch, setWdSearch] = useState("");
+  const debouncedWdSearch = useDebouncedValue(wdSearch, 250);
+  const [wdPage, setWdPage] = useState(1);
+  const [wdPageSize, setWdPageSize] = useState(25);
+
+  const txQuery = useQuery({
+    queryKey: ["admin-referrals-tx", txPage, txPageSize, txStatus, debouncedTxSearch, txFromDate],
+    queryFn: () =>
+      loadTransactions({
+        data: {
+          page: txPage,
+          pageSize: txPageSize,
+          status: txStatus,
+          search: debouncedTxSearch || undefined,
+          fromDate: txFromDate || undefined,
+        },
+      }),
+    enabled: Boolean(query.data?.tablesReady) && activeTab === "transactions",
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const wdQuery = useQuery({
+    queryKey: ["admin-referrals-wd", wdPage, wdPageSize, withdrawalFilter, debouncedWdSearch],
+    queryFn: () =>
+      loadWithdrawals({
+        data: {
+          page: wdPage,
+          pageSize: wdPageSize,
+          status: withdrawalFilter,
+          search: debouncedWdSearch || undefined,
+        },
+      }),
+    enabled: Boolean(query.data?.tablesReady) && activeTab === "withdrawals",
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
 
   // Inline withdrawal payout modal state
   const [activeWithdrawal, setActiveWithdrawal] = useState<AdminWithdrawalView | null>(null);
@@ -92,6 +148,12 @@ function AdminReferralsPage() {
     setCampaignEnd(s.campaign_end_date ? s.campaign_end_date.slice(0, 10) : "");
   }, [query.data?.settings]);
 
+  const invalidateAllReferrals = () => {
+    void qc.invalidateQueries({ queryKey: ["admin-referrals"] });
+    void qc.invalidateQueries({ queryKey: ["admin-referrals-tx"] });
+    void qc.invalidateQueries({ queryKey: ["admin-referrals-wd"] });
+  };
+
   const saveSettings = useMutation({
     mutationFn: () =>
       saveSettingsFn({
@@ -110,7 +172,7 @@ function AdminReferralsPage() {
       }),
     onSuccess: () => {
       toast.success("Referral settings saved! Changes apply immediately on Website and Android.");
-      qc.invalidateQueries({ queryKey: ["admin-referrals"] });
+      invalidateAllReferrals();
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -122,7 +184,7 @@ function AdminReferralsPage() {
       toast.success("Referral reward updated and logged.");
       setReverseRewardId(null);
       setReverseReason("");
-      qc.invalidateQueries({ queryKey: ["admin-referrals"] });
+      invalidateAllReferrals();
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -142,7 +204,7 @@ function AdminReferralsPage() {
             "Could not auto-sync Referral SQL. Copy the SQL below and run it in Supabase SQL Editor.",
         );
       }
-      qc.invalidateQueries({ queryKey: ["admin-referrals"] });
+      invalidateAllReferrals();
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -159,33 +221,13 @@ function AdminReferralsPage() {
       setActiveWithdrawal(null);
       setMomoReference("");
       setAdminNotes("");
-      qc.invalidateQueries({ queryKey: ["admin-referrals"] });
+      invalidateAllReferrals();
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
-  const filteredTransactions = useMemo(() => {
-    const rows = query.data?.transactions ?? [];
-    const q = txSearch.trim().toLowerCase();
-    return rows.filter((tx) => {
-      if (txStatus !== "all" && tx.status !== txStatus) return false;
-      if (txFromDate && tx.createdAt.slice(0, 10) < txFromDate) return false;
-      if (!q) return true;
-      return (
-        tx.referrerName.toLowerCase().includes(q) ||
-        tx.referrerEmail.toLowerCase().includes(q) ||
-        tx.referralCode.toLowerCase().includes(q) ||
-        tx.referredName.toLowerCase().includes(q) ||
-        tx.referredEmail.toLowerCase().includes(q)
-      );
-    });
-  }, [query.data?.transactions, txSearch, txStatus, txFromDate]);
-
-  const filteredWithdrawals = useMemo(() => {
-    const rows = query.data?.withdrawals ?? [];
-    if (withdrawalFilter === "all") return rows;
-    return rows.filter((w) => w.status === withdrawalFilter);
-  }, [query.data?.withdrawals, withdrawalFilter]);
+  const filteredTransactions = txQuery.data?.items ?? [];
+  const filteredWithdrawals = wdQuery.data?.items ?? [];
 
   function toggleQualifyingPlan(planId: string) {
     setQualifyingPlans((prev) =>
@@ -229,7 +271,7 @@ function AdminReferralsPage() {
             Manage UGX referral rewards, qualifying plans, anti-fraud reviews, and Mobile Money payouts across Web &amp; Android.
           </p>
         </div>
-        <Button variant="secondary" onClick={() => query.refetch()}>
+        <Button variant="secondary" onClick={invalidateAllReferrals}>
           <RefreshCw className="size-4" /> Refresh
         </Button>
       </div>
@@ -311,13 +353,17 @@ function AdminReferralsPage() {
         <KpiCard icon={Wallet} label="Withdrawals Paid" value={formatUGX(a.totalWithdrawalsPaidUgx)} accent="text-success" />
       </div>
 
-      <Tabs defaultValue="analytics">
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="mb-4 flex h-auto flex-wrap justify-start gap-1">
           <TabsTrigger value="analytics"><Award className="mr-1.5 size-4" />Analytics &amp; Top Referrers</TabsTrigger>
           <TabsTrigger value="settings"><Settings className="mr-1.5 size-4" />Referral Settings</TabsTrigger>
-          <TabsTrigger value="transactions"><Gift className="mr-1.5 size-4" />Transactions ({data.transactions.length})</TabsTrigger>
+          <TabsTrigger value="transactions">
+            <Gift className="mr-1.5 size-4" />Transactions
+            {txQuery.data ? ` (${txQuery.data.total.toLocaleString()})` : ""}
+          </TabsTrigger>
           <TabsTrigger value="withdrawals">
-            <Wallet className="mr-1.5 size-4" />Withdrawals ({data.withdrawals.filter((w) => w.status === "pending").length} pending)
+            <Wallet className="mr-1.5 size-4" />Withdrawals
+            {wdQuery.data ? ` (${wdQuery.data.total.toLocaleString()})` : ""}
           </TabsTrigger>
           <TabsTrigger value="audit"><History className="mr-1.5 size-4" />Audit Log</TabsTrigger>
         </TabsList>
@@ -497,7 +543,10 @@ function AdminReferralsPage() {
                   id="tx-search"
                   placeholder="Name, email, or referral code…"
                   value={txSearch}
-                  onChange={(e) => setTxSearch(e.target.value)}
+                  onChange={(e) => {
+                    setTxSearch(e.target.value);
+                    setTxPage(1);
+                  }}
                   className="bg-background pl-9"
                 />
               </div>
@@ -507,13 +556,17 @@ function AdminReferralsPage() {
               <select
                 id="tx-status"
                 value={txStatus}
-                onChange={(e) => setTxStatus(e.target.value)}
+                onChange={(e) => {
+                  setTxStatus(
+                    e.target.value as "all" | "pending" | "approved" | "rejected" | "reversed",
+                  );
+                  setTxPage(1);
+                }}
                 className="h-10 rounded-md border border-input bg-background px-3 text-sm"
               >
                 <option value="all">All statuses</option>
                 <option value="pending">Pending</option>
                 <option value="approved">Approved</option>
-                <option value="paid">Paid</option>
                 <option value="rejected">Rejected</option>
                 <option value="reversed">Reversed</option>
               </select>
@@ -524,7 +577,10 @@ function AdminReferralsPage() {
                 id="tx-date"
                 type="date"
                 value={txFromDate}
-                onChange={(e) => setTxFromDate(e.target.value)}
+                onChange={(e) => {
+                  setTxFromDate(e.target.value);
+                  setTxPage(1);
+                }}
                 className="bg-background"
               />
             </div>
@@ -561,111 +617,148 @@ function AdminReferralsPage() {
             </div>
           )}
 
-          <div className="overflow-x-auto rounded-2xl border border-border bg-surface">
-            <table className="w-full min-w-[780px] text-sm">
-              <thead className="bg-background/70 text-left text-xs uppercase text-muted-foreground">
-                <tr>
-                  <th className="p-3">Date</th>
-                  <th className="p-3">Referrer</th>
-                  <th className="p-3">Code</th>
-                  <th className="p-3">Referred Subscriber</th>
-                  <th className="p-3">Amount</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredTransactions.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground">
-                      No matching referral reward transactions found.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredTransactions.map((tx) => (
-                    <tr key={tx.id} className="border-t border-border">
-                      <td className="whitespace-nowrap p-3 text-xs text-muted-foreground">{formatDateTime(tx.createdAt)}</td>
-                      <td className="p-3">
-                        <p className="font-semibold">{tx.referrerName}</p>
-                        <p className="text-xs text-muted-foreground">{tx.referrerEmail}</p>
-                      </td>
-                      <td className="p-3 font-mono text-xs font-bold">{tx.referralCode || "—"}</td>
-                      <td className="p-3">
-                        <p className="font-medium">{tx.referredName}</p>
-                        <p className="text-xs text-muted-foreground">{tx.referredEmail}</p>
-                      </td>
-                      <td className="whitespace-nowrap p-3 font-semibold">{formatUGX(tx.amount)}</td>
-                      <td className="p-3">
-                        <span className="rounded-full bg-background px-2.5 py-0.5 text-xs font-semibold capitalize">
-                          {tx.status}
-                        </span>
-                        {tx.notes && <p className="mt-1 text-xs text-muted-foreground">{tx.notes}</p>}
-                      </td>
-                      <td className="whitespace-nowrap p-3 text-right">
-                        <div className="flex justify-end gap-1.5">
-                          {tx.status === "pending" && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={rewardMutation.isPending}
-                                onClick={() => rewardMutation.mutate({ rewardId: tx.id, action: "approve" })}
-                              >
-                                Approve
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                disabled={rewardMutation.isPending}
-                                onClick={() =>
-                                  rewardMutation.mutate({
-                                    rewardId: tx.id,
-                                    action: "reject",
-                                    reason: "Rejected during manual review",
-                                  })
-                                }
-                              >
-                                Reject
-                              </Button>
-                            </>
-                          )}
-                          {(tx.status === "approved" || tx.status === "paid") && (
-                            <Button
-                              size="sm"
-                              variant="destructive"
-                              onClick={() => {
-                                setReverseRewardId(tx.id);
-                                setReverseReason("");
-                              }}
-                            >
-                              Reverse
-                            </Button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+          <div className="overflow-hidden rounded-2xl border border-border bg-surface">
+            {txQuery.isLoading ? (
+              <div className="py-12">
+                <Spinner />
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[780px] text-sm">
+                    <thead className="bg-background/70 text-left text-xs uppercase text-muted-foreground">
+                      <tr>
+                        <th className="p-3">Date</th>
+                        <th className="p-3">Referrer</th>
+                        <th className="p-3">Code</th>
+                        <th className="p-3">Referred Subscriber</th>
+                        <th className="p-3">Amount</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredTransactions.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                            No matching referral reward transactions found.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTransactions.map((tx) => (
+                          <tr key={tx.id} className="border-t border-border">
+                            <td className="whitespace-nowrap p-3 text-xs text-muted-foreground">{formatDateTime(tx.createdAt)}</td>
+                            <td className="p-3">
+                              <p className="font-semibold">{tx.referrerName}</p>
+                              <p className="text-xs text-muted-foreground">{tx.referrerEmail}</p>
+                            </td>
+                            <td className="p-3 font-mono text-xs font-bold">{tx.referralCode || "—"}</td>
+                            <td className="p-3">
+                              <p className="font-medium">{tx.referredName}</p>
+                              <p className="text-xs text-muted-foreground">{tx.referredEmail}</p>
+                            </td>
+                            <td className="whitespace-nowrap p-3 font-semibold">{formatUGX(tx.amount)}</td>
+                            <td className="p-3">
+                              <span className="rounded-full bg-background px-2.5 py-0.5 text-xs font-semibold capitalize">
+                                {tx.status}
+                              </span>
+                              {tx.notes && <p className="mt-1 text-xs text-muted-foreground">{tx.notes}</p>}
+                            </td>
+                            <td className="whitespace-nowrap p-3 text-right">
+                              <div className="flex justify-end gap-1.5">
+                                {tx.status === "pending" && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      disabled={rewardMutation.isPending}
+                                      onClick={() => rewardMutation.mutate({ rewardId: tx.id, action: "approve" })}
+                                    >
+                                      Approve
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="destructive"
+                                      disabled={rewardMutation.isPending}
+                                      onClick={() =>
+                                        rewardMutation.mutate({
+                                          rewardId: tx.id,
+                                          action: "reject",
+                                          reason: "Rejected during manual review",
+                                        })
+                                      }
+                                    >
+                                      Reject
+                                    </Button>
+                                  </>
+                                )}
+                                {(tx.status === "approved" || tx.status === "paid") && (
+                                  <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    onClick={() => {
+                                      setReverseRewardId(tx.id);
+                                      setReverseReason("");
+                                    }}
+                                  >
+                                    Reverse
+                                  </Button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <AdminPagination
+                  page={txQuery.data?.page ?? txPage}
+                  pageSize={txPageSize}
+                  total={txQuery.data?.total ?? 0}
+                  totalPages={txQuery.data?.totalPages ?? 1}
+                  isFetching={txQuery.isFetching}
+                  onPageChange={setTxPage}
+                  onPageSizeChange={(n) => {
+                    setTxPageSize(n);
+                    setTxPage(1);
+                  }}
+                  itemLabel="transactions"
+                />
+              </>
+            )}
           </div>
         </TabsContent>
 
         {/* 4. WITHDRAWAL MANAGEMENT */}
         <TabsContent value="withdrawals" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              {(["all", "pending", "approved", "processing", "paid", "rejected"] as const).map((st) => (
-                <Button
-                  key={st}
-                  size="sm"
-                  variant={withdrawalFilter === st ? "hero" : "secondary"}
-                  className="capitalize"
-                  onClick={() => setWithdrawalFilter(st)}
-                >
-                  {st}
-                </Button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(["all", "pending", "approved", "processing", "paid", "rejected"] as const).map((st) => (
+                  <Button
+                    key={st}
+                    size="sm"
+                    variant={withdrawalFilter === st ? "hero" : "secondary"}
+                    className="capitalize"
+                    onClick={() => {
+                      setWithdrawalFilter(st);
+                      setWdPage(1);
+                    }}
+                  >
+                    {st}
+                  </Button>
+                ))}
+              </div>
+              <Input
+                placeholder="Search user, phone or MoMo ref…"
+                value={wdSearch}
+                onChange={(e) => {
+                  setWdSearch(e.target.value);
+                  setWdPage(1);
+                }}
+                className="h-9 w-56 bg-surface"
+              />
             </div>
             <p className="text-xs text-muted-foreground">
               Pending payouts total: <strong className="text-foreground">{formatUGX(a.totalWithdrawalsPendingUgx)}</strong>
@@ -776,75 +869,98 @@ function AdminReferralsPage() {
             </div>
           )}
 
-          <div className="overflow-x-auto rounded-2xl border border-border bg-surface">
-            <table className="w-full min-w-[780px] text-sm">
-              <thead className="bg-background/70 text-left text-xs uppercase text-muted-foreground">
-                <tr>
-                  <th className="p-3">Requested</th>
-                  <th className="p-3">User</th>
-                  <th className="p-3">Mobile Money</th>
-                  <th className="p-3">Amount</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Reference / Notes</th>
-                  <th className="p-3 text-right">Manage</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredWithdrawals.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground">
-                      No withdrawal requests in this status.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredWithdrawals.map((w) => (
-                    <tr key={w.id} className="border-t border-border">
-                      <td className="whitespace-nowrap p-3 text-xs text-muted-foreground">{formatDateTime(w.created_at)}</td>
-                      <td className="p-3">
-                        <p className="font-semibold">{w.userName}</p>
-                        <p className="text-xs text-muted-foreground">{w.userEmail}</p>
-                      </td>
-                      <td className="whitespace-nowrap p-3">
-                        <span className="font-semibold">{w.payment_network}</span>{" "}
-                        <span className="text-muted-foreground">{w.phone_number}</span>
-                      </td>
-                      <td className="whitespace-nowrap p-3 font-semibold">{formatUGX(w.amount)}</td>
-                      <td className="whitespace-nowrap p-3 capitalize">
-                        <span className="rounded-full bg-background px-2.5 py-0.5 text-xs font-semibold">
-                          {w.status}
-                        </span>
-                      </td>
-                      <td className="p-3 text-xs">
-                        {w.transaction_reference && (
-                          <p className="font-mono text-foreground">{w.transaction_reference}</p>
-                        )}
-                        {w.admin_notes && <p className="text-muted-foreground">{w.admin_notes}</p>}
-                        {!w.transaction_reference && !w.admin_notes && "—"}
-                      </td>
-                      <td className="whitespace-nowrap p-3 text-right">
-                        {w.status !== "paid" && w.status !== "rejected" ? (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setActiveWithdrawal(w);
-                              setMomoReference(w.transaction_reference ?? "");
-                              setAdminNotes(w.admin_notes ?? "");
-                            }}
-                          >
-                            Process
-                          </Button>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">
-                            {w.processed_at ? formatDate(w.processed_at) : "Finalized"}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+          <div className="overflow-hidden rounded-2xl border border-border bg-surface">
+            {wdQuery.isLoading ? (
+              <div className="py-12">
+                <Spinner />
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[780px] text-sm">
+                    <thead className="bg-background/70 text-left text-xs uppercase text-muted-foreground">
+                      <tr>
+                        <th className="p-3">Requested</th>
+                        <th className="p-3">User</th>
+                        <th className="p-3">Mobile Money</th>
+                        <th className="p-3">Amount</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3">Reference / Notes</th>
+                        <th className="p-3 text-right">Manage</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredWithdrawals.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                            No withdrawal requests in this status.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredWithdrawals.map((w) => (
+                          <tr key={w.id} className="border-t border-border">
+                            <td className="whitespace-nowrap p-3 text-xs text-muted-foreground">{formatDateTime(w.created_at)}</td>
+                            <td className="p-3">
+                              <p className="font-semibold">{w.userName}</p>
+                              <p className="text-xs text-muted-foreground">{w.userEmail}</p>
+                            </td>
+                            <td className="whitespace-nowrap p-3">
+                              <span className="font-semibold">{w.payment_network}</span>{" "}
+                              <span className="text-muted-foreground">{w.phone_number}</span>
+                            </td>
+                            <td className="whitespace-nowrap p-3 font-semibold">{formatUGX(w.amount)}</td>
+                            <td className="whitespace-nowrap p-3 capitalize">
+                              <span className="rounded-full bg-background px-2.5 py-0.5 text-xs font-semibold">
+                                {w.status}
+                              </span>
+                            </td>
+                            <td className="p-3 text-xs">
+                              {w.transaction_reference && (
+                                <p className="font-mono text-foreground">{w.transaction_reference}</p>
+                              )}
+                              {w.admin_notes && <p className="text-muted-foreground">{w.admin_notes}</p>}
+                              {!w.transaction_reference && !w.admin_notes && "—"}
+                            </td>
+                            <td className="whitespace-nowrap p-3 text-right">
+                              {w.status !== "paid" && w.status !== "rejected" ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setActiveWithdrawal(w);
+                                    setMomoReference(w.transaction_reference ?? "");
+                                    setAdminNotes(w.admin_notes ?? "");
+                                  }}
+                                >
+                                  Process
+                                </Button>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  {w.processed_at ? formatDate(w.processed_at) : "Finalized"}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <AdminPagination
+                  page={wdQuery.data?.page ?? wdPage}
+                  pageSize={wdPageSize}
+                  total={wdQuery.data?.total ?? 0}
+                  totalPages={wdQuery.data?.totalPages ?? 1}
+                  isFetching={wdQuery.isFetching}
+                  onPageChange={setWdPage}
+                  onPageSizeChange={(n) => {
+                    setWdPageSize(n);
+                    setWdPage(1);
+                  }}
+                  itemLabel="withdrawals"
+                />
+              </>
+            )}
           </div>
         </TabsContent>
 
@@ -892,7 +1008,7 @@ function AdminReferralsPage() {
   );
 }
 
-function KpiCard({
+const KpiCard = memo(function KpiCard({
   icon: Icon,
   label,
   value,
@@ -912,4 +1028,4 @@ function KpiCard({
       <p className={`mt-2 font-display text-2xl sm:text-3xl ${accent}`}>{value}</p>
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet, redirect, useRouter } from "@tanstack/react-router";
-import { useState } from "react";
+import { lazy, memo, Suspense, useCallback, useState } from "react";
 import {
   BarChart3,
   Clapperboard,
@@ -26,13 +26,49 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { verifyAdminSessionFn } from "@/lib/admin.functions";
-import { AdminMfaGate } from "@/components/ms/admin/AdminMfaGate";
 import { Logo } from "@/components/ms/Logo";
+import { Spinner } from "@/components/ms/PageHeader";
+
+const AdminMfaGate = lazy(() =>
+  import("@/components/ms/admin/AdminMfaGate").then((m) => ({ default: m.AdminMfaGate })),
+);
+
+type AdminSessionResult = Awaited<ReturnType<typeof verifyAdminSessionFn>>;
+const ADMIN_SESSION_CACHE_TTL_MS = 60_000;
+let cachedAdminSession: { userId: string; data: AdminSessionResult; expiresAt: number } | null =
+  null;
+
+function clearCachedAdminSession() {
+  cachedAdminSession = null;
+}
 
 export const Route = createFileRoute("/_authenticated/admin")({
-  beforeLoad: async () => {
+  beforeLoad: async ({ context }) => {
     try {
-      const adminSession = await verifyAdminSessionFn();
+      const currentUserId = context.userId;
+      const now = Date.now();
+      let adminSession: AdminSessionResult;
+
+      if (
+        cachedAdminSession &&
+        cachedAdminSession.userId === currentUserId &&
+        cachedAdminSession.expiresAt > now &&
+        !cachedAdminSession.data.mfaRequired
+      ) {
+        adminSession = cachedAdminSession.data;
+      } else {
+        adminSession = await verifyAdminSessionFn();
+        if (adminSession.isAdmin) {
+          cachedAdminSession = {
+            userId: currentUserId,
+            data: adminSession,
+            expiresAt: now + ADMIN_SESSION_CACHE_TTL_MS,
+          };
+        } else {
+          clearCachedAdminSession();
+        }
+      }
+
       if (!adminSession.isAdmin) {
         if (typeof window !== "undefined") {
           const res = await fetch("/api/maintenance/status", { cache: "no-store" }).catch(() => null);
@@ -48,6 +84,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
       return { adminSession };
     } catch (err) {
       if (err && typeof err === "object" && "to" in err) throw err;
+      clearCachedAdminSession();
       throw redirect({ to: "/auth", search: { redirect: "/admin" } });
     }
   },
@@ -75,13 +112,20 @@ const NAV = [
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 
-function NavLinks({ collapsed = false, onPick }: { collapsed?: boolean; onPick?: () => void }) {
+const NavLinks = memo(function NavLinks({
+  collapsed = false,
+  onPick,
+}: {
+  collapsed?: boolean;
+  onPick?: () => void;
+}) {
   return (
     <nav className="shrink-0 space-y-1">
       {NAV.map((n) => (
         <Link
           key={n.to}
           to={n.to}
+          preload="intent"
           onClick={onPick}
           title={n.label}
           activeOptions={{ exact: "exact" in n }}
@@ -96,7 +140,7 @@ function NavLinks({ collapsed = false, onPick }: { collapsed?: boolean; onPick?:
       ))}
     </nav>
   );
-}
+});
 
 function AdminLayout() {
   const router = useRouter();
@@ -105,10 +149,15 @@ function AdminLayout() {
   const [open, setOpen] = useState(false);
   const [mfaSetupOpen, setMfaSetupOpen] = useState(false);
 
-  const handleMfaComplete = async () => {
+  const handleCloseSheet = useCallback(() => setOpen(false), []);
+
+  const handleMfaComplete = useCallback(async () => {
     setMfaSetupOpen(false);
+    clearCachedAdminSession();
+    // Force a fresh server check so updated MFA factors & AAL2 session take effect immediately
+    await verifyAdminSessionFn({ data: { fresh: true } }).catch(() => null);
     await router.invalidate();
-  };
+  }, [router]);
 
   return (
     <div className="flex min-h-[100dvh] w-full overflow-x-clip">
@@ -187,10 +236,10 @@ function AdminLayout() {
           >
             <SheetTitle className="sr-only">Admin menu</SheetTitle>
             <Logo className="mb-6 px-2" />
-            <NavLinks onPick={() => setOpen(false)} />
+            <NavLinks onPick={handleCloseSheet} />
             <Link
               to="/"
-              onClick={() => setOpen(false)}
+              onClick={handleCloseSheet}
               className="mt-4 flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             >
               <Home className="size-4 shrink-0" /> Back to site
@@ -199,28 +248,34 @@ function AdminLayout() {
         </Sheet>
         <div className="p-3 sm:p-4 md:p-8">
           {adminSession.mfaRequired ? (
-            <AdminMfaGate
-              hasVerifiedMfa={adminSession.hasVerifiedMfa}
-              onVerified={handleMfaComplete}
-            />
+            <Suspense fallback={<Spinner />}>
+              <AdminMfaGate
+                hasVerifiedMfa={adminSession.hasVerifiedMfa}
+                onVerified={handleMfaComplete}
+              />
+            </Suspense>
           ) : (
             <Outlet />
           )}
         </div>
       </div>
 
-      <Dialog open={mfaSetupOpen} onOpenChange={setMfaSetupOpen}>
-        <DialogContent className="max-w-md border-border bg-background p-0">
-          <DialogHeader className="sr-only">
-            <DialogTitle>Enable Admin Two-Factor Authentication</DialogTitle>
-          </DialogHeader>
-          <AdminMfaGate
-            hasVerifiedMfa={adminSession.hasVerifiedMfa}
-            onVerified={handleMfaComplete}
-            title="Enable Admin 2FA"
-          />
-        </DialogContent>
-      </Dialog>
+      {mfaSetupOpen && (
+        <Dialog open={mfaSetupOpen} onOpenChange={setMfaSetupOpen}>
+          <DialogContent className="max-w-md border-border bg-background p-0">
+            <DialogHeader className="sr-only">
+              <DialogTitle>Enable Admin Two-Factor Authentication</DialogTitle>
+            </DialogHeader>
+            <Suspense fallback={<Spinner />}>
+              <AdminMfaGate
+                hasVerifiedMfa={adminSession.hasVerifiedMfa}
+                onVerified={handleMfaComplete}
+                title="Enable Admin 2FA"
+              />
+            </Suspense>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

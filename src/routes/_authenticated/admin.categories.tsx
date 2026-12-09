@@ -31,8 +31,18 @@ function Manager({ kind }: { kind: "genres" | "categories" }) {
   const saveTaxonomy = useServerFn(saveAdminTaxonomyFn);
   const deleteTaxonomy = useServerFn(deleteAdminTaxonomyFn);
   const renameTaxonomy = useServerFn(renameAdminTaxonomyFn);
-  const g = useQuery(genresQuery());
-  const c = useQuery(categoriesQuery());
+  const g = useQuery({
+    ...genresQuery(),
+    enabled: kind === "genres",
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+  const c = useQuery({
+    ...categoriesQuery(),
+    enabled: kind === "categories",
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
   const data: { id: string; name: string }[] = (kind === "genres" ? g.data : c.data) ?? [];
   const [name, setName] = useState("");
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);

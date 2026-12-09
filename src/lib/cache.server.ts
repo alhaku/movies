@@ -331,6 +331,7 @@ const globalCaches = globalThis as unknown as {
   __msCatalogCache?: ServerSwrCache;
   __msImageProxyCache?: ServerSwrCache;
   __msPlayUrlCache?: ServerSwrCache;
+  __msAdminStatsCache?: ServerSwrCache;
 };
 
 /** Shared server-side SWR cache for public catalogue data (movies, series, genres, categories, plans, search, facets). */
@@ -357,12 +358,30 @@ export const playUrlCache = (globalCaches.__msPlayUrlCache ??= new ServerSwrCach
   allowDistributed: false,
 }));
 
+/**
+ * Short-TTL, memory-only server cache for aggregated admin dashboard summaries.
+ * SECURITY: Strictly `allowDistributed: false` (never written to shared Redis) and always
+ * gated behind `requireAdminAccess()` BEFORE lookup. Invalidated immediately on admin writes.
+ */
+export const adminStatsCache = (globalCaches.__msAdminStatsCache ??= new ServerSwrCache({
+  maxEntries: 100,
+  maxBytes: 8 * 1024 * 1024,
+  namespace: "ms:admin-stats",
+  allowDistributed: false,
+}));
+
 export function getCatalogCacheVersion(): number {
   return catalogCache.getVersion();
+}
+
+/** Invalidates short-lived admin overview/summary caches immediately after privileged mutations. */
+export function invalidateAdminStatsCache() {
+  adminStatsCache.clear();
 }
 
 /** Invalidates all public catalogue entries and stream metadata caches after admin mutations or catalog syncs. */
 export function invalidateCatalogCache() {
   catalogCache.clear();
   playUrlCache.invalidatePrefix("stream-meta:");
+  adminStatsCache.clear();
 }
