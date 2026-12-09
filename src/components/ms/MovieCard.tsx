@@ -37,11 +37,12 @@ export const MovieCard = memo(function MovieCard({
     const posterFallback = buildPosterFallbackUrl({
       id: movie.id,
       title: movie.title,
+      vj: movie.vj_name,
       year: movie.release_year,
       kind: "movie",
     });
     return buildImageCandidateUrls([movie.poster_url, coverProxy, movie.backdrop_url, posterFallback]);
-  }, [movie.id, movie.title, movie.release_year, movie.poster_url, movie.yocinema_id, movie.backdrop_url]);
+  }, [movie.id, movie.title, movie.vj_name, movie.release_year, movie.poster_url, movie.yocinema_id, movie.backdrop_url]);
 
   const [sourceIndex, setSourceIndex] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
@@ -165,7 +166,7 @@ export const MovieCard = memo(function MovieCard({
       {isInView && !imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
       {isInView && currentSrc ? (
         <img
-          key={`${sourceIndex}-${retryCount}`}
+          key={`${movie.id}-${sourceIndex}-${retryCount}`}
           ref={imgRef}
           src={currentSrc}
           srcSet={responsiveImg?.srcSet}

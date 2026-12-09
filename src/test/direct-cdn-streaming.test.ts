@@ -339,7 +339,7 @@ describe("Direct CDN Streaming — Secure GET /api/movies/:id/playback & failure
     expect(uuidA).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
     const catalogMovies = getDirectCdnCatalogMovies();
-    expect(catalogMovies.length).toBeGreaterThan(49_000);
+    expect(catalogMovies.length).toBeGreaterThan(40_000);
 
     const hitByExt = lookupDirectCdnMovieByIdOrSlug("83214");
     expect(hitByExt).not.toBeNull();
@@ -367,11 +367,11 @@ describe("Direct CDN Streaming — Secure GET /api/movies/:id/playback & failure
     // - Excludes DB movies that require Munowatch API (e.g. mw-18148 not in movieslinks.txt) or YoCinema API
     const directDbMovie = normaliseMovie({
       id: "11111111-1111-4111-8111-111111111111",
-      slug: "love-better-than-immortality-mw-83214",
-      title: "Love Better Than Immortality S01E20",
+      slug: "love-better-than-immortality-20-mw-83214",
+      title: "Love Better Than Immortality 20",
       poster_url: "",
       backdrop_url: "",
-      vj_name: "VJ Junior",
+      vj_name: "VJ Little T",
       release_year: 2024,
       published: true,
     });

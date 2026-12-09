@@ -461,25 +461,33 @@ export function applyCdnImageFallback(
 }
 
 /**
- * Builds the public self-healing poster fallback endpoint URL (`/api/poster`) used ONLY
- * when a movie or series has no poster URL or its primary CDN poster fails to load.
+ * Builds the public ID-bound poster fallback endpoint URL (`/api/poster`) used
+ * when a movie or series has no verified poster URL or its primary CDN poster fails to load.
+ * Always includes canonical `id`, `vj`, and cache version `v=2` to prevent browser/CDN
+ * caches from colliding across distinct movies.
  */
 export function buildPosterFallbackUrl(params: {
   id?: string | null | undefined;
   title?: string | null | undefined;
   year?: number | null | undefined;
+  vj?: string | null | undefined;
   kind?: "movie" | "series" | undefined;
 }): string | null {
   const title = params.title?.trim();
   if (!title) return null;
   const search = new URLSearchParams();
+  search.set("v", "2");
+  if (params.id && /^[0-9a-f-]{36}$/i.test(params.id.trim())) {
+    search.set("id", params.id.trim());
+  }
   search.set("title", title.slice(0, 140));
   if (params.year && Number.isFinite(params.year) && params.year >= 1900 && params.year <= 2100) {
     search.set("year", String(Math.round(params.year)));
   }
-  search.set("kind", params.kind === "series" ? "series" : "movie");
-  if (params.id && /^[0-9a-f-]{36}$/i.test(params.id.trim())) {
-    search.set("id", params.id.trim());
+  const vj = params.vj?.trim();
+  if (vj) {
+    search.set("vj", vj.slice(0, 60));
   }
+  search.set("kind", params.kind === "series" ? "series" : "movie");
   return `/api/poster?${search.toString()}`;
 }

@@ -24,11 +24,12 @@ function SuggestionThumb({ item }: { item: QuickSearchItem }) {
     const fallback = buildPosterFallbackUrl({
       id: item.id,
       title: item.title,
+      vj: item.vj_name,
       year: item.release_year,
       kind: item.kind === "series" ? "series" : "movie",
     });
     return buildImageCandidateUrls([item.poster_url, item.backdrop_url, fallback]);
-  }, [item.id, item.title, item.release_year, item.kind, item.poster_url, item.backdrop_url]);
+  }, [item.id, item.title, item.vj_name, item.release_year, item.kind, item.poster_url, item.backdrop_url]);
   const [idx, setIdx] = useState(0);
   useEffect(() => {
     setIdx(0);
@@ -44,6 +45,7 @@ function SuggestionThumb({ item }: { item: QuickSearchItem }) {
   }
   return (
     <img
+      key={`${item.id}-${idx}`}
       src={src}
       alt={item.title}
       loading="lazy"

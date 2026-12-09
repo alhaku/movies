@@ -1,216 +1,62 @@
+import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
-import { imageProxyCache, invalidateCatalogCache } from "@/lib/cache.server";
+import { imageProxyCache } from "@/lib/cache.server";
 
 type PosterKind = "movie" | "series";
 
 type ResolvedPoster =
-  | { kind: "redirect"; location: string }
-  | { kind: "svg"; body: string };
+  | { kind: "redirect"; location: string; etag: string }
+  | { kind: "svg"; body: string; etag: string };
 
-const POSTER_CACHE_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
-const POSTER_STALE_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
-const LOOKUP_TIMEOUT_MS = 4500;
-const MAX_CONCURRENT_LOOKUPS = 6;
-
-const ALLOWED_POSTER_HOSTS = new Set([
-  "m.media-amazon.com",
-  "static.tvmaze.com",
-  "image.tmdb.org",
-]);
-
+const POSTER_CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+const POSTER_STALE_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-let activeLookups = 0;
-const lookupQueue: Array<() => void> = [];
-const healedRowIds = new Set<string>();
+function computePosterEtag(seed: string): string {
+  const digest = crypto.createHash("sha256").update(seed).digest("hex").slice(0, 20);
+  return `W/"poster-v2-${digest}"`;
+}
 
-async function withLookupSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeLookups >= MAX_CONCURRENT_LOOKUPS) {
-    await new Promise<void>((resolve) => lookupQueue.push(resolve));
-  }
-  activeLookups++;
+function isSafeStoredDirectPosterUrl(rawUrl: string | null | undefined): string | null {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed || trimmed.startsWith("/api/poster")) return null;
   try {
-    return await fn();
-  } finally {
-    activeLookups--;
-    const next = lookupQueue.shift();
-    if (next) next();
-  }
-}
-
-function cleanLookupTitle(rawTitle: string): string {
-  return rawTitle
-    .replace(/\((?:part\s*\d+|season\s*\d+|s\d+e\d+|hd|cam|luganda|translated|vj[^)]*|\d{4})\)/gi, " ")
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/\b(?:part\s*\d+|vj\s+[a-z0-9]+|luganda\s+translated)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function normalizeTokens(raw: string): string[] {
-  return raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t.length >= 2);
-}
-
-function titleMatchScore(queryTitle: string, candidateTitle: string): number {
-  const cleanA = queryTitle.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  const cleanB = candidateTitle.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  if (!cleanA || !cleanB) return 0;
-  if (cleanA === cleanB) return 100;
-  if (cleanB.startsWith(cleanA) || cleanA.startsWith(cleanB)) return 82;
-
-  const tokensA = new Set(normalizeTokens(queryTitle));
-  const tokensB = new Set(normalizeTokens(candidateTitle));
-  if (tokensA.size === 0 || tokensB.size === 0) return 0;
-
-  let overlap = 0;
-  for (const t of tokensA) {
-    if (tokensB.has(t)) overlap++;
-  }
-  const precision = overlap / tokensB.size;
-  const recall = overlap / tokensA.size;
-  if (overlap === 0) return 0;
-  return Math.round(((2 * precision * recall) / (precision + recall)) * 75);
-}
-
-function isAllowedPublicPosterUrl(rawUrl: string | null | undefined): string | null {
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl.trim());
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return null;
     if (parsed.username || parsed.password) return null;
-    if (!ALLOWED_POSTER_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes(".") || host === "localhost" || host === "127.0.0.1") {
+      return null;
+    }
     return parsed.toString();
   } catch {
     return null;
   }
 }
 
-function optimizeAmazonPosterUrl(rawUrl: string): string {
-  // Resize Amazon/IMDb full-res posters down to 500px wide for fast card loads
-  if (rawUrl.includes("m.media-amazon.com/images/") && rawUrl.endsWith("._V1_.jpg")) {
-    return rawUrl.replace(/\._V1_\.jpg$/, "._V1_UX500_.jpg");
-  }
-  return rawUrl;
-}
-
-async function fetchJsonWithTimeout<T>(url: string): Promise<T | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "MovieStreamPosterResolver/1.0",
-        Accept: "application/json",
-      },
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function lookupTvMazePoster(title: string, year: number | null): Promise<string | null> {
-  const data = await fetchJsonWithTimeout<
-    Array<{
-      show?: {
-        name?: string;
-        premiered?: string | null;
-        image?: { medium?: string | null; original?: string | null } | null;
-      };
-    }>
-  >(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(title)}`);
-  if (!Array.isArray(data) || data.length === 0) return null;
-
-  let bestUrl: string | null = null;
-  let bestScore = 0;
-
-  for (const entry of data.slice(0, 6)) {
-    const show = entry.show;
-    const img = show?.image?.original || show?.image?.medium;
-    const safeUrl = isAllowedPublicPosterUrl(img);
-    if (!safeUrl || !show?.name) continue;
-
-    let score = titleMatchScore(title, show.name);
-    const premieredYear = show.premiered ? Number.parseInt(show.premiered.slice(0, 4), 10) : null;
-    if (year && premieredYear && Math.abs(year - premieredYear) <= 1) {
-      score += 18;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestUrl = safeUrl;
-    }
-  }
-
-  return bestScore >= 55 ? bestUrl : null;
-}
-
-async function lookupImdbSuggestionPoster(
-  title: string,
-  year: number | null,
+/**
+ * Looks up an explicitly stored, verified poster URL strictly by canonical movie/series UUID.
+ * NEVER performs fuzzy title-based search and NEVER writes back external posters to the DB.
+ */
+async function lookupVerifiedDbPosterById(
+  id: string | null,
   kind: PosterKind,
 ): Promise<string | null> {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 60);
-  if (!slug) return null;
-
-  const firstChar = slug[0] ?? "a";
-  const url = `https://v3.sg.media-imdb.com/suggestion/${encodeURIComponent(firstChar)}/${encodeURIComponent(slug)}.json`;
-  const data = await fetchJsonWithTimeout<{
-    d?: Array<{
-      l?: string;
-      y?: number;
-      qid?: string;
-      i?: { imageUrl?: string };
-    }>;
-  }>(url);
-
-  const items = data?.d;
-  if (!Array.isArray(items) || items.length === 0) return null;
-
-  let bestUrl: string | null = null;
-  let bestScore = 0;
-
-  for (const item of items.slice(0, 8)) {
-    const rawImg = item.i?.imageUrl;
-    if (!rawImg || !item.l) continue;
-    const safeUrl = isAllowedPublicPosterUrl(optimizeAmazonPosterUrl(rawImg));
-    if (!safeUrl) continue;
-
-    let score = titleMatchScore(title, item.l);
-    if (score < 45) continue;
-
-    const qid = (item.qid ?? "").toLowerCase();
-    const isSeriesQid = qid === "tvseries" || qid === "tvminiseries";
-    const isMovieQid = qid === "movie" || qid === "tvmovie" || qid === "video";
-
-    if (kind === "movie" && isMovieQid) score += 15;
-    if (kind === "series" && isSeriesQid) score += 15;
-    if (year && typeof item.y === "number") {
-      const diff = Math.abs(year - item.y);
-      if (diff === 0) score += 20;
-      else if (diff === 1) score += 10;
-      else if (diff >= 10) score -= 12;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestUrl = safeUrl;
-    }
+  if (!id || !UUID_RE.test(id)) return null;
+  if (typeof process !== "undefined" && process.env["VITEST"]) return null;
+  try {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const table = kind === "series" ? "series" : "movies";
+    const { data, error } = await supabaseAdmin
+      .from(table)
+      .select("id, poster_url")
+      .eq("id", id)
+      .maybeSingle();
+    if (error || !data || data.id !== id) return null;
+    return isSafeStoredDirectPosterUrl(data.poster_url);
+  } catch {
+    return null;
   }
-
-  return bestScore >= 55 ? bestUrl : null;
 }
 
 function escapeXml(text: string): string {
@@ -240,11 +86,18 @@ function wrapPosterTitle(title: string): string[] {
   return lines.slice(0, 4).map((l) => (l.length > 20 ? `${l.slice(0, 19)}…` : l));
 }
 
-function renderBrandedPosterSvg(title: string, year: number | null, kind: PosterKind): string {
-  // Deterministic cinema palette per title
+export function renderBrandedPosterSvg(
+  title: string,
+  year: number | null,
+  kind: PosterKind,
+  vj?: string | null,
+  movieId?: string | null,
+): string {
+  // Deterministic cinema palette keyed by canonical movie ID (or title when ID absent)
+  const paletteSeed = movieId || title;
   let hash = 0;
-  for (let i = 0; i < title.length; i++) {
-    hash = (hash * 31 + title.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < paletteSeed.length; i++) {
+    hash = (hash * 31 + paletteSeed.charCodeAt(i)) >>> 0;
   }
   const palettes: Array<[string, string, string]> = [
     ["#1a0b12", "#4a1223", "#e11d48"],
@@ -255,17 +108,22 @@ function renderBrandedPosterSvg(title: string, year: number | null, kind: Poster
   ];
   const [bg1, bg2, accent] = palettes[hash % palettes.length]!;
   const lines = wrapPosterTitle(title);
-  const startY = 265 - ((lines.length - 1) * 20);
+  const startY = 260 - (lines.length - 1) * 20;
   const titleNodes = lines
     .map(
       (line, idx) =>
-        `<text x="200" y="${startY + idx * 42}" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="32" font-weight="800" letter-spacing="0.5">${escapeXml(line)}</text>`,
+        `<text x="200" y="${startY + idx * 42}" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="31" font-weight="800" letter-spacing="0.5">${escapeXml(line)}</text>`,
     )
     .join("");
 
   const badgeText = kind === "series" ? "SERIES" : "MOVIE";
-  const yearNode = year
-    ? `<text x="200" y="${startY + lines.length * 42 + 18}" text-anchor="middle" fill="#d4d4d8" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600" letter-spacing="2">${year}</text>`
+  const cleanVj = (vj ?? "").trim().replace(/^vj\s+/i, "").trim();
+  const metaParts: string[] = [];
+  if (year) metaParts.push(String(year));
+  if (cleanVj) metaParts.push(`VJ ${cleanVj}`);
+  const metaLine = metaParts.join("  •  ");
+  const metaNode = metaLine
+    ? `<text x="200" y="${startY + lines.length * 42 + 20}" text-anchor="middle" fill="#d4d4d8" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="600" letter-spacing="1.4">${escapeXml(metaLine)}</text>`
     : "";
 
   return [
@@ -287,123 +145,49 @@ function renderBrandedPosterSvg(title: string, year: number | null, kind: Poster
     `<rect x="18" y="18" width="364" height="564" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>`,
     `<rect x="148" y="88" width="104" height="28" rx="14" fill="${accent}" fill-opacity="0.22" stroke="${accent}" stroke-opacity="0.6"/>`,
     `<text x="200" y="107" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" letter-spacing="2.4">${badgeText}</text>`,
-    `<line x1="150" y1="185" x2="250" y2="185" stroke="${accent}" stroke-width="3" stroke-linecap="round"/>`,
+    `<line x1="150" y1="182" x2="250" y2="182" stroke="${accent}" stroke-width="3" stroke-linecap="round"/>`,
     titleNodes,
-    yearNode,
+    metaNode,
     `<text x="200" y="542" text-anchor="middle" fill="#a1a1aa" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" letter-spacing="4">MOVIESTREAM</text>`,
     `</svg>`,
   ].join("");
 }
 
-async function isExistingPosterBroken(existingUrl: string): Promise<boolean> {
-  const trimmed = existingUrl.trim();
-  if (!trimmed) return true;
-  // Never overwrite relative proxy URLs via background heal unless empty
-  if (trimmed.startsWith("/")) return false;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:") return true;
-  } catch {
-    return true;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
-  try {
-    const res = await fetch(trimmed, { method: "HEAD", signal: controller.signal });
-    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-    // Only consider 404/410 or non-image HTML error pages definitively broken (avoid transient 5xx/429 false positives)
-    if (res.status === 404 || res.status === 410) return true;
-    if (res.ok && ct && !ct.startsWith("image/") && !ct.includes("octet-stream")) return true;
-    return false;
-  } catch {
-    // Transient network error — do not overwrite an existing URL
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Opportunistically self-heals a movie or series row whose DB `poster_url` is empty
- * or verified 404/broken, replacing it with the resolved official poster URL.
- */
-function persistHealedPosterIfBroken(
-  id: string | null,
-  kind: PosterKind,
-  resolvedUrl: string,
-): void {
-  if (!id || !UUID_RE.test(id)) return;
-  if (typeof process !== "undefined" && process.env["VITEST"]) return;
-  const key = `${kind}:${id}`;
-  if (healedRowIds.has(key)) return;
-  healedRowIds.add(key);
-  if (healedRowIds.size > 4000) healedRowIds.clear();
-
-  void (async () => {
-    try {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const table = kind === "series" ? "series" : "movies";
-      const { data } = await supabaseAdmin
-        .from(table)
-        .select("poster_url, backdrop_url")
-        .eq("id", id)
-        .maybeSingle();
-
-      if (!data) return;
-      const existingPoster = (data.poster_url ?? "").trim();
-      const broken = await isExistingPosterBroken(existingPoster);
-      if (!broken) return;
-
-      const existingBackdrop = (data.backdrop_url ?? "").trim();
-      const shouldUpdateBackdrop = !existingBackdrop || existingBackdrop === existingPoster;
-
-      await supabaseAdmin
-        .from(table)
-        .update({
-          poster_url: resolvedUrl,
-          ...(shouldUpdateBackdrop ? { backdrop_url: resolvedUrl } : {}),
-        })
-        .eq("id", id);
-
-      invalidateCatalogCache();
-    } catch {
-      // Non-critical background self-healing
-    }
-  })();
-}
-
-function buildRedirectResponse(location: string): Response {
+function buildRedirectResponse(location: string, etag: string): Response {
   const headers = new Headers();
   headers.set("Location", location);
   headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("ETag", etag);
+  headers.set("Vary", "Accept");
   headers.set(
     "Cache-Control",
-    "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
+    "public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600",
   );
   headers.set(
     "CDN-Cache-Control",
-    "public, max-age=604800, stale-while-revalidate=86400, stale-if-error=604800",
+    "public, max-age=86400, stale-while-revalidate=3600",
   );
   return new Response(null, { status: 302, headers });
 }
 
-function buildSvgResponse(svg: string, headOnly: boolean): Response {
+function buildSvgResponse(svg: string, etag: string, headOnly: boolean): Response {
   const headers = new Headers();
   headers.set("Content-Type", "image/svg+xml; charset=utf-8");
   headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("ETag", etag);
+  headers.set("Vary", "Accept");
   headers.set(
     "Cache-Control",
-    "public, max-age=21600, s-maxage=86400, stale-while-revalidate=86400",
+    "public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600",
   );
   headers.set(
     "CDN-Cache-Control",
-    "public, max-age=86400, stale-while-revalidate=86400",
+    "public, max-age=86400, stale-while-revalidate=3600",
   );
   return new Response(headOnly ? null : svg, { status: 200, headers });
 }
 
-async function handlePosterRequest(request: Request, headOnly: boolean): Promise<Response> {
+export async function handlePosterRequest(request: Request, headOnly: boolean): Promise<Response> {
   const url = new URL(request.url);
   const rawTitle = (url.searchParams.get("title") ?? "").trim().slice(0, 140);
   if (!rawTitle) {
@@ -416,33 +200,37 @@ async function handlePosterRequest(request: Request, headOnly: boolean): Promise
   const kind: PosterKind = url.searchParams.get("kind") === "series" ? "series" : "movie";
   const rawYear = url.searchParams.get("year");
   const parsedYear = rawYear ? Number.parseInt(rawYear, 10) : NaN;
-  const year = Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100 ? parsedYear : null;
+  const year =
+    Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100 ? parsedYear : null;
+  const rawVj = (url.searchParams.get("vj") ?? "").trim().slice(0, 60);
   const rawId = url.searchParams.get("id")?.trim() ?? null;
-  const safeId = rawId && UUID_RE.test(rawId) ? rawId : null;
+  const safeId = rawId && UUID_RE.test(rawId) ? rawId.toLowerCase() : null;
 
-  const cleanedTitle = cleanLookupTitle(rawTitle) || rawTitle;
-  const cacheKey = `poster-resolve:v1:${kind}:${cleanedTitle.toLowerCase()}:${year ?? ""}`;
+  // Strictly bind cache key to canonical movie/series ID + exact title + VJ + year
+  // so two distinct movies can NEVER share or contaminate each other's poster cache entry.
+  const cacheKey = `poster-resolve:v2:${kind}:${safeId ?? "noid"}:${rawTitle.toLowerCase()}:${rawVj.toLowerCase()}:${year ?? ""}`;
 
   const resolved = await imageProxyCache.getOrLoad<ResolvedPoster>(
     cacheKey,
     async () => {
-      const foundUrl = await withLookupSlot(async () => {
-        if (kind === "series") {
-          return (
-            (await lookupTvMazePoster(cleanedTitle, year)) ??
-            (await lookupImdbSuggestionPoster(cleanedTitle, year, "series"))
-          );
-        }
-        return (
-          (await lookupImdbSuggestionPoster(cleanedTitle, year, "movie")) ??
-          (await lookupTvMazePoster(cleanedTitle, year))
-        );
-      });
-
-      if (foundUrl) {
-        return { kind: "redirect", location: foundUrl };
+      // 1. Only redirect if the canonical movie ID itself has a verified direct HTTPS poster stored in DB
+      const verifiedDbPoster = await lookupVerifiedDbPosterById(safeId, kind);
+      if (verifiedDbPoster) {
+        return {
+          kind: "redirect",
+          location: verifiedDbPoster,
+          etag: computePosterEtag(`${cacheKey}:${verifiedDbPoster}`),
+        };
       }
-      return { kind: "svg", body: renderBrandedPosterSvg(rawTitle, year, kind) };
+
+      // 2. Never perform fuzzy title-based external poster searches (which return unrelated posters).
+      //    Always serve a clean, movie-specific branded fallback poster for this exact title & VJ.
+      const svg = renderBrandedPosterSvg(rawTitle, year, kind, rawVj || null, safeId);
+      return {
+        kind: "svg",
+        body: svg,
+        etag: computePosterEtag(`${cacheKey}:svg`),
+      };
     },
     {
       ttlMs: POSTER_CACHE_TTL_MS,
@@ -454,11 +242,20 @@ async function handlePosterRequest(request: Request, headOnly: boolean): Promise
     },
   );
 
-  if (resolved.kind === "redirect") {
-    persistHealedPosterIfBroken(safeId, kind, resolved.location);
-    return buildRedirectResponse(resolved.location);
+  if (request.headers.get("if-none-match") === resolved.etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: resolved.etag,
+        "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600",
+      },
+    });
   }
-  return buildSvgResponse(resolved.body, headOnly);
+
+  if (resolved.kind === "redirect") {
+    return buildRedirectResponse(resolved.location, resolved.etag);
+  }
+  return buildSvgResponse(resolved.body, resolved.etag, headOnly);
 }
 
 export const Route = createFileRoute("/api/poster")({

@@ -226,8 +226,8 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         }
       }
 
-      // Direct CDN preconnect fast-path (movies.playback_url, media_sources.video_url, or movieslinks.txt stable ID)
-      const { classifyStreamingUrl } = await import("./direct-cdn");
+      // Direct CDN preconnect fast-path (movies.playback_url, media_sources.video_url, or verified movieslinks.txt ID)
+      const { classifyStreamingUrl, doesDirectRecordMatchMovie } = await import("./direct-cdn");
       const { lookupDirectCdnMovieByIdOrSlug, lookupDirectCdnRecordByExternalId } = await import(
         "./direct-cdn.server"
       );
@@ -239,10 +239,27 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         !fallbackRes.data && "movieId" in data && !HIDE_MUNOWATCH_CATALOG
           ? lookupDirectCdnMovieByIdOrSlug(data.movieId)
           : null;
+      const rawDirectById = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
+      const verifiedDirectById =
+        rawDirectById &&
+        (!fallbackRes.data ||
+          !("movieId" in data) ||
+          !rawDirectById.record ||
+          doesDirectRecordMatchMovie(
+            {
+              title: (fallbackRes.data as { title?: string | null }).title,
+              vj_name: (fallbackRes.data as { vj_name?: string | null }).vj_name,
+              slug: (fallbackRes.data as { slug?: string | null }).slug,
+              munowatch_id: munowatchId,
+            },
+            rawDirectById.record,
+          ))
+          ? rawDirectById
+          : null;
       const directCandidate =
         (directMovieUrl && classifyStreamingUrl(directMovieUrl).isPlayableDirect ? directMovieUrl : null) ??
         (src?.video_url && classifyStreamingUrl(src.video_url).isPlayableDirect ? src.video_url : null) ??
-        (munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId)?.playbackUrl ?? null : null) ??
+        verifiedDirectById?.playbackUrl ??
         directCatalogHit?.playbackUrl ??
         null;
       if (directCandidate) {
@@ -334,6 +351,8 @@ export const getStream = createServerFn({ method: "POST" })
       id: string;
       published: boolean | null;
       slug: string | null;
+      title?: string | null;
+      vj_name?: string | null;
       yocinema_id: string | null;
       munowatch_id?: string | null;
       munowatch_series_code?: string | null;
@@ -397,6 +416,8 @@ export const getStream = createServerFn({ method: "POST" })
             id: directCatalogHit.movie.id,
             published: true,
             slug: directCatalogHit.movie.slug,
+            title: directCatalogHit.movie.title,
+            vj_name: directCatalogHit.movie.vj_name,
             yocinema_id: null,
             munowatch_id: directCatalogHit.record.externalMovieId,
             munowatch_series_code: null,
@@ -436,6 +457,8 @@ export const getStream = createServerFn({ method: "POST" })
           id: directCatalogHit.movie.id,
           published: true,
           slug: directCatalogHit.movie.slug,
+          title: directCatalogHit.movie.title,
+          vj_name: directCatalogHit.movie.vj_name,
           yocinema_id: null,
           munowatch_id: directCatalogHit.record.externalMovieId,
           munowatch_series_code: null,
@@ -622,7 +645,7 @@ export const getStream = createServerFn({ method: "POST" })
     let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
 
     // Direct CDN fast-path: check verified direct MP4/HLS/supported CDN URLs from DB or movieslinks.txt index
-    const { classifyStreamingUrl } = await import("./direct-cdn");
+    const { classifyStreamingUrl, doesDirectRecordMatchMovie } = await import("./direct-cdn");
     const { lookupDirectCdnRecordByExternalId } = await import("./direct-cdn.server");
     const directCandidates: string[] = [];
     const pushDirectCandidate = (candidate: string | null | undefined) => {
@@ -637,7 +660,23 @@ export const getStream = createServerFn({ method: "POST" })
       pushDirectCandidate(srcRecord["playback_url"]);
     }
     pushDirectCandidate(src?.video_url);
-    const directIndexMatch = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
+    const rawDirectIndexMatch = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
+    const directIndexMatch =
+      rawDirectIndexMatch &&
+      (directCatalogHit ||
+        !movieMeta ||
+        !rawDirectIndexMatch.record ||
+        doesDirectRecordMatchMovie(
+          {
+            title: movieMeta.title,
+            vj_name: movieMeta.vj_name,
+            slug: movieMeta.slug,
+            munowatch_id: munowatchId,
+          },
+          rawDirectIndexMatch.record,
+        ))
+        ? rawDirectIndexMatch
+        : null;
     pushDirectCandidate(directCatalogHit?.playbackUrl);
     pushDirectCandidate(directIndexMatch?.playbackUrl);
     if (Array.isArray(srcRecord?.["fallback_urls"])) {

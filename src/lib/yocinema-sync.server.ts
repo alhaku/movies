@@ -581,10 +581,20 @@ export async function syncYocinemaCatalog(opts: {
             // Respect rate limits gently
             await sleep(25);
             let usedSummaryFallback = false;
-            const detail = await getMovie(summary._id).catch(() => {
+            const rawDetail = await getMovie(summary._id).catch(() => {
               usedSummaryFallback = true;
               return summary;
             });
+            const detailIdMismatch =
+              Boolean(rawDetail?._id) &&
+              String(rawDetail._id).trim() !== String(summary._id).trim();
+            if (detailIdMismatch) {
+              usedSummaryFallback = true;
+              errors.push(
+                `YoCinema detail ID mismatch: requested ${summary._id}, received ${String(rawDetail._id)}`,
+              );
+            }
+            const detail = detailIdMismatch ? summary : rawDetail;
             const isSeries = (detail.type ?? summary.type) === "series";
             const nowIso = new Date().toISOString();
             const genresList = parseGenres(detail.genre ?? summary.genre);

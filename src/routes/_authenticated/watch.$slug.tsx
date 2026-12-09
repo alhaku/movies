@@ -25,13 +25,15 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
     preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(movieQuery(params.slug));
     const cachedMovie = getMoviePreview(params.slug);
+    const verifiedMovieId =
+      cachedMovie?.slug === params.slug && cachedMovie.id ? cachedMovie.id : null;
     void context.queryClient.prefetchQuery({
       queryKey: ["stream", params.slug, 0],
       staleTime: 120_000,
       gcTime: 180_000,
       queryFn: () =>
         getStream({
-          data: cachedMovie?.id ? { movieId: cachedMovie.id } : { movieSlug: params.slug },
+          data: verifiedMovieId ? { movieId: verifiedMovieId } : { movieSlug: params.slug },
         }),
     });
   },
@@ -53,12 +55,16 @@ function WatchMovie() {
   useEffect(() => {
     preconnectKnownVideoCdn();
     clickStartedAtRef.current = consumePlayClickStart();
+    authRedirectedRef.current = false;
+    setRefreshNonce(0);
+    setClientStreamFetchMs(undefined);
   }, [slug]);
 
   const { data: movie, isLoading } = useQuery({
     ...movieQuery(slug),
     placeholderData: () => getMoviePreview(slug),
   });
+  const canonicalMovieId = movie?.slug === slug && movie.id ? movie.id : null;
   const stream = useQuery({
     queryKey: ["stream", slug, refreshNonce],
     staleTime: 120_000,
@@ -70,8 +76,8 @@ function WatchMovie() {
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       try {
         const res = await fetchStream({
-          data: movie?.id
-            ? { movieId: movie.id, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) }
+          data: canonicalMovieId
+            ? { movieId: canonicalMovieId, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) }
             : { movieSlug: slug, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) },
         });
         const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
@@ -221,6 +227,7 @@ function WatchMovie() {
   if (s.embedUrl) {
     return (
       <BunnyStreamPlayer
+        key={movie.id}
         embedUrl={s.embedUrl}
         title={movie.title}
         subtitle={`${movie.release_year} · ${movie.age_rating}`}
@@ -236,6 +243,7 @@ function WatchMovie() {
 
   return (
     <VideoPlayer
+      key={movie.id}
       src={s.url}
       fallbackUrl={s.fallbackUrl}
       fallbackUrls={s.fallbackUrls}

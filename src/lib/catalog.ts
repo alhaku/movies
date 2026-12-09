@@ -164,6 +164,8 @@ export type Movie = {
   published: boolean;
   yocinema_id: string | null;
   yocinema_synced_at: string | null;
+  munowatch_id?: string | null;
+  external_movie_id?: string | null;
   created_at: string;
   genres: { id: string; name: string; slug: string }[];
   categories: { id: string; name: string; slug: string }[];
@@ -418,6 +420,8 @@ export function normaliseMovie(row: unknown): Movie {
     published: r.published ?? true,
     yocinema_id: r.yocinema_id ?? null,
     yocinema_synced_at: r.yocinema_synced_at ?? null,
+    munowatch_id: r.munowatch_id ?? null,
+    external_movie_id: r.external_movie_id ?? null,
     created_at: r.created_at ?? "",
     genres: Array.isArray(r.movie_genres)
       ? r.movie_genres.map((g) => g.genres!).filter(Boolean)
@@ -691,7 +695,7 @@ const seriesPreviewCache = new Map<string, SeriesCardItem>();
 
 /** Stores a slim Movie card in memory so clicking it renders MovieDetails / WatchMovie on frame 1 (0ms). */
 export function rememberMoviePreview(movie: Movie | null | undefined): void {
-  if (!movie?.slug) return;
+  if (!movie?.slug || !movie?.id) return;
   if (moviePreviewCache.size >= PREVIEW_CACHE_MAX && !moviePreviewCache.has(movie.slug)) {
     const oldest = moviePreviewCache.keys().next().value;
     if (oldest) moviePreviewCache.delete(oldest);
@@ -700,7 +704,9 @@ export function rememberMoviePreview(movie: Movie | null | undefined): void {
 }
 
 export function getMoviePreview(slug: string): Movie | undefined {
-  return moviePreviewCache.get(slug);
+  const cached = moviePreviewCache.get(slug);
+  if (!cached || cached.slug !== slug || !cached.id) return undefined;
+  return cached;
 }
 
 /** Stores a slim SeriesCardItem in memory so clicking it renders SeriesDetails on frame 1 (0ms). */

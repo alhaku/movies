@@ -27,11 +27,12 @@ export const SeriesCard = memo(function SeriesCard({
     const posterFallback = buildPosterFallbackUrl({
       id: series.id,
       title: series.title,
+      vj: series.vj_name,
       year: series.release_year,
       kind: "series",
     });
     return buildImageCandidateUrls([series.poster_url, coverProxy, series.backdrop_url, posterFallback]);
-  }, [series.id, series.title, series.release_year, series.poster_url, series.yocinema_id, series.backdrop_url]);
+  }, [series.id, series.title, series.vj_name, series.release_year, series.poster_url, series.yocinema_id, series.backdrop_url]);
 
   const imgRef = useRef<HTMLImageElement>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -128,7 +129,7 @@ export const SeriesCard = memo(function SeriesCard({
       {isInView && !imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
       {isInView && src ? (
         <img
-          key={`${idx}-${retryCount}`}
+          key={`${series.id}-${idx}-${retryCount}`}
           ref={imgRef}
           src={src}
           srcSet={responsiveImg?.srcSet}

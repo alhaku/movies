@@ -168,7 +168,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             return mobileJson({ error: "Movie not found" }, 404, request);
           }
           const row = await catalogCache.getOrLoad(
-            `mobile:movie:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
+            `mobile:movie:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
             async () => {
               const [
                 { supabaseAdmin },
@@ -268,7 +268,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
 
         // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN origin
         const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
-        const responseCacheKey = `mobile:resp:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
+        const responseCacheKey = `mobile:resp:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
           type,
           q,
           genreSlug,
@@ -286,7 +286,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             // Load full paginated slim catalog index once across all filter/page requests
             // (paginates past PostgREST's 1,000-row limit to stay 100% synced with website catalog)
             const snapshot = await catalogCache.getOrLoad(
-              `mobile:catalog:snapshot:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+              `mobile:catalog:snapshot:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
               async () => {
                 const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 

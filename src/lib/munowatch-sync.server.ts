@@ -644,11 +644,12 @@ async function upsertSeriesFromDetail(params: {
     (detail.seed_id ? String(detail.seed_id).trim() : null) || fallbackItem?.id || seriesCode;
 
   const baseSlug = detail.slug?.trim() || slugify(title);
+  // Match existing series strictly by stable Munowatch ID / series code / ID-suffixed slug (never title-only slug)
   const existing =
     existingSeriesByMunoId.get(munowatchSeriesId) ??
     existingSeriesByMunoId.get(seriesCode) ??
-    existingSeriesBySlug.get(baseSlug) ??
-    existingSeriesBySlug.get(`${baseSlug}-mw-${munowatchSeriesId}`);
+    existingSeriesBySlug.get(`${baseSlug}-mw-${munowatchSeriesId}`) ??
+    existingSeriesBySlug.get(`${baseSlug}-mw-${munowatchSeriesId.slice(-6)}`);
 
   const posterUrl = sanitizeMunowatchImageUrl(detail.image) || fallbackItem?.image || "";
   const candidateVj = normalizeVjName(detail.vj) || fallbackItem?.vjName || "";
@@ -705,7 +706,7 @@ async function upsertSeriesFromDetail(params: {
   if (seriesId) {
     await admin.from("series").update(baseFields).eq("id", seriesId);
   } else {
-    const slug = `${baseSlug}-mw-${munowatchSeriesId.slice(-6)}`;
+    const slug = `${baseSlug}-mw-${munowatchSeriesId}`;
     const { data: ins, error: insErr } = await admin
       .from("series")
       .insert({ ...baseFields, slug, is_featured: false })
@@ -1340,6 +1341,14 @@ export async function syncMunowatchCatalog(
             retries: 0,
             suppressErrorLog: true,
           });
+          // Validate upstream response ID matches requested ID so out-of-order/misrouted responses
+          // can NEVER overwrite the wrong movie record.
+          const returnedId = detail?.id !== undefined && detail?.id !== null ? String(detail.id).trim() : "";
+          if (returnedId && returnedId !== String(it.id).trim()) {
+            detailFailedIds.add(it.id);
+            errors.push(`Movie detail ID mismatch: requested ${it.id}, received ${returnedId}`);
+            return;
+          }
           consecutiveNetworkFailures = 0;
           detailById.set(it.id, detail);
           if (

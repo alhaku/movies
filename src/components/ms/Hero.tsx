@@ -79,6 +79,7 @@ export const Hero = memo(function Hero({
     ? buildPosterFallbackUrl({
         id: activeMovie.id,
         title: activeMovie.title,
+        vj: activeMovie.vj_name,
         year: activeMovie.release_year,
         kind: "movie",
       })

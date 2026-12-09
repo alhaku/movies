@@ -111,6 +111,7 @@ function MovieDetails() {
   const posterFallback = buildPosterFallbackUrl({
     id: movie.id,
     title: movie.title,
+    vj: movie.vj_name,
     year: movie.release_year,
     kind: "movie",
   });
@@ -124,6 +125,7 @@ function MovieDetails() {
     <div>
       <section className="relative min-h-[70vh] overflow-hidden md:min-h-[80vh]">
         <img
+          key={`backdrop-${movie.id}`}
           src={backdropImg.src}
           srcSet={backdropImg.srcSet}
           sizes={backdropImg.sizes}
@@ -146,6 +148,7 @@ function MovieDetails() {
           </div>
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
             <img
+              key={`poster-${movie.id}`}
               src={posterImg.src}
               srcSet={posterImg.srcSet}
               sizes={posterImg.sizes}
@@ -393,7 +396,10 @@ function MovieDetails() {
                   <h3 className="mb-3 font-display text-xl">Filmography</h3>
                   <div className="grid gap-3 sm:grid-cols-2">
                     {castProfile.data.profile.filmography.map((f, idx) => (
-                      <div key={idx} className="flex gap-3 rounded-lg border border-border bg-surface p-2.5">
+                      <div
+                        key={f.versions?.[0]?.movieId || `${f.title}-${f.releaseDate ?? idx}`}
+                        className="flex gap-3 rounded-lg border border-border bg-surface p-2.5"
+                      >
                         {f.poster && (
                           <img
                             src={toCdnAssetUrl(f.poster)}

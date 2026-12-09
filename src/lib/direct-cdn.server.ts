@@ -23,10 +23,13 @@ import {
 } from "./catalog";
 import { buildPosterFallbackUrl } from "./cdn";
 import {
+  assessDirectRecordIntegrity,
   classifyStreamingUrl,
   decideUrlUpdate,
   detectTitleMismatch,
+  doesDirectRecordMatchMovie,
   extractStableExternalMovieId,
+  hasConflictingVj,
   isSafePublicStreamUrl,
   parseMoviesLinksText,
   type DomainDistributionEntry,
@@ -436,6 +439,7 @@ function buildDirectCdnMovieObject(
       id,
       title: rec.title,
       year: releaseYear,
+      vj: vjName,
       kind: "movie",
     }) ?? "";
 
@@ -482,6 +486,8 @@ function buildDirectCdnMovieObject(
     published: true,
     yocinema_id: null,
     yocinema_synced_at: null,
+    munowatch_id: rec.externalMovieId,
+    external_movie_id: rec.externalMovieId,
     created_at: createdAt,
     genres,
     categories,
@@ -511,6 +517,7 @@ function getDirectCatalogIndex() {
   const byUuid = new Map<string, { movie: Movie; record: ParsedMovieLinkRecord }>();
   const bySlug = new Map<string, { movie: Movie; record: ParsedMovieLinkRecord }>();
   const byExternalId = new Map<string, { movie: Movie; record: ParsedMovieLinkRecord }>();
+  const seenPublicUrls = new Set<string>();
 
   for (const rec of combined.values()) {
     const manual = runtimeManualOverrides.get(rec.externalMovieId);
@@ -518,12 +525,31 @@ function getDirectCatalogIndex() {
     const isPlayable = Boolean(manual?.playbackUrl) || (rec.isPlayableDirect && Boolean(effectiveUrl));
     if (!isPlayable || !effectiveUrl) continue;
 
+    // Exclude provably self-contradicting records (e.g. corrupted placeholder titles or
+    // mismatched VJ/title vs MP4 filename) from the public catalog so users never see mixed-up movies.
+    if (!manual) {
+      const integrity = assessDirectRecordIntegrity({
+        title: rec.title,
+        vjName: rec.vjName,
+        playbackUrl: effectiveUrl,
+      });
+      if (!integrity.ok) continue;
+    }
+
     const movie = buildDirectCdnMovieObject(rec, manual);
     const entry = { movie, record: rec };
-    movies.push(movie);
+
+    // Always index every clean record by its exact canonical UUID, exact slug, and exact external ID
     byUuid.set(movie.id, entry);
     bySlug.set(movie.slug, entry);
     byExternalId.set(rec.externalMovieId, entry);
+
+    // Deduplicate identical playback URLs in the public browse/search list (e.g. adjacent IDs
+    // pointing to the exact same MP4 file) so duplicate cards never appear in the catalog.
+    const urlKey = effectiveUrl.trim().toLowerCase();
+    if (seenPublicUrls.has(urlKey)) continue;
+    seenPublicUrls.add(urlKey);
+    movies.push(movie);
   }
 
   cachedDirectCatalogIndex = {
@@ -586,12 +612,15 @@ export async function loadDirectPlayableDbMovieIds(): Promise<Set<string>> {
 
 /**
  * Returns true if a DB movie row can stream directly WITHOUT requiring any external streaming API
- * (Munowatch API or YoCinema API).
+ * (Munowatch API or YoCinema API), AND verifies that any linked movieslinks.txt record genuinely
+ * belongs to the exact same movie (matching external ID + verified title & VJ consistency).
  */
 export function isDbMovieDirectPlayableWithoutApi(
   movie: {
     id?: string | null;
     slug?: string | null;
+    title?: string | null;
+    vj_name?: string | null;
     munowatch_id?: string | null;
     external_movie_id?: string | null;
     playback_url?: string | null;
@@ -605,8 +634,11 @@ export function isDbMovieDirectPlayableWithoutApi(
   }
   const index = getDirectCatalogIndex();
   const extId = extractStableExternalMovieId(movie);
-  if (extId && index.byExternalId.has(extId)) {
-    return true;
+  if (extId) {
+    const directEntry = index.byExternalId.get(extId);
+    if (directEntry && doesDirectRecordMatchMovie(movie, directEntry.record)) {
+      return true;
+    }
   }
   if (typeof movie.playback_url === "string" && classifyStreamingUrl(movie.playback_url).isPlayableDirect) {
     return true;
@@ -624,6 +656,8 @@ export function isDbMovieDirectPlayableWithoutApi(
 export async function checkSingleDbMovieDirectPlayable(movie: {
   id?: string | null;
   slug?: string | null;
+  title?: string | null;
+  vj_name?: string | null;
   munowatch_id?: string | null;
   external_movie_id?: string | null;
   playback_url?: string | null;
@@ -651,29 +685,45 @@ export async function checkSingleDbMovieDirectPlayable(movie: {
 }
 
 /**
- * Merges ONLY API-free, directly playable database movies with ALL remaining valid direct-link
- * movies from movieslinks.txt without duplicating any movie (matched strictly by stable external ID).
- * Excludes all movies that require the Munowatch API or YoCinema API, preserves DB posters/metadata
- * for matched direct-playable titles, and ensures every movie carries a valid poster URL.
+ * Merges ONLY API-free, directly playable database movies with ALL remaining clean, valid direct-link
+ * movies from movieslinks.txt without duplicating or mixing up any movie.
+ * - Matches DB rows to movieslinks.txt ONLY when BOTH stable external ID AND title/VJ match.
+ * - Enforces unique canonical movie IDs and unique slugs across the entire merged catalog.
+ * - Preserves DB posters/metadata for verified matched titles and supplies ID-bound fallback posters.
  */
 export function mergeDbMoviesWithDirectCdnCatalog(
   dbMovies: Movie[],
   options?: { directDbMovieIds?: Set<string> | null },
 ): Movie[] {
   const index = getDirectCatalogIndex();
-  const existingExternalIds = new Set<string>();
+  const seenIds = new Set<string>();
   const existingSlugs = new Set<string>();
+  const matchedExternalIds = new Set<string>();
+  const matchedPlaybackUrls = new Set<string>();
   const merged: Movie[] = [];
 
   for (const m of dbMovies) {
+    if (!m.id || !m.slug || seenIds.has(m.id) || existingSlugs.has(m.slug)) {
+      continue;
+    }
+
     // Exclude any DB movie that relies on the Munowatch API or YoCinema API
     if (!isDbMovieDirectPlayableWithoutApi(m, options?.directDbMovieIds)) {
       continue;
     }
 
+    seenIds.add(m.id);
     existingSlugs.add(m.slug);
-    const extId = extractStableExternalMovieId({ slug: m.slug });
-    if (extId) existingExternalIds.add(extId);
+
+    const extId = extractStableExternalMovieId(m);
+    if (extId) {
+      const directEntry = index.byExternalId.get(extId);
+      if (directEntry && doesDirectRecordMatchMovie(m, directEntry.record)) {
+        matchedExternalIds.add(extId);
+        const directUrl = directEntry.record.playbackUrl?.trim().toLowerCase();
+        if (directUrl) matchedPlaybackUrls.add(directUrl);
+      }
+    }
 
     const hasPoster = Boolean(m.poster_url?.trim());
     if (hasPoster) {
@@ -684,6 +734,7 @@ export function mergeDbMoviesWithDirectCdnCatalog(
           id: m.id,
           title: m.title,
           year: m.release_year,
+          vj: m.vj_name,
           kind: "movie",
         }) ?? "";
       merged.push({
@@ -694,18 +745,28 @@ export function mergeDbMoviesWithDirectCdnCatalog(
     }
   }
 
-  for (const [extId, entry] of index.byExternalId.entries()) {
-    if (existingExternalIds.has(extId) || existingSlugs.has(entry.movie.slug)) {
-      continue;
-    }
-    merged.push(entry.movie);
+  for (const movie of index.movies) {
+    const extId = movie.external_movie_id ?? extractStableExternalMovieId(movie);
+    if (extId && matchedExternalIds.has(extId)) continue;
+    if (seenIds.has(movie.id) || existingSlugs.has(movie.slug)) continue;
+
+    const entry = extId ? index.byExternalId.get(extId) : undefined;
+    const urlKey = entry?.record.playbackUrl?.trim().toLowerCase();
+    if (urlKey && matchedPlaybackUrls.has(urlKey)) continue;
+
+    seenIds.add(movie.id);
+    existingSlugs.add(movie.slug);
+    if (urlKey) matchedPlaybackUrls.add(urlKey);
+    merged.push(movie);
   }
 
   return merged;
 }
 
 /**
- * O(1) lookup for any direct-link movie by deterministic UUID, `-mw-<id>` slug, or numeric external ID.
+ * O(1) canonical lookup for any direct-link movie by exact deterministic UUID, exact slug,
+ * or exact numeric external ID.
+ * NEVER falls back to stripping a slug prefix to match a colliding numeric ID of a different movie.
  */
 export function lookupDirectCdnMovieByIdOrSlug(idOrSlug: string | null | undefined): {
   movie: Movie;
@@ -718,18 +779,11 @@ export function lookupDirectCdnMovieByIdOrSlug(idOrSlug: string | null | undefin
   if (!key) return null;
 
   const index = getDirectCatalogIndex();
-  let found =
+  const found =
     index.byUuid.get(key) ??
     index.bySlug.get(key) ??
     index.byExternalId.get(key) ??
     null;
-
-  if (!found) {
-    const slugMatch = /-mw-(\d+)$/i.exec(key);
-    if (slugMatch?.[1]) {
-      found = index.byExternalId.get(slugMatch[1]) ?? null;
-    }
-  }
 
   if (!found) return null;
   const resolved = lookupDirectCdnRecordByExternalId(found.record.externalMovieId);
@@ -999,6 +1053,7 @@ async function loadExistingMoviesWithSources(): Promise<
     id: string;
     slug: string;
     title: string;
+    vj_name: string;
     munowatch_id: string | null;
     external_movie_id?: string | null;
     playback_url?: string | null;
@@ -1043,6 +1098,7 @@ async function loadExistingMoviesWithSources(): Promise<
       id: m.id,
       slug: m.slug,
       title: m.title,
+      vj_name: typeof raw["vj_name"] === "string" ? raw["vj_name"] : "",
       munowatch_id: m.munowatch_id ?? null,
       external_movie_id: typeof raw["external_movie_id"] === "string" ? raw["external_movie_id"] : null,
       playback_url: typeof raw["playback_url"] === "string" ? raw["playback_url"] : null,
@@ -1138,7 +1194,9 @@ export async function importMoviesLinksDatabase(params: {
     matchedCount++;
 
     const mismatchCheck = detectTitleMismatch(movie.title, rec.title);
-    if (mismatchCheck.mismatch) {
+    const vjConflict = hasConflictingVj(movie.vj_name, rec.vjName);
+    const recordIntegrity = assessDirectRecordIntegrity(rec);
+    if (mismatchCheck.mismatch || vjConflict || !recordIntegrity.ok) {
       if (mismatchSamples.length < 100) {
         mismatchSamples.push({
           externalMovieId: rec.externalMovieId,
@@ -1149,6 +1207,19 @@ export async function importMoviesLinksDatabase(params: {
           playbackUrl: rec.playbackUrl,
         });
       }
+      if (errorLogs.length < 200) {
+        errorLogs.push({
+          lineNumber: rec.lineNumber,
+          externalMovieId: rec.externalMovieId,
+          reason: !recordIntegrity.ok
+            ? `Skipped corrupted record: ${recordIntegrity.reason}`
+            : vjConflict
+              ? `Skipped conflicting VJ ("${movie.vj_name}" vs "${rec.vjName}") to prevent cross-movie mixup`
+              : `Skipped mismatched title ("${movie.title}" vs "${rec.title}") to prevent cross-movie mixup`,
+        });
+      }
+      // CRITICAL: Never write Movie B's playback URL onto Movie A's DB row when IDs collide across namespaces
+      continue;
     }
 
     const existingUrl = movie.playback_url || movie.sourcePlaybackUrl || movie.sourceVideoUrl;
@@ -2019,7 +2090,22 @@ export async function authorizeMoviePlaybackServer(params: {
       )
     : [];
 
-  const indexMatch = lookupDirectCdnRecordByExternalId(externalMovieId);
+  const rawIndexMatch = lookupDirectCdnRecordByExternalId(externalMovieId);
+  const movieVjName = typeof movieRow["vj_name"] === "string" ? movieRow["vj_name"] : null;
+  const indexMatch =
+    rawIndexMatch &&
+    (!rawIndexMatch.record ||
+      doesDirectRecordMatchMovie(
+        {
+          title,
+          vj_name: movieVjName,
+          external_movie_id: externalMovieId,
+          slug,
+        },
+        rawIndexMatch.record,
+      ))
+      ? rawIndexMatch
+      : null;
 
   // Collect ordered, deduplicated authorized direct CDN candidates (never randomly rotated)
   const directCandidates: string[] = [];

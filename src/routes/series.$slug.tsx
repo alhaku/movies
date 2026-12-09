@@ -115,6 +115,7 @@ function SeriesDetails() {
   const posterFallback = buildPosterFallbackUrl({
     id: s.id,
     title: s.title,
+    vj: s.vj_name,
     year: s.release_year,
     kind: "series",
   });
@@ -127,6 +128,7 @@ function SeriesDetails() {
     <div>
       <section className="relative min-h-[60vh] overflow-hidden md:min-h-[70vh]">
         <img
+          key={`backdrop-${s.id}`}
           src={backdropImg.src}
           srcSet={backdropImg.srcSet}
           sizes={backdropImg.sizes}

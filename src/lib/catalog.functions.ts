@@ -111,7 +111,7 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    `catalog:movies:slim:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+    `catalog:movies:slim:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
       const [{ supabaseAdmin }, { loadDirectPlayableDbMovieIds, mergeDbMoviesWithDirectCdnCatalog }] =
         await Promise.all([
@@ -438,7 +438,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
     }
     const { catalogCache } = await import("./cache.server");
     const payload = await catalogCache.getOrLoad(
-      `catalog:homepage:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+      `catalog:homepage:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
           getCachedSlimMovies(),
@@ -565,7 +565,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:unified:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:unified:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -716,7 +716,7 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
     if (!q) return { items: [], shortcuts: [], totalMatches: 0 };
 
     return catalogCache.getOrLoad(
-      `catalog:quick:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
+      `catalog:quick:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
       async () => {
         const [movies, seriesList] = await Promise.all([
           getCachedSlimMovies(),
@@ -856,7 +856,7 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:search:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:search:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -981,7 +981,7 @@ export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
     }
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:summary:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+      `catalog:summary:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, seriesList, genres, categories] = await Promise.all([
           getCachedSlimMovies(),
@@ -1162,7 +1162,7 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
-      `catalog:movie:v5:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
+      `catalog:movie:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
       async () => {
         const [{ supabaseAdmin }, { checkSingleDbMovieDirectPlayable, lookupDirectCdnMovieByIdOrSlug }] =
           await Promise.all([

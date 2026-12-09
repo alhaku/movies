@@ -211,6 +211,7 @@ export type CachedMovieStreamBundle = {
     munowatch_id?: string | null;
     munowatch_series_code?: string | null;
     title?: string | null;
+    vj_name?: string | null;
     playback_url?: string | null;
     external_movie_id?: string | null;
   } | null;
@@ -241,7 +242,7 @@ export async function loadCachedMovieStreamBundleById(
   movieId: string,
   forceRefresh = false,
 ): Promise<CachedMovieStreamBundle> {
-  const key = `stream-meta:movie:id:${movieId}`;
+  const key = `stream-meta:v2:movie:id:${movieId}`;
   if (forceRefresh) playUrlCache.invalidate(key);
 
   return playUrlCache.getOrLoad(
@@ -250,7 +251,7 @@ export async function loadCachedMovieStreamBundleById(
       const [movieRes, mediaRes] = await Promise.all([
         supabaseAdmin
           .from("movies")
-          .select("id, published, slug, yocinema_id, title")
+          .select("id, published, slug, yocinema_id, title, vj_name")
           .eq("id", movieId)
           .maybeSingle(),
         supabaseAdmin.from("media_sources").select("*").eq("movie_id", movieId).maybeSingle(),
@@ -271,7 +272,7 @@ export async function loadCachedMovieStreamBundleBySlug(
   slug: string,
   forceRefresh = false,
 ): Promise<CachedMovieStreamBundle> {
-  const key = `stream-meta:movie:slug:${slug}`;
+  const key = `stream-meta:v2:movie:slug:${slug}`;
   if (forceRefresh) playUrlCache.invalidate(key);
 
   return playUrlCache.getOrLoad(
@@ -279,7 +280,7 @@ export async function loadCachedMovieStreamBundleBySlug(
     async () => {
       const { data: slugMovie } = await supabaseAdmin
         .from("movies")
-        .select("id, published, slug, yocinema_id, title")
+        .select("id, published, slug, yocinema_id, title, vj_name")
         .eq("slug", slug)
         .maybeSingle();
       if (!slugMovie) {
