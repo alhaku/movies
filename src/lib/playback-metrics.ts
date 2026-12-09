@@ -3,7 +3,15 @@
 // and playback/stream errors. Sends zero PII, tokens, or signed URLs.
 
 export type PlaybackFormat = "hls" | "mp4" | "unknown";
-export type PlaybackProvider = "yocinema" | "axis" | "bunny" | "storage" | "direct" | "live" | "unknown";
+export type PlaybackProvider =
+  | "munowatch"
+  | "yocinema"
+  | "axis"
+  | "bunny"
+  | "storage"
+  | "direct"
+  | "live"
+  | "unknown";
 export type PlaybackEventKind = "startup" | "rebuffer" | "error" | "stream-fail" | "summary";
 
 export type NetworkHint = {

@@ -6,6 +6,8 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Clock,
+  Database,
   Film,
   Gauge,
   Image as ImageIcon,
@@ -13,6 +15,7 @@ import {
   Play,
   RefreshCw,
   Send,
+  ShieldCheck,
   Smartphone,
   Tablet,
   Trash2,
@@ -20,7 +23,11 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { clearWebVitalsFn, getWebVitalsDashboardFn } from "@/lib/vitals.functions";
+import {
+  clearStreamLinkCacheFn,
+  clearWebVitalsFn,
+  getWebVitalsDashboardFn,
+} from "@/lib/vitals.functions";
 import {
   flushPerformanceMetrics,
   getLocalPerformanceSnapshot,
@@ -262,6 +269,17 @@ function AdminPerformanceDashboard() {
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to clear telemetry");
+    },
+  });
+
+  const clearLinkCacheMutation = useMutation({
+    mutationFn: () => clearStreamLinkCacheFn(),
+    onSuccess: (res) => {
+      toast.success(`Cleared ${res.clearedEntries} cached streaming links`);
+      void qc.invalidateQueries({ queryKey: ["admin-web-vitals"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Failed to clear streaming link cache");
     },
   });
 
@@ -654,6 +672,190 @@ function AdminPerformanceDashboard() {
           <p className="mt-4 rounded-xl border border-dashed border-border py-5 text-center text-xs text-muted-foreground">
             No playback telemetry recorded in this window yet. Play any movie, episode, or live
             stream to populate startup latency and buffering metrics.
+          </p>
+        )}
+      </div>
+
+      {/* Backend Streaming Link Cache Performance */}
+      <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="flex items-center gap-2 text-xl sm:text-2xl">
+              <Database className="size-5 text-primary" /> Streaming Link Cache Performance
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Backend MunoWatch streaming link resolution cache, expiration tracking, and startup
+              timings. Signed streaming URLs and tokens are never exposed here.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/50 px-2.5 py-1 text-[11px] text-muted-foreground">
+              <ShieldCheck className="size-3.5 text-emerald-400" />
+              Backend:{" "}
+              <strong className="text-foreground">
+                {data?.streamLinkCache.storageBackend === "upstash"
+                  ? "Redis (Upstash) + L1"
+                  : "In-Memory L1"}
+              </strong>
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => clearLinkCacheMutation.mutate()}
+              disabled={clearLinkCacheMutation.isPending}
+              className="gap-1.5 text-xs"
+            >
+              <Trash2 className="size-3.5" /> Purge Link Cache
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Cached Links
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {data?.streamLinkCache.totalCachedLinks ?? 0}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Active valid sources
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Cache Hit Rate
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none text-emerald-400">
+              {data?.streamLinkCache.hitRatePct ?? 0}%
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              {data?.streamLinkCache.cacheHits ?? 0} hits · {data?.streamLinkCache.dedupedHits ?? 0} deduped
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Cache Misses
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {data?.streamLinkCache.cacheMisses ?? 0}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Fresh upstream fetches
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Expired Links
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none text-amber-400">
+              {data?.streamLinkCache.expiredEvents ?? 0}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Evicted / refreshed
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Failed Resolutions
+            </p>
+            <p
+              className={`mt-2 font-display text-3xl leading-none ${
+                (data?.streamLinkCache.failedResolutions ?? 0) > 0
+                  ? "text-rose-400"
+                  : "text-foreground"
+              }`}
+            >
+              {data?.streamLinkCache.failedResolutions ?? 0}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Out of {data?.streamLinkCache.totalRequests ?? 0} requests
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Avg API Response
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {formatMsValue(data?.streamLinkCache.avgApiResponseMs)}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              p75 {formatMsValue(data?.streamLinkCache.p75ApiResponseMs)} · resolve{" "}
+              {formatMsValue(data?.streamLinkCache.avgResolutionMs)}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/40 p-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Avg Video Startup
+            </p>
+            <p className="mt-2 font-display text-3xl leading-none">
+              {formatMsValue(data?.streaming.ttffAvgMs ?? data?.streaming.ttffP50Ms)}
+            </p>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Init avg {formatMsValue(data?.streaming.playerInitAvgMs)}
+            </p>
+          </div>
+        </div>
+
+        {(data?.streamLinkCache.recentEntries.length ?? 0) > 0 ? (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[560px] text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted-foreground">
+                  <th className="py-2 pr-3 font-medium">Movie ID</th>
+                  <th className="py-2 pr-3 font-medium">Format</th>
+                  <th className="py-2 pr-3 font-medium">Quality</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 pr-3 font-medium">Fetched</th>
+                  <th className="py-2 text-right font-medium">Expires In</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {data?.streamLinkCache.recentEntries.map((entry) => (
+                  <tr key={entry.movieId}>
+                    <td className="py-2 pr-3 font-mono text-xs">{entry.movieId}</td>
+                    <td className="py-2 pr-3 uppercase text-xs font-medium">{entry.format}</td>
+                    <td className="py-2 pr-3 text-xs text-muted-foreground">
+                      {entry.quality ?? "Auto"}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <span
+                        className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                          entry.status === "valid"
+                            ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-400"
+                            : "border-amber-500/30 bg-amber-500/15 text-amber-400"
+                        }`}
+                      >
+                        {entry.status === "valid" ? "Valid" : "Expired"}
+                      </span>
+                    </td>
+                    <td className="py-2 pr-3 text-xs text-muted-foreground">
+                      {new Date(entry.fetchedAt).toLocaleTimeString()}
+                    </td>
+                    <td className="py-2 text-right text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="size-3" />
+                        {entry.expiresInSeconds > 0
+                          ? `${Math.floor(entry.expiresInSeconds / 60)}m ${entry.expiresInSeconds % 60}s`
+                          : "Expired"}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="mt-4 rounded-xl border border-dashed border-border py-5 text-center text-xs text-muted-foreground">
+            No cached streaming links recorded yet. Open a movie details page or start playback to
+            populate backend streaming link cache metrics.
           </p>
         )}
       </div>

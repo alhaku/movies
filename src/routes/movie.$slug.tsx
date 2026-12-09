@@ -1,7 +1,7 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Globe, Loader2, Mic, Play, Star, User } from "lucide-react";
 import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
@@ -84,6 +84,13 @@ function MovieDetails() {
   });
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
+
+  // Begin resolving and caching the streaming source in the background as soon as
+  // the user opens Movie Details (returns only safe preconnect metadata, never URLs).
+  useEffect(() => {
+    if (!movie?.id) return;
+    warmMovieStream(movie.id, movie.slug);
+  }, [movie?.id, movie?.slug]);
 
   if (isLoading && !movie) return <Spinner />;
   if (!movie) {

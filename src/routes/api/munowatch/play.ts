@@ -150,7 +150,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     ) {
       await upstream.body?.cancel().catch(() => {});
       if (payload.kind === "movie" || payload.kind === "episode") {
-        await invalidateMunowatchPlayUrl(payload.munowatchId);
+        await invalidateMunowatchPlayUrl(payload.munowatchId, { markExpired: true });
       }
       const refreshed = await resolveTicketMediaUrl(payload, true).catch(() => null);
       if (refreshed && isSafeMunowatchMediaUrl(refreshed)) {

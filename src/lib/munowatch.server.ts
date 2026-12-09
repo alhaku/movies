@@ -1828,105 +1828,306 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
   return trimmed;
 }
 
-export async function resolveMunowatchPlayUrl(
-  munowatchId: string,
-  options: { forceRefresh?: boolean } = {},
-): Promise<string | null> {
-  if (MUNOWATCH_API_DISCONNECTED) return null;
-  const cleanId = munowatchId.trim();
-  if (!cleanId) return null;
+function parseJsonPlayPayload(
+  raw: unknown,
+  baseUrl: string,
+): {
+  resolvedUrl: string;
+  quality?: string | null | undefined;
+  format?: "mp4" | "hls" | "webm" | "mkv" | "unknown" | undefined;
+  expiresAtMs?: number | null | undefined;
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const nested =
+    obj["data"] && typeof obj["data"] === "object"
+      ? (obj["data"] as Record<string, unknown>)
+      : obj["movie"] && typeof obj["movie"] === "object"
+        ? (obj["movie"] as Record<string, unknown>)
+        : null;
+  const sources = nested ? [obj, nested] : [obj];
 
-  if (!options.forceRefresh && isMunowatchMovieUnavailable(cleanId)) {
-    return null;
+  const urlKeys = [
+    "playingurl",
+    "playing_url",
+    "streamurl",
+    "stream_url",
+    "video_url",
+    "videoUrl",
+    "playback_url",
+    "playbackUrl",
+    "hls_url",
+    "mp4_url",
+    "url",
+    "link",
+  ];
+
+  let candidate = "";
+  let matchedObj: Record<string, unknown> = obj;
+  for (const s of sources) {
+    for (const k of urlKeys) {
+      const val = s[k];
+      if (typeof val === "string" && val.trim()) {
+        candidate = val.trim();
+        matchedObj = s;
+        break;
+      }
+    }
+    if (candidate) break;
   }
 
-  const { playUrlCache } = await import("./cache.server");
-  const cacheKey = `munowatch:play:v1:${cleanId}`;
+  if (!candidate) return null;
+
+  try {
+    const parsed = new URL(candidate, `${baseUrl}/`);
+    parsed.searchParams.delete("api_key");
+    let cleaned = stripMunowatchApiKeyFromRedirect(parsed.toString(), baseUrl);
+    const parsedCleaned = new URL(cleaned);
+    if (
+      parsedCleaned.protocol === "http:" &&
+      parsedCleaned.hostname.toLowerCase().endsWith(".b-cdn.net")
+    ) {
+      parsedCleaned.protocol = "https:";
+      cleaned = parsedCleaned.toString();
+    }
+    if (!isSafeMunowatchMediaUrl(cleaned)) return null;
+
+    const rawQuality =
+      typeof matchedObj["quality"] === "string"
+        ? matchedObj["quality"]
+        : typeof matchedObj["resolution"] === "string"
+          ? matchedObj["resolution"]
+          : typeof obj["quality"] === "string"
+            ? obj["quality"]
+            : null;
+    const rawFormat =
+      typeof matchedObj["format"] === "string"
+        ? matchedObj["format"]
+        : typeof matchedObj["type"] === "string"
+          ? matchedObj["type"]
+          : null;
+    const rawExpires =
+      matchedObj["expires_at"] ??
+      matchedObj["expiresAt"] ??
+      matchedObj["expires"] ??
+      matchedObj["exp"] ??
+      obj["expires_at"] ??
+      obj["expiresAt"] ??
+      null;
+
+    let expiresAtMs: number | null = null;
+    if (typeof rawExpires === "number" && Number.isFinite(rawExpires) && rawExpires > 0) {
+      expiresAtMs = rawExpires > 1_000_000_000_000 ? rawExpires : rawExpires * 1000;
+    } else if (typeof rawExpires === "string" && rawExpires.trim()) {
+      const num = Number(rawExpires.trim());
+      if (Number.isFinite(num) && num > 0) {
+        expiresAtMs = num > 1_000_000_000_000 ? num : num * 1000;
+      } else {
+        const parsedTs = Date.parse(rawExpires.trim());
+        if (Number.isFinite(parsedTs)) expiresAtMs = parsedTs;
+      }
+    }
+
+    let format: "mp4" | "hls" | "webm" | "mkv" | "unknown" | undefined;
+    if (rawFormat) {
+      const f = rawFormat.trim().toLowerCase();
+      if (f.includes("hls") || f.includes("m3u8")) format = "hls";
+      else if (f.includes("mp4")) format = "mp4";
+      else if (f.includes("webm")) format = "webm";
+      else if (f.includes("mkv")) format = "mkv";
+    }
+
+    return {
+      resolvedUrl: cleaned,
+      quality: rawQuality,
+      format,
+      expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveMunowatchPlayRecord(
+  munowatchId: string,
+  options: { forceRefresh?: boolean } = {},
+) {
+  if (MUNOWATCH_API_DISCONNECTED) {
+    return {
+      entry: null,
+      cacheStatus: "failed" as const,
+      resolutionMs: 0,
+      apiFetchMs: null,
+    };
+  }
+
+  const {
+    getOrResolveCachedStreamLink,
+    isValidMunowatchContentId,
+  } = await import("./stream-link-cache.server");
+
+  const cleanId = munowatchId.trim();
+  if (!isValidMunowatchContentId(cleanId)) {
+    return {
+      entry: null,
+      cacheStatus: "failed" as const,
+      resolutionMs: 0,
+      apiFetchMs: null,
+    };
+  }
+
+  if (!options.forceRefresh && isMunowatchMovieUnavailable(cleanId)) {
+    return {
+      entry: null,
+      cacheStatus: "failed" as const,
+      resolutionMs: 0,
+      apiFetchMs: null,
+    };
+  }
+
   if (options.forceRefresh) {
-    playUrlCache.invalidate(cacheKey);
     unavailableMovieIds.delete(cleanId);
   }
 
-  const resolved = await playUrlCache.getOrLoad<string | null>(
-    cacheKey,
-    async () => {
+  return getOrResolveCachedStreamLink({
+    movieId: cleanId,
+    forceRefresh: options.forceRefresh,
+    maxRetries: 2,
+    retryBaseDelayMs: 250,
+    validateUrl: isSafeMunowatchMediaUrl,
+    fetcher: async () => {
       const baseUrl = munowatchBaseUrl();
       const targetUrl = buildMunowatchRequestUrl(
         `/movie/${encodeURIComponent(cleanId)}/play`,
         baseUrl,
       );
+      const apiKey = munowatchApiKey();
       let deadItemUpstream = false;
-      try {
-        const apiKey = munowatchApiKey();
-        const res = await fetch(targetUrl, {
-          method: "GET",
-          headers: {
-            Accept: "application/json,*/*",
-            ...(apiKey ? { "X-Api-Key": apiKey } : {}),
-          },
-          redirect: "manual",
-          signal: AbortSignal.timeout(6_000),
-        });
-        captureQuotaFromHeaders(res.headers);
-        if (res.status >= 300 && res.status < 400) {
-          const loc = res.headers.get("location");
-          await res.body?.cancel().catch(() => {});
-          if (loc) {
-            let candidate = stripMunowatchApiKeyFromRedirect(
-              new URL(loc, `${baseUrl}/`).toString(),
-              baseUrl,
-            );
-            try {
-              const parsedCandidate = new URL(candidate);
-              if (
-                parsedCandidate.protocol === "http:" &&
-                parsedCandidate.hostname.toLowerCase().endsWith(".b-cdn.net")
-              ) {
-                parsedCandidate.protocol = "https:";
-                candidate = parsedCandidate.toString();
-              }
-            } catch {
-              // keep candidate as-is
+
+      const res = await fetch(targetUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/json,*/*",
+          ...(apiKey ? { "X-Api-Key": apiKey } : {}),
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(6_000),
+      });
+      captureQuotaFromHeaders(res.headers);
+
+      // 1. Standard 3xx redirect from /movie/{id}/play -> playable CDN URL
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        const cacheControl = res.headers.get("cache-control");
+        const responseExpiresHeader = res.headers.get("expires");
+        await res.body?.cancel().catch(() => {});
+        if (loc) {
+          let candidate = stripMunowatchApiKeyFromRedirect(
+            new URL(loc, `${baseUrl}/`).toString(),
+            baseUrl,
+          );
+          try {
+            const parsedCandidate = new URL(candidate);
+            if (
+              parsedCandidate.protocol === "http:" &&
+              parsedCandidate.hostname.toLowerCase().endsWith(".b-cdn.net")
+            ) {
+              parsedCandidate.protocol = "https:";
+              candidate = parsedCandidate.toString();
             }
-            if (isSafeMunowatchMediaUrl(candidate)) return candidate;
+          } catch {
+            // keep candidate as-is
           }
-        } else if (!res.ok) {
-          const snippet = await readErrorBodySnippet(res);
-          if (res.status === 401 || res.status === 403 || res.status === 429) {
-            deadItemUpstream = true;
-            recordMunowatchError(
-              `/movie/${cleanId}/play`,
-              res.status,
-              formatMunowatchErrorMessage(
-                res.status,
-                `/movie/${cleanId}/play`,
-                snippet,
-                res.headers.get("content-type") ?? "",
-                baseUrl,
-              ),
-            );
-          } else if (isMunowatchDeadItemResponse(res.status, snippet)) {
-            deadItemUpstream = true;
-            markMunowatchMovieUnavailable(cleanId, res.status, snippet || "Unavailable upstream");
+          if (isSafeMunowatchMediaUrl(candidate)) {
+            return {
+              resolvedUrl: candidate,
+              cacheControl,
+              responseExpiresHeader,
+              sourceEndpoint: "/movie/{id}/play",
+            };
+          }
+        }
+      } else if (res.ok) {
+        // 2. Direct 200 OK JSON payload returned by /movie/{id}/play
+        const ct = res.headers.get("content-type") ?? "";
+        const cacheControl = res.headers.get("cache-control");
+        const responseExpiresHeader = res.headers.get("expires");
+        if (ct.toLowerCase().includes("json")) {
+          const jsonBody = await res.json().catch(() => null);
+          const parsed = parseJsonPlayPayload(jsonBody, baseUrl);
+          if (parsed) {
+            return {
+              ...parsed,
+              cacheControl,
+              responseExpiresHeader,
+              sourceEndpoint: "/movie/{id}/play",
+            };
           }
         } else {
           await res.body?.cancel().catch(() => {});
         }
-      } catch {
-        // Fall through to movie detail endpoint
+      } else {
+        const snippet = await readErrorBodySnippet(res);
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
+          deadItemUpstream = true;
+          recordMunowatchError(
+            `/movie/${cleanId}/play`,
+            res.status,
+            formatMunowatchErrorMessage(
+              res.status,
+              `/movie/${cleanId}/play`,
+              snippet,
+              res.headers.get("content-type") ?? "",
+              baseUrl,
+            ),
+          );
+          const err = new Error(`Upstream rejected request (${res.status})`) as Error & {
+            status?: number;
+            retryable?: boolean;
+          };
+          err.status = res.status;
+          err.retryable = false;
+          throw err;
+        }
+        if (isMunowatchDeadItemResponse(res.status, snippet)) {
+          deadItemUpstream = true;
+          markMunowatchMovieUnavailable(cleanId, res.status, snippet || "Unavailable upstream");
+          const err = new Error(`Upstream title unavailable (${res.status})`) as Error & {
+            status?: number;
+            retryable?: boolean;
+          };
+          err.status = res.status;
+          err.retryable = false;
+          throw err;
+        }
+        if (res.status >= 500 || res.status === 408) {
+          const err = new Error(`Transient upstream error (${res.status})`) as Error & {
+            status?: number;
+            retryable?: boolean;
+          };
+          err.status = res.status;
+          err.retryable = true;
+          throw err;
+        }
       }
 
       if (deadItemUpstream) {
         return null;
       }
 
+      // 3. Fallback to /movie/{id} metadata endpoint when /movie/{id}/play did not redirect or return JSON URL
       try {
         const detail = await fetchMunowatchMovie(cleanId, {
           retries: 0,
           suppressErrorLog: true,
         });
         const playing = detail.playingurl?.trim() || "";
-        if (isSafeMunowatchMediaUrl(playing)) return playing;
+        if (isSafeMunowatchMediaUrl(playing)) {
+          return {
+            resolvedUrl: playing,
+            sourceEndpoint: "/movie/{id}",
+          };
+        }
         const streamRaw = detail.streamurl?.trim() || "";
         if (streamRaw) {
           try {
@@ -1934,13 +2135,17 @@ export async function resolveMunowatchPlayUrl(
               streamRaw.startsWith("/") ? streamRaw : streamRaw,
               `${baseUrl}/`,
             );
-            // Strip any masked/embedded api_key query param; fetchMunowatchMediaSafe attaches the real server key.
             parsedStream.searchParams.delete("api_key");
             const resolvedStream = stripMunowatchApiKeyFromRedirect(
               parsedStream.toString(),
               baseUrl,
             );
-            if (isSafeMunowatchMediaUrl(resolvedStream)) return resolvedStream;
+            if (isSafeMunowatchMediaUrl(resolvedStream)) {
+              return {
+                resolvedUrl: resolvedStream,
+                sourceEndpoint: "/movie/{id}",
+              };
+            }
           } catch {
             // ignore malformed streamurl
           }
@@ -1950,49 +2155,44 @@ export async function resolveMunowatchPlayUrl(
       }
       return null;
     },
-    {
-      ttlMs: 1000 * 60 * 15, // 15 min fresh (Bunny Pull Zone URLs are stable; proxy auto-invalidates on 401/403/404/410)
-      staleTtlMs: 1000 * 60 * 45, // 45 min background stale-while-revalidate so viewers never wait on cold resolves
-      allowDistributed: true,
-      estimateBytes: (val) => (typeof val === "string" ? val.length * 2 + 64 : 64),
-    },
-  );
-
-  if (!resolved) {
-    playUrlCache.invalidate(cacheKey);
-  }
-  return resolved;
+  });
 }
 
-export async function invalidateMunowatchPlayUrl(munowatchId: string): Promise<void> {
-  const { playUrlCache } = await import("./cache.server");
-  playUrlCache.invalidate(`munowatch:play:v1:${munowatchId.trim()}`);
+export async function resolveMunowatchPlayUrl(
+  munowatchId: string,
+  options: { forceRefresh?: boolean } = {},
+): Promise<string | null> {
+  const result = await resolveMunowatchPlayRecord(munowatchId, options);
+  return result.entry?.resolvedUrl ?? null;
+}
+
+export async function invalidateMunowatchPlayUrl(
+  munowatchId: string,
+  options: { markExpired?: boolean } = {},
+): Promise<void> {
+  const { invalidateCachedStreamLink } = await import("./stream-link-cache.server");
+  await invalidateCachedStreamLink(munowatchId.trim(), options);
 }
 
 /**
- * Seeds `playUrlCache` with a verified direct CDN URL already returned by `/movie/:id`
+ * Seeds the backend streaming link cache with a verified direct CDN URL already returned by `/movie/:id`
  * so synced or repaired titles start playing immediately without a cold `/play` hop.
+ * Strictly honors URL expiration timestamps and rejects unsafe URLs.
  */
 export async function seedMunowatchPlayUrlCache(
   munowatchId: string,
   directUrl: string,
+  options: { quality?: string | null; expiresAtMs?: number | null } = {},
 ): Promise<void> {
-  const cleanId = munowatchId.trim();
-  const cleanUrl = directUrl.trim();
-  if (!cleanId || !isSafeMunowatchMediaUrl(cleanUrl)) return;
-  const { playUrlCache } = await import("./cache.server");
-  const cacheKey = `munowatch:play:v1:${cleanId}`;
-  playUrlCache.invalidate(cacheKey);
-  await playUrlCache.getOrLoad<string | null>(
-    cacheKey,
-    async () => cleanUrl,
-    {
-      ttlMs: 1000 * 60 * 15,
-      staleTtlMs: 1000 * 60 * 45,
-      allowDistributed: true,
-      estimateBytes: (val) => (typeof val === "string" ? val.length * 2 + 64 : 64),
-    },
-  );
+  const { seedCachedStreamLink } = await import("./stream-link-cache.server");
+  await seedCachedStreamLink({
+    movieId: munowatchId,
+    resolvedUrl: directUrl,
+    quality: options.quality,
+    expiresAtMs: options.expiresAtMs,
+    sourceEndpoint: "/movie/{id}",
+    validateUrl: isSafeMunowatchMediaUrl,
+  });
 }
 
 export async function resolveMunowatchSeriesPlayUrl(
@@ -2088,8 +2288,8 @@ export async function resolveMunowatchSeriesPlayUrl(
       return { cdnUrl, episodeId: epId };
     },
     {
-      ttlMs: 1000 * 60 * 15,
-      staleTtlMs: 1000 * 60 * 30,
+      ttlMs: 1000 * 60 * 10,
+      staleTtlMs: 0,
       allowDistributed: true,
     },
   );

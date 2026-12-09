@@ -1,6 +1,6 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Globe, Loader2, Mic, Play, Star } from "lucide-react";
 import { getSeriesPreview, seriesQuery } from "@/lib/catalog";
 import {
@@ -90,6 +90,12 @@ function SeriesDetails() {
   const primaryEpisode = lastWatched ?? s?.episodes[0];
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
+
+  // Begin resolving and caching the primary episode source in the background on detail view
+  useEffect(() => {
+    if (!primaryEpisode?.id) return;
+    warmEpisodeStream(primaryEpisode.id);
+  }, [primaryEpisode?.id]);
 
   if (isLoading && !s) return <Spinner />;
   if (!s) {

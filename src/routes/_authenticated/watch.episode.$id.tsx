@@ -64,6 +64,7 @@ function WatchEpisode() {
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
   const authRedirectedRef = useRef(false);
+  const autoRefreshCountRef = useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
@@ -71,6 +72,9 @@ function WatchEpisode() {
   useEffect(() => {
     preconnectKnownVideoCdn();
     clickStartedAtRef.current = consumePlayClickStart();
+    autoRefreshCountRef.current = 0;
+    setRefreshNonce(0);
+    setClientStreamFetchMs(undefined);
   }, [id]);
 
   const ep = useQuery(episodeDetailQuery(id));
@@ -92,7 +96,7 @@ function WatchEpisode() {
         if (!res.ok && res.reason === "provider-error") {
           reportPlaybackMetric({
             kind: "stream-fail",
-            provider: "yocinema",
+            provider: "munowatch",
             format: "unknown",
             streamFetchMs: elapsed,
             errorCode: "provider_error",
@@ -103,7 +107,7 @@ function WatchEpisode() {
         if (!isUnauthorizedAuthError(err)) {
           reportPlaybackMetric({
             kind: "stream-fail",
-            provider: "yocinema",
+            provider: "munowatch",
             format: "unknown",
             streamFetchMs: Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)),
             errorCode: "stream_fetch_error",
@@ -116,6 +120,8 @@ function WatchEpisode() {
   const save = useSaveProgress(userId, { episodeId: id });
 
   const handleSourceExpired = useCallback(() => {
+    if (autoRefreshCountRef.current >= 2) return;
+    autoRefreshCountRef.current += 1;
     setRefreshNonce((n) => n + 1);
   }, []);
 
@@ -146,13 +152,15 @@ function WatchEpisode() {
   const telemetryContext = useMemo(
     () => ({
       provider:
-        stream.data?.ok && stream.data.provider === "yocinema"
-          ? ("yocinema" as const)
-          : stream.data?.ok && stream.data.provider === "bunny"
-            ? ("bunny" as const)
-            : stream.data?.ok && stream.data.provider === "storage"
-              ? ("storage" as const)
-              : ("direct" as const),
+        stream.data?.ok && stream.data.provider === "munowatch"
+          ? ("munowatch" as const)
+          : stream.data?.ok && stream.data.provider === "yocinema"
+            ? ("yocinema" as const)
+            : stream.data?.ok && stream.data.provider === "bunny"
+              ? ("bunny" as const)
+              : stream.data?.ok && stream.data.provider === "storage"
+                ? ("storage" as const)
+                : ("direct" as const),
       mediaType: "episode" as const,
       streamFetchMs:
         clientStreamFetchMs ?? (stream.data?.ok ? stream.data.resolveMs : undefined),

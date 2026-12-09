@@ -38,3 +38,20 @@ export const clearWebVitalsFn = createServerFn({ method: "POST" })
     });
     return result;
   });
+
+export const clearStreamLinkCacheFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { clearStreamLinkCache } = await import("./stream-link-cache.server");
+    const result = await clearStreamLinkCache({ resetMetrics: false });
+    await logAdminAction({
+      actor,
+      action: "stream_link_cache.clear",
+      targetType: "cache",
+      targetId: "munowatch-stream-links",
+      metadata: { clearedEntries: result.clearedEntries },
+    });
+    return result;
+  });

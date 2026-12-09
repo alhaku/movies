@@ -48,6 +48,7 @@ function WatchMovie() {
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
   const authRedirectedRef = useRef(false);
+  const autoRefreshCountRef = useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
@@ -56,6 +57,7 @@ function WatchMovie() {
     preconnectKnownVideoCdn();
     clickStartedAtRef.current = consumePlayClickStart();
     authRedirectedRef.current = false;
+    autoRefreshCountRef.current = 0;
     setRefreshNonce(0);
     setClientStreamFetchMs(undefined);
   }, [slug]);
@@ -85,7 +87,7 @@ function WatchMovie() {
         if (!res.ok && res.reason === "provider-error") {
           reportPlaybackMetric({
             kind: "stream-fail",
-            provider: "yocinema",
+            provider: "munowatch",
             format: "unknown",
             streamFetchMs: elapsed,
             errorCode: "provider_error",
@@ -96,7 +98,7 @@ function WatchMovie() {
         if (!isUnauthorizedAuthError(err)) {
           reportPlaybackMetric({
             kind: "stream-fail",
-            provider: "yocinema",
+            provider: "munowatch",
             format: "unknown",
             streamFetchMs: Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)),
             errorCode: "stream_fetch_error",
@@ -109,6 +111,8 @@ function WatchMovie() {
   const save = useSaveProgress(userId, { movieId: movie?.id });
 
   const handleSourceExpired = useCallback(() => {
+    if (autoRefreshCountRef.current >= 2) return;
+    autoRefreshCountRef.current += 1;
     setRefreshNonce((n) => n + 1);
   }, []);
 
@@ -138,13 +142,15 @@ function WatchMovie() {
   const telemetryContext = useMemo(
     () => ({
       provider:
-        stream.data?.ok && stream.data.provider === "yocinema"
-          ? ("yocinema" as const)
-          : stream.data?.ok && stream.data.provider === "bunny"
-            ? ("bunny" as const)
-            : stream.data?.ok && stream.data.provider === "storage"
-              ? ("storage" as const)
-              : ("direct" as const),
+        stream.data?.ok && stream.data.provider === "munowatch"
+          ? ("munowatch" as const)
+          : stream.data?.ok && stream.data.provider === "yocinema"
+            ? ("yocinema" as const)
+            : stream.data?.ok && stream.data.provider === "bunny"
+              ? ("bunny" as const)
+              : stream.data?.ok && stream.data.provider === "storage"
+                ? ("storage" as const)
+                : ("direct" as const),
       mediaType: "movie" as const,
       streamFetchMs:
         clientStreamFetchMs ?? (stream.data?.ok ? stream.data.resolveMs : undefined),

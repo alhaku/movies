@@ -183,7 +183,7 @@ function shouldWarm(key: string): boolean {
 
 function runWarm(
   key: string,
-  payload: { movieId: string } | { episodeId: string },
+  payload: { movieId: string; movieSlug?: string } | { episodeId: string },
 ): void {
   if (typeof window === "undefined") return;
   preconnectKnownVideoCdn();
@@ -205,10 +205,18 @@ function runWarm(
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_SLUG_RE = /^[a-zA-Z0-9_-]{1,160}$/;
 
-export function warmMovieStream(movieId: string | null | undefined): void {
+export function warmMovieStream(
+  movieId: string | null | undefined,
+  movieSlug?: string | null | undefined,
+): void {
   if (!movieId || !UUID_RE.test(movieId)) return;
-  runWarm(`movie:${movieId}`, { movieId });
+  const cleanSlug =
+    typeof movieSlug === "string" && SAFE_SLUG_RE.test(movieSlug.trim())
+      ? movieSlug.trim()
+      : undefined;
+  runWarm(`movie:${movieId}`, cleanSlug ? { movieId, movieSlug: cleanSlug } : { movieId });
 }
 
 export function warmEpisodeStream(episodeId: string | null | undefined): void {

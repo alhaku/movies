@@ -44,6 +44,12 @@ export type StreamResult =
       provider?: "yocinema" | "munowatch" | "bunny" | "storage" | "direct";
       /** Server-side time taken to resolve stream URL and verify entitlement (ms). */
       resolveMs?: number;
+      /** Non-sensitive detected video container format (never includes URL or token). */
+      videoFormat?: "mp4" | "hls" | "webm" | "mkv" | "unknown";
+      /** Non-sensitive quality label if provided by upstream (e.g. 1080p, 720p). */
+      videoQuality?: string | null;
+      /** Non-sensitive backend link cache status for telemetry. */
+      cacheStatus?: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | "bypass";
     }
   | { ok: false; reason: "preview-used" | "promo-expired" | "not-found" | "provider-error"; message?: string };
 
@@ -67,7 +73,18 @@ export type ViewingAccessStatus = {
 const PAID_SIGNED_URL_TTL_SECONDS = 60 * 30; // 30-minute short-lived signed playback URL
 
 const target = z.union([
-  z.object({ movieId: z.string().uuid() }).strict(),
+  z
+    .object({
+      movieId: z.string().uuid(),
+      movieSlug: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .regex(/^[a-zA-Z0-9_-]+$/)
+        .optional(),
+    })
+    .strict(),
   z.object({ episodeId: z.string().uuid() }).strict(),
 ]);
 
@@ -228,6 +245,21 @@ export const warmStreamSource = createServerFn({ method: "POST" })
           }
           munowatchSeasonNum = epFallback.season_number ?? 1;
           munowatchEpisodeNum = epFallback.episode_number ?? 1;
+        }
+      }
+
+      // Live MunoWatch catalog lookup when movie/episode is served directly from MunoWatch API (not in Supabase DB)
+      if (!munowatchId && !munowatchSeriesCode && !HIDE_MUNOWATCH_CATALOG) {
+        const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
+        const liveRef =
+          "movieId" in data
+            ? await lookupLiveMunowatchStreamRef({
+                movieId: data.movieId,
+                ...(data.movieSlug ? { movieSlug: data.movieSlug } : {}),
+              })
+            : await lookupLiveMunowatchStreamRef({ episodeId: data.episodeId });
+        if (liveRef?.munowatchId) {
+          munowatchId = liveRef.munowatchId;
         }
       }
 
@@ -677,6 +709,9 @@ export const getStream = createServerFn({ method: "POST" })
     let cdnDomain: string | null = null;
     let alternateAudioSources: StreamAudioSource[] | undefined;
     let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
+    let videoFormat: "mp4" | "hls" | "webm" | "mkv" | "unknown" | undefined;
+    let videoQuality: string | null | undefined;
+    let cacheStatus: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | "bypass" | undefined;
 
     // Direct CDN fast-path: check verified direct MP4/HLS/supported CDN URLs from DB or movieslinks.txt index
     const { classifyStreamingUrl, doesDirectRecordMatchMovie } = await import("./direct-cdn");
@@ -796,14 +831,27 @@ export const getStream = createServerFn({ method: "POST" })
       // (`/api/munowatch/play`), while pre-warming the CDN URL cache here so the first
       // `<video>` Range request starts immediately with zero upstream resolution delay.
       let resolvedUpstream: string | null = null;
+      let resolvedFormat: "mp4" | "hls" | "webm" | "mkv" | "unknown" | undefined;
+      let resolvedQuality: string | null | undefined;
+      let resolvedCacheStatus: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | undefined;
+
       if (munowatchId) {
-        resolvedUpstream = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+        const playRecord = await munoMod
+          .resolveMunowatchPlayRecord(munowatchId, { forceRefresh })
+          .catch(() => null);
+        resolvedUpstream = playRecord?.entry?.resolvedUrl ?? null;
+        resolvedFormat = playRecord?.entry?.format;
+        resolvedQuality = playRecord?.entry?.quality ?? null;
+        if (playRecord && playRecord.cacheStatus !== "failed") {
+          resolvedCacheStatus = playRecord.cacheStatus;
+        }
       } else if (munowatchSeriesCode) {
         const seriesRes = await munoMod
           .resolveMunowatchSeriesPlayUrl(
             munowatchSeriesCode,
             munowatchSeasonNum ?? 1,
             munowatchEpisodeNum ?? 1,
+            { forceRefresh },
           )
           .catch(() => null);
         resolvedUpstream = seriesRes?.cdnUrl ?? null;
@@ -827,6 +875,9 @@ export const getStream = createServerFn({ method: "POST" })
 
       url = proxyUrl;
       fallbackUrl = null;
+      videoFormat = resolvedFormat;
+      videoQuality = resolvedQuality;
+      cacheStatus = resolvedCacheStatus;
     } else if (yocinemaMovieId) {
       if (HIDE_YOCINEMA_CATALOG && !isAdmin) {
         return { ok: false, reason: "not-found" };
@@ -1008,6 +1059,9 @@ export const getStream = createServerFn({ method: "POST" })
       resumePosition,
       provider,
       resolveMs: Math.max(0, Date.now() - streamStartedAt),
+      ...(videoFormat ? { videoFormat } : {}),
+      ...(videoQuality !== undefined ? { videoQuality } : {}),
+      ...(cacheStatus ? { cacheStatus } : {}),
     };
   });
 

@@ -5,6 +5,10 @@
 
 import { z } from "zod";
 import { getServerEnv } from "./env.server";
+import {
+  getStreamLinkCacheAdminMetrics,
+  type StreamLinkCacheAdminSnapshot,
+} from "./stream-link-cache.server";
 
 export const WEB_VITAL_NAMES = ["LCP", "CLS", "INP", "FCP", "TTFB"] as const;
 export type WebVitalName = (typeof WEB_VITAL_NAMES)[number];
@@ -129,6 +133,7 @@ export const PLAYBACK_EVENT_KINDS = [
 export type PlaybackEventKind = (typeof PLAYBACK_EVENT_KINDS)[number];
 
 export const PLAYBACK_PROVIDERS = [
+  "munowatch",
   "yocinema",
   "axis",
   "bunny",
@@ -225,8 +230,10 @@ export type StreamingPerformanceSummary = {
   totalStartups: number;
   streamFetchP50Ms: number | null;
   streamFetchP75Ms: number | null;
+  playerInitAvgMs: number | null;
   playerInitP50Ms: number | null;
   playerInitP75Ms: number | null;
+  ttffAvgMs: number | null;
   ttffP50Ms: number | null;
   ttffP75Ms: number | null;
   ttffP95Ms: number | null;
@@ -326,6 +333,7 @@ export type WebVitalsDashboardSummary = {
   deviceBreakdown: Array<{ device: DeviceType; count: number; pct: number }>;
   recentSamples: StoredWebVitalSample[];
   streaming: StreamingPerformanceSummary;
+  streamLinkCache: StreamLinkCacheAdminSnapshot;
 };
 
 const MAX_BUFFER_SAMPLES = 2500;
@@ -699,14 +707,18 @@ export function aggregateStreamingPerformance(
   byProvider.sort((a, b) => b.startups - a.startups || b.errors - a.errors);
 
   const recentEvents = [...events].sort((a, b) => b.timestamp - a.timestamp).slice(0, 25);
+  const avgNum = (vals: number[]): number | null =>
+    vals.length > 0 ? Math.round(vals.reduce((acc, v) => acc + v, 0) / vals.length) : null;
 
   return {
     totalEvents: events.length,
     totalStartups: startups.length,
     streamFetchP50Ms: percentile(streamFetches, 50),
     streamFetchP75Ms: percentile(streamFetches, 75),
+    playerInitAvgMs: avgNum(playerInits),
     playerInitP50Ms: percentile(playerInits, 50),
     playerInitP75Ms: percentile(playerInits, 75),
+    ttffAvgMs: avgNum(ttffs),
     ttffP50Ms: percentile(ttffs, 50),
     ttffP75Ms: percentile(ttffs, 75),
     ttffP95Ms: percentile(ttffs, 95),
@@ -946,6 +958,7 @@ export function aggregateWebVitals(
     deviceBreakdown,
     recentSamples,
     streaming: aggregateStreamingPerformance(allPlaybackEvents, filter),
+    streamLinkCache: getStreamLinkCacheAdminMetrics(nowMs),
   };
 }
 
