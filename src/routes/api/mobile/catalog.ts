@@ -8,8 +8,10 @@ import {
 import {
   CATALOG_PROVIDER_CACHE_SCOPE,
   HIDE_ALL_PUBLIC_CATALOG,
+  HIDE_MUNOWATCH_CATALOG,
   MOVIE_CARD_SELECT,
   MOVIE_SELECT,
+  MUNOWATCH_API_DISCONNECTED,
   YOCINEMA_ONLY_CATALOG,
   isVisiblePublicCatalogRecord,
   normaliseMovie,
@@ -203,6 +205,13 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                 const directHit = lookupDirectCdnMovieByIdOrSlug(slug);
                 if (directHit) return directHit.movie;
               }
+              if (!HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
+                const { fetchLiveMunowatchMovieBySlugOrId } = await import(
+                  "@/lib/munowatch-live.server"
+                );
+                const liveMovie = await fetchLiveMunowatchMovieBySlugOrId(slug);
+                if (liveMovie) return liveMovie;
+              }
               return null;
             },
             { ttlMs: 90_000, staleTtlMs: 300_000 },
@@ -234,8 +243,15 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   .maybeSingle();
                 data = byId.data;
               }
-              if (!data || !isVisiblePublicCatalogRecord(data)) return null;
-              return data;
+              if (data && isVisiblePublicCatalogRecord(data)) return data;
+              if (!HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
+                const { fetchLiveMunowatchSeriesBySlugOrId } = await import(
+                  "@/lib/munowatch-live.server"
+                );
+                const liveSeries = await fetchLiveMunowatchSeriesBySlugOrId(slug);
+                if (liveSeries) return liveSeries;
+              }
+              return null;
             },
             { ttlMs: 90_000, staleTtlMs: 300_000 },
           );
@@ -358,10 +374,18 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   return rows;
                 };
 
-                const [moviesRaw, seriesRaw, genresRes, categoriesRes, plansRes] =
+                const liveCatalogPromise =
+                  !HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED
+                    ? import("@/lib/munowatch-live.server")
+                        .then((m) => m.loadLiveMunowatchCatalog())
+                        .catch(() => ({ movies: [] as Movie[], series: [] }))
+                    : Promise.resolve({ movies: [] as Movie[], series: [] });
+
+                const [dbMoviesRaw, dbSeriesRaw, liveCatalog, genresRes, categoriesRes, plansRes] =
                   await Promise.all([
                     fetchAllMovies(),
                     fetchAllSeries(),
+                    liveCatalogPromise,
                     supabaseAdmin.from("genres").select("*").order("name"),
                     supabaseAdmin.from("categories").select("*").order("name"),
                     supabaseAdmin
@@ -370,6 +394,39 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                       .eq("active", true)
                       .order("sort_order"),
                   ]);
+
+                // Merge DB movies + live Munowatch movies without duplicates
+                const seenMovieKeys = new Set<string>();
+                const moviesRaw: Movie[] = [];
+                for (const m of dbMoviesRaw) {
+                  const key = m.munowatch_id ? `mw:${m.munowatch_id}` : `slug:${m.slug}`;
+                  if (!seenMovieKeys.has(key)) {
+                    seenMovieKeys.add(key);
+                    moviesRaw.push(m);
+                  }
+                }
+                for (const m of liveCatalog.movies) {
+                  const key = m.munowatch_id ? `mw:${m.munowatch_id}` : `slug:${m.slug}`;
+                  if (!seenMovieKeys.has(key)) {
+                    seenMovieKeys.add(key);
+                    moviesRaw.push(m);
+                  }
+                }
+
+                // Merge DB series + live Munowatch series without duplicates
+                const seenSeriesSlugs = new Set<string>();
+                const seriesRaw: Record<string, unknown>[] = [];
+                for (const s of dbSeriesRaw) {
+                  const sSlug = String(s["slug"] ?? "");
+                  if (sSlug) seenSeriesSlugs.add(sSlug);
+                  seriesRaw.push(s);
+                }
+                for (const s of liveCatalog.series) {
+                  if (!seenSeriesSlugs.has(s.slug)) {
+                    seenSeriesSlugs.add(s.slug);
+                    seriesRaw.push({ ...s, episodes: [] } as unknown as Record<string, unknown>);
+                  }
+                }
 
                 return {
                   moviesRaw,
@@ -487,6 +544,35 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                   cast.some((c) => c.includes(q))
                 );
               });
+
+              // Enrich with live Munowatch `/search?q=...` so mobile search discovers full catalog
+              if (q.length >= 2 && !HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
+                const { searchLiveMunowatch } = await import("@/lib/munowatch-live.server");
+                const liveSearch = await searchLiveMunowatch(
+                  qp.q,
+                  type === "movies" ? "movie" : type === "series" ? "series" : "all",
+                ).catch(() => ({ movies: [] as Movie[], series: [] }));
+
+                if (type !== "series" && liveSearch.movies.length > 0) {
+                  const seen = new Set(movies.map((m) => m.munowatch_id || m.slug));
+                  for (const lm of liveSearch.movies) {
+                    const key = lm.munowatch_id || lm.slug;
+                    if (!seen.has(key)) {
+                      seen.add(key);
+                      movies.push(lm);
+                    }
+                  }
+                }
+                if (type !== "movies" && liveSearch.series.length > 0) {
+                  const seenS = new Set(series.map((s) => String((s as Record<string, unknown>)["slug"] ?? "")));
+                  for (const ls of liveSearch.series) {
+                    if (!seenS.has(ls.slug)) {
+                      seenS.add(ls.slug);
+                      series.push(mapSeries({ ...ls, episodes: [] } as unknown as Record<string, unknown>));
+                    }
+                  }
+                }
+              }
             }
 
             if (sort) {

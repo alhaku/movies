@@ -390,6 +390,13 @@ export async function resolveDownloadSource(
         );
         munowatchId = directHit.record.externalMovieId;
         directCdnDownloadUrl = directHit.playbackUrl;
+      } else {
+        const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
+        const liveHit = await lookupLiveMunowatchStreamRef({ movieId: target.movieId });
+        if (liveHit) {
+          filename = sanitizeDownloadFilename(liveHit.title || liveHit.slug, "moviestream-movie");
+          munowatchId = liveHit.munowatchId;
+        }
       }
     }
   } else {
@@ -434,8 +441,15 @@ export async function resolveDownloadSource(
           ? `${ep.title} S${pad(sNum)}E${pad(eNum)}`
           : `episode-s${pad(sNum)}e${pad(eNum)}`;
       filename = sanitizeDownloadFilename(rawName, `episode-s${pad(sNum)}e${pad(eNum)}`);
-    } else if (yocinemaSeason != null && yocinemaEpisode != null) {
-      filename = sanitizeDownloadFilename(`episode-s${yocinemaSeason}e${yocinemaEpisode}`);
+    } else {
+      const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
+      const liveEp = await lookupLiveMunowatchStreamRef({ episodeId: target.episodeId });
+      if (liveEp) {
+        munowatchId = liveEp.munowatchId;
+        filename = sanitizeDownloadFilename(liveEp.title || liveEp.slug, "moviestream-episode");
+      } else if (yocinemaSeason != null && yocinemaEpisode != null) {
+        filename = sanitizeDownloadFilename(`episode-s${yocinemaSeason}e${yocinemaEpisode}`);
+      }
     }
   }
 

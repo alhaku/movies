@@ -1,0 +1,1061 @@
+// Server-only live Munowatch catalog adapter.
+// Transforms live responses from `https://mumowatch.ai.studio/<API_KEY>/{dashboard,search,movie/:id,series/:id}`
+// into canonical MovieStream Movie, Series, and Episode records with deterministic UUIDs and slugs.
+// SECURITY: Never expose `MUNOWATCH_API_KEY` or raw `streamurl` query strings to clients.
+
+import { createHash } from "node:crypto";
+import { catalogCache } from "./cache.server";
+import {
+  MUNOWATCH_API_DISCONNECTED,
+  normalizeVjLabel,
+  parseSeriesGenres,
+  slugifyCatalogLabel,
+  type Movie,
+  type SeriesCardItem,
+} from "./catalog";
+import {
+  extractReleaseYearFromPlayUrl,
+  extractReleaseYearFromTitle,
+  fetchMunowatchDashboard,
+  fetchMunowatchMovie,
+  fetchMunowatchSeries,
+  isMunowatchPlaceholderTitle,
+  isSafeMunowatchMediaUrl,
+  normalizeVjName,
+  parseMunowatchDurationMinutes,
+  sanitizeMunowatchImageUrl,
+  searchMunowatch,
+  seedMunowatchPlayUrlCache,
+  type MunowatchDashboardItem,
+  type MunowatchMovieDetail,
+  type MunowatchSeriesEpisode,
+} from "./munowatch.server";
+
+export type LiveMunowatchEpisodeRow = {
+  id: string;
+  series_id: string;
+  season_number: number;
+  episode_number: number;
+  title: string;
+  description: string;
+  duration_minutes: number;
+  thumbnail_url: string;
+  created_at: string;
+  munowatch_id: string;
+};
+
+export type LiveMunowatchSeriesDetail = {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  release_year: number;
+  age_rating: string;
+  rating: number;
+  genre: string;
+  country: string;
+  vj_name: string;
+  cast_members: string[];
+  cast_details: [];
+  crew: Record<string, never>;
+  imdb_rating_count: number;
+  poster_url: string;
+  backdrop_url: string;
+  trailer_url: string;
+  is_featured: boolean;
+  published: boolean;
+  yocinema_id: string | null;
+  yocinema_synced_at: string | null;
+  munowatch_id: string;
+  munowatch_series_code: string | null;
+  munowatch_synced_at: string;
+  created_at: string;
+  updated_at: string;
+  episodes: LiveMunowatchEpisodeRow[];
+};
+
+export type LiveMunowatchStreamRef = {
+  kind: "movie" | "episode";
+  munowatchId: string;
+  title: string;
+  slug: string;
+  playingurl: string | null;
+  seriesAnchorId?: string | null;
+};
+
+type RegisteredItem = {
+  kind: "movie" | "series" | "episode";
+  uuid: string;
+  munowatchId: string;
+  slug: string;
+  title: string;
+  vjName: string;
+  posterUrl: string;
+  description: string;
+  durationMinutes: number;
+  categoryName: string;
+  playingurl: string | null;
+  seriesAnchorId?: string | null;
+  seriesCode?: string | null;
+  seasonNumber?: number;
+  episodeNumber?: number;
+};
+
+type LiveRegistryState = {
+  byUuid: Map<string, RegisteredItem>;
+  bySlug: Map<string, RegisteredItem>;
+  byMovieId: Map<string, RegisteredItem>;
+  bySeriesAnchorId: Map<string, RegisteredItem>;
+};
+
+const globalLive = globalThis as unknown as { __msMunowatchLiveRegistry?: LiveRegistryState };
+
+function getRegistry(): LiveRegistryState {
+  if (!globalLive.__msMunowatchLiveRegistry) {
+    globalLive.__msMunowatchLiveRegistry = {
+      byUuid: new Map(),
+      bySlug: new Map(),
+      byMovieId: new Map(),
+      bySeriesAnchorId: new Map(),
+    };
+  }
+  const reg = globalLive.__msMunowatchLiveRegistry;
+  if (reg.byUuid.size > 20_000) {
+    reg.byUuid.clear();
+    reg.bySlug.clear();
+    reg.byMovieId.clear();
+    reg.bySeriesAnchorId.clear();
+  }
+  return reg;
+}
+
+function deterministicUuid(namespace: string, id: string): string {
+  const hex = createHash("sha256").update(`${namespace}:${id}`).digest("hex").slice(0, 32);
+  // Format as RFC 4122 UUID v5-compatible string
+  const part1 = hex.slice(0, 8);
+  const part2 = hex.slice(8, 12);
+  const part3 = `5${hex.slice(13, 16)}`;
+  const variantNibble = ((parseInt(hex.slice(16, 17), 16) & 0x3) | 0x8).toString(16);
+  const part4 = `${variantNibble}${hex.slice(17, 20)}`;
+  const part5 = hex.slice(20, 32);
+  return `${part1}-${part2}-${part3}-${part4}-${part5}`;
+}
+
+export function munowatchMovieUuid(munowatchId: string): string {
+  return deterministicUuid("moviestream:munowatch:movie", munowatchId.trim());
+}
+
+export function munowatchSeriesUuid(anchorId: string): string {
+  return deterministicUuid("moviestream:munowatch:series", anchorId.trim());
+}
+
+export function munowatchEpisodeUuid(episodeId: string): string {
+  return deterministicUuid("moviestream:munowatch:episode", episodeId.trim());
+}
+
+export function extractMunowatchIdFromSlug(slugOrId: string | null | undefined): string | null {
+  if (!slugOrId) return null;
+  const trimmed = slugOrId.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  const match = /-mw-(\d+)$/i.exec(trimmed);
+  return match?.[1] ?? null;
+}
+
+function buildCanonicalSlug(title: string, munowatchId: string): string {
+  const base = slugifyCatalogLabel(title) || "title";
+  return `${base}-mw-${munowatchId}`;
+}
+
+const KNOWN_GENRE_NAMES = new Set([
+  "action",
+  "adventure",
+  "animation",
+  "comedy",
+  "crime",
+  "documentary",
+  "drama",
+  "family",
+  "fantasy",
+  "history",
+  "horror",
+  "indian",
+  "korean",
+  "music",
+  "mystery",
+  "nollywood",
+  "romance",
+  "sci fi",
+  "sci-fi",
+  "thriller",
+  "ugandan",
+  "war",
+  "western",
+]);
+
+function mapCategoryToGenresAndCategories(rawCategory?: string | null): {
+  genres: Array<{ id: string; name: string; slug: string }>;
+  categories: Array<{ id: string; name: string; slug: string }>;
+  genreLabel: string;
+} {
+  const clean = (rawCategory ?? "").trim();
+  if (!clean) {
+    return { genres: [], categories: [], genreLabel: "Translated" };
+  }
+  const lower = clean.toLowerCase();
+  const slug = slugifyCatalogLabel(clean) || "general";
+  const genres: Array<{ id: string; name: string; slug: string }> = [];
+  const categories: Array<{ id: string; name: string; slug: string }> = [];
+
+  if (KNOWN_GENRE_NAMES.has(lower)) {
+    const display = lower === "sci fi" ? "Sci-Fi" : clean;
+    const gSlug = slugifyCatalogLabel(display) || slug;
+    genres.push({ id: deterministicUuid("mw:genre", gSlug), name: display, slug: gSlug });
+  }
+
+  if (lower.includes("latest")) {
+    categories.push({ id: deterministicUuid("mw:cat", "new-releases"), name: "New Releases", slug: "new-releases" });
+  } else if (lower.includes("most liked") || lower.includes("favourite") || lower.includes("favorite")) {
+    categories.push({ id: deterministicUuid("mw:cat", "trending"), name: "Trending", slug: "trending" });
+  } else if (lower !== "movies" && lower !== "tv series" && !KNOWN_GENRE_NAMES.has(lower)) {
+    categories.push({ id: deterministicUuid("mw:cat", slug), name: clean, slug });
+  }
+
+  return {
+    genres,
+    categories,
+    genreLabel: genres[0]?.name || (clean === "Movies" || clean === "TV Series" ? "Translated" : clean),
+  };
+}
+
+function cleanPlayingUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
+  // Never store API-origin /stream?api_key= paths as direct URLs
+  if (trimmed.includes("api_key=")) return null;
+  return isSafeMunowatchMediaUrl(trimmed) ? trimmed : null;
+}
+
+function parseReleaseYear(item: {
+  title?: string | undefined;
+  playingurl?: string | null | undefined;
+  release_year?: number | string | null | undefined;
+  year?: number | string | null | undefined;
+  timestamp?: string | null | undefined;
+}): number {
+  const currentYear = new Date().getUTCFullYear();
+  const rawExplicit = Number(item.release_year ?? item.year ?? 0);
+  if (Number.isInteger(rawExplicit) && rawExplicit >= 1950 && rawExplicit <= currentYear + 1) {
+    return rawExplicit;
+  }
+  const fromTitle = extractReleaseYearFromTitle(item.title ?? "", currentYear + 1);
+  if (fromTitle) return fromTitle;
+  const fromUrl = extractReleaseYearFromPlayUrl(item.playingurl ?? "", currentYear + 1);
+  if (fromUrl) return fromUrl;
+  return currentYear;
+}
+
+function registerItem(entry: RegisteredItem): void {
+  const reg = getRegistry();
+  const prev = reg.byUuid.get(entry.uuid);
+  const merged: RegisteredItem = {
+    ...prev,
+    ...entry,
+    vjName: entry.vjName || prev?.vjName || "",
+    posterUrl: entry.posterUrl || prev?.posterUrl || "",
+    description: entry.description || prev?.description || "",
+    categoryName: entry.categoryName || prev?.categoryName || "",
+    playingurl: entry.playingurl || prev?.playingurl || null,
+  };
+  reg.byUuid.set(merged.uuid, merged);
+  reg.bySlug.set(merged.slug, merged);
+  if (merged.kind === "movie") {
+    reg.byMovieId.set(merged.munowatchId, merged);
+  } else if (merged.kind === "series") {
+    reg.bySeriesAnchorId.set(merged.munowatchId, merged);
+  }
+  if (merged.playingurl && (merged.kind === "movie" || merged.kind === "episode")) {
+    void seedMunowatchPlayUrlCache(merged.munowatchId, merged.playingurl).catch(() => {});
+  }
+}
+
+function cleanVjForCatalog(raw?: string | null): string {
+  const normalized = normalizeVjName(raw);
+  return normalizeVjLabel(normalized);
+}
+
+function dashboardItemToMovie(item: MunowatchDashboardItem, indexOrder = 0): Movie | null {
+  const id = String(item.id ?? "").trim();
+  const title = (item.title ?? "").trim();
+  if (!id || !title || isMunowatchPlaceholderTitle(title)) return null;
+
+  const uuid = munowatchMovieUuid(id);
+  const slug = buildCanonicalSlug(title, id);
+  const vjName = cleanVjForCatalog(item.vj);
+  const posterUrl = sanitizeMunowatchImageUrl(item.image);
+  const playingurl = cleanPlayingUrl(item.playingurl);
+  const durationMinutes = parseMunowatchDurationMinutes(item.duration) || 95;
+  const releaseYear = parseReleaseYear(item);
+  const categoryName = (item.category_name || item.section || "").trim();
+  const { genres, categories } = mapCategoryToGenresAndCategories(categoryName);
+  const isFeatured =
+    categoryName.toLowerCase().includes("latest on munowatch") ||
+    categoryName.toLowerCase().includes("most liked") ||
+    indexOrder < 6;
+  const createdAt = new Date(Date.now() - indexOrder * 60_000).toISOString();
+
+  registerItem({
+    kind: "movie",
+    uuid,
+    munowatchId: id,
+    slug,
+    title,
+    vjName,
+    posterUrl,
+    description: (item.description ?? "").trim(),
+    durationMinutes,
+    categoryName,
+    playingurl,
+  });
+
+  return {
+    id: uuid,
+    slug,
+    title,
+    description: (item.description ?? "").trim() || `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`,
+    release_year: releaseYear,
+    duration_minutes: durationMinutes,
+    age_rating: "PG-13",
+    rating: 7.5,
+    imdb_rating_count: 0,
+    country: "",
+    vj_name: vjName,
+    cast_members: [],
+    cast_details: [],
+    crew: {},
+    director: "",
+    poster_url: posterUrl,
+    backdrop_url: posterUrl,
+    stills_url: "",
+    trailer_url: "",
+    qualities: item.quality ? [item.quality] : ["720p", "1080p"],
+    view_count: 0,
+    is_featured: isFeatured,
+    published: true,
+    yocinema_id: null,
+    yocinema_synced_at: null,
+    munowatch_id: id,
+    external_movie_id: id,
+    created_at: createdAt,
+    genres,
+    categories,
+  };
+}
+
+function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0): SeriesCardItem | null {
+  const id = String(item.id ?? "").trim();
+  const title = (item.title ?? "").trim();
+  if (!id || !title || isMunowatchPlaceholderTitle(title)) return null;
+
+  const uuid = munowatchSeriesUuid(id);
+  const slug = buildCanonicalSlug(title, id);
+  const vjName = cleanVjForCatalog(item.vj);
+  const posterUrl = sanitizeMunowatchImageUrl(item.image);
+  const playingurl = cleanPlayingUrl(item.playingurl);
+  const releaseYear = parseReleaseYear(item);
+  const categoryName = (item.category_name || item.section || "").trim();
+  const { genreLabel } = mapCategoryToGenresAndCategories(categoryName);
+  const seriesCode = item.series_code ? String(item.series_code).trim() : null;
+  const createdAt = new Date(Date.now() - indexOrder * 60_000).toISOString();
+
+  registerItem({
+    kind: "series",
+    uuid,
+    munowatchId: id,
+    slug,
+    title,
+    vjName,
+    posterUrl,
+    description: (item.description ?? "").trim(),
+    durationMinutes: parseMunowatchDurationMinutes(item.duration) || 45,
+    categoryName,
+    playingurl,
+    seriesAnchorId: id,
+    seriesCode,
+  });
+
+  // Also register Episode 1 so the anchor item's playingurl is cached immediately
+  if (playingurl) {
+    registerItem({
+      kind: "episode",
+      uuid: munowatchEpisodeUuid(id),
+      munowatchId: id,
+      slug,
+      title: `${title} — Episode 1`,
+      vjName,
+      posterUrl,
+      description: (item.description ?? "").trim(),
+      durationMinutes: 45,
+      categoryName,
+      playingurl,
+      seriesAnchorId: id,
+      seriesCode,
+      seasonNumber: 1,
+      episodeNumber: 1,
+    });
+  }
+
+  return {
+    id: uuid,
+    slug,
+    title,
+    description: (item.description ?? "").trim() || `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`,
+    release_year: releaseYear,
+    age_rating: "TV-14",
+    rating: 7.8,
+    genre: genreLabel,
+    genres: parseSeriesGenres(genreLabel),
+    country: "",
+    vj_name: vjName,
+    cast_members: [],
+    poster_url: posterUrl,
+    backdrop_url: posterUrl,
+    trailer_url: "",
+    is_featured: indexOrder < 4,
+    published: true,
+    yocinema_id: null,
+    created_at: createdAt,
+    episode_count: 1,
+  };
+}
+
+function isSeriesItem(item: MunowatchDashboardItem): boolean {
+  if (item.is_series === true) return true;
+  const t = String(item.type ?? item.media_type ?? "").toUpperCase();
+  if (t === "SERIES") return true;
+  if (item.category_name?.toLowerCase() === "tv series") return true;
+  return false;
+}
+
+/**
+ * Loads the live Munowatch `/dashboard` feed and maps it into deduplicated Movie[] and SeriesCardItem[].
+ */
+export async function loadLiveMunowatchCatalog(): Promise<{
+  movies: Movie[];
+  series: SeriesCardItem[];
+}> {
+  if (MUNOWATCH_API_DISCONNECTED) {
+    return { movies: [], series: [] };
+  }
+
+  return catalogCache.getOrLoad(
+    "munowatch:live:dashboard:v1",
+    async () => {
+      try {
+        const dash = await fetchMunowatchDashboard();
+        const dashAny = dash as Record<string, unknown>;
+        const rawItems: MunowatchDashboardItem[] = [];
+        if (Array.isArray(dash.movies)) rawItems.push(...dash.movies);
+        if (Array.isArray(dashAny["items"])) {
+          rawItems.push(...(dashAny["items"] as MunowatchDashboardItem[]));
+        }
+        if (Array.isArray(dashAny["data"])) {
+          rawItems.push(...(dashAny["data"] as MunowatchDashboardItem[]));
+        }
+
+        const movieById = new Map<string, Movie>();
+        const seriesById = new Map<string, SeriesCardItem>();
+
+        rawItems.forEach((item, idx) => {
+          const itemId = String(item.id ?? "").trim();
+          if (!itemId) return;
+
+          if (isSeriesItem(item)) {
+            if (!seriesById.has(itemId)) {
+              const card = dashboardItemToSeriesCard(item, idx);
+              if (card) seriesById.set(itemId, card);
+            }
+            return;
+          }
+
+          const mapped = dashboardItemToMovie(item, idx);
+          if (!mapped) return;
+          const existing = movieById.get(itemId);
+          if (!existing) {
+            movieById.set(itemId, mapped);
+          } else {
+            // Merge genres/categories if the same movie appears in multiple dashboard sections
+            const genreMap = new Map(existing.genres.map((g) => [g.slug, g]));
+            for (const g of mapped.genres) genreMap.set(g.slug, g);
+            const catMap = new Map(existing.categories.map((c) => [c.slug, c]));
+            for (const c of mapped.categories) catMap.set(c.slug, c);
+            existing.genres = [...genreMap.values()];
+            existing.categories = [...catMap.values()];
+            if (!existing.vj_name && mapped.vj_name) existing.vj_name = mapped.vj_name;
+            if (!existing.poster_url && mapped.poster_url) {
+              existing.poster_url = mapped.poster_url;
+              existing.backdrop_url = mapped.backdrop_url;
+            }
+          }
+        });
+
+        return {
+          movies: [...movieById.values()],
+          series: [...seriesById.values()],
+        };
+      } catch (err) {
+        console.error("[Munowatch Live] dashboard load failed:", err instanceof Error ? err.message : err);
+        return { movies: [], series: [] };
+      }
+    },
+    { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
+  );
+}
+
+/**
+ * Live search against Munowatch `/search?q=...` (cached 60s per query) so users can discover
+ * every movie and series across the full Munowatch catalog, not only the dashboard feed.
+ */
+export async function searchLiveMunowatch(
+  rawQuery: string,
+  type: "all" | "movie" | "series" = "all",
+): Promise<{ movies: Movie[]; series: SeriesCardItem[] }> {
+  if (MUNOWATCH_API_DISCONNECTED) return { movies: [], series: [] };
+  const cleanQuery = rawQuery.trim();
+  if (cleanQuery.length < 2) return { movies: [], series: [] };
+
+  const cacheKey = `munowatch:live:search:v1:${type}:${cleanQuery.toLowerCase()}`;
+  return catalogCache.getOrLoad(
+    cacheKey,
+    async () => {
+      try {
+        const res = await searchMunowatch(cleanQuery, type);
+        const resAny = res as Record<string, unknown>;
+        const rawItems: MunowatchDashboardItem[] = [];
+        if (Array.isArray(res.items)) rawItems.push(...res.items);
+        if (Array.isArray(res.movies)) rawItems.push(...res.movies);
+        if (Array.isArray(resAny["results"])) {
+          rawItems.push(...(resAny["results"] as MunowatchDashboardItem[]));
+        }
+        if (Array.isArray(resAny["data"])) {
+          rawItems.push(...(resAny["data"] as MunowatchDashboardItem[]));
+        }
+
+        const movieById = new Map<string, Movie>();
+        const seriesById = new Map<string, SeriesCardItem>();
+
+        rawItems.forEach((item, idx) => {
+          const itemId = String(item.id ?? "").trim();
+          if (!itemId) return;
+          if (isSeriesItem(item)) {
+            if (type === "movie") return;
+            if (!seriesById.has(itemId)) {
+              const card = dashboardItemToSeriesCard(item, idx);
+              if (card) seriesById.set(itemId, card);
+            }
+          } else {
+            if (type === "series") return;
+            if (!movieById.has(itemId)) {
+              const m = dashboardItemToMovie(item, idx);
+              if (m) movieById.set(itemId, m);
+            }
+          }
+        });
+
+        return {
+          movies: [...movieById.values()],
+          series: [...seriesById.values()],
+        };
+      } catch {
+        return { movies: [], series: [] };
+      }
+    },
+    { ttlMs: 60_000, staleTtlMs: 180_000, allowDistributed: false },
+  );
+}
+
+/**
+ * Fetches full movie details for a Munowatch slug (`<slug>-mw-<id>`), UUID, or numeric ID
+ * by querying `/movie/:id` and enriching with any cached dashboard/search metadata.
+ */
+export async function fetchLiveMunowatchMovieBySlugOrId(slugOrId: string): Promise<Movie | null> {
+  if (MUNOWATCH_API_DISCONNECTED) return null;
+  const key = slugOrId.trim();
+  if (!key) return null;
+
+  const reg = getRegistry();
+  let regHit = reg.bySlug.get(key) ?? reg.byUuid.get(key) ?? null;
+  let munowatchId = regHit?.munowatchId ?? extractMunowatchIdFromSlug(key);
+
+  // If registry was cold (e.g. direct deep link), warm dashboard once before giving up on UUID lookup
+  if (!munowatchId) {
+    await loadLiveMunowatchCatalog();
+    regHit = reg.bySlug.get(key) ?? reg.byUuid.get(key) ?? null;
+    munowatchId = regHit?.munowatchId ?? extractMunowatchIdFromSlug(key);
+  }
+  if (!munowatchId) return null;
+
+  return catalogCache.getOrLoad(
+    `munowatch:live:movie-detail:v1:${munowatchId}`,
+    async () => {
+      const existingReg = reg.byMovieId.get(munowatchId) ?? regHit;
+      let detail: MunowatchMovieDetail | null = null;
+      try {
+        detail = await fetchMunowatchMovie(munowatchId, { retries: 1, suppressErrorLog: true });
+      } catch {
+        detail = null;
+      }
+
+      if (!detail && !existingReg) return null;
+
+      const title = (detail?.title ?? existingReg?.title ?? "").trim();
+      if (!title) return null;
+
+      const uuid = munowatchMovieUuid(munowatchId);
+      const slug = existingReg?.slug || buildCanonicalSlug(title, munowatchId);
+      // Notice live `/movie/:id` occasionally returns blank `" "` for `vj` while `/dashboard` has the real VJ name
+      const vjName = cleanVjForCatalog(detail?.vj) || existingReg?.vjName || "";
+      const posterUrl = sanitizeMunowatchImageUrl(detail?.image) || existingReg?.posterUrl || "";
+      const playingurl = cleanPlayingUrl(detail?.playingurl) || existingReg?.playingurl || null;
+      const durationMinutes =
+        parseMunowatchDurationMinutes(detail?.duration) ||
+        parseMunowatchDurationMinutes(detail?.ldur) ||
+        existingReg?.durationMinutes ||
+        95;
+      const description =
+        (detail?.description ?? "").trim() ||
+        existingReg?.description ||
+        `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`;
+      const categoryName = (detail?.category_name || existingReg?.categoryName || "").trim();
+      const { genres, categories } = mapCategoryToGenresAndCategories(categoryName);
+      const releaseYear = parseReleaseYear({
+        title,
+        playingurl,
+        release_year: detail?.release_year,
+        year: detail?.year,
+      });
+
+      registerItem({
+        kind: "movie",
+        uuid,
+        munowatchId,
+        slug,
+        title,
+        vjName,
+        posterUrl,
+        description,
+        durationMinutes,
+        categoryName,
+        playingurl,
+      });
+
+      return {
+        id: uuid,
+        slug,
+        title,
+        description,
+        release_year: releaseYear,
+        duration_minutes: durationMinutes,
+        age_rating: "PG-13",
+        rating: 7.5,
+        imdb_rating_count: 0,
+        country: "",
+        vj_name: vjName,
+        cast_members: [],
+        cast_details: [],
+        crew: {},
+        director: "",
+        poster_url: posterUrl,
+        backdrop_url: posterUrl,
+        stills_url: "",
+        trailer_url: "",
+        qualities: detail?.quality ? [detail.quality] : ["720p", "1080p"],
+        view_count: 0,
+        is_featured: false,
+        published: true,
+        yocinema_id: null,
+        yocinema_synced_at: null,
+        munowatch_id: munowatchId,
+        external_movie_id: munowatchId,
+        created_at: new Date().toISOString(),
+        genres,
+        categories,
+      };
+    },
+    { ttlMs: 120_000, staleTtlMs: 300_000, allowDistributed: false },
+  );
+}
+
+function parseSeasonAndEpisode(
+  title: string,
+  playingurl: string | null,
+  fallbackSeason: number,
+  fallbackEpisode: number,
+): { season: number; episode: number } {
+  const combined = `${title} ${playingurl ? decodeURIComponent(playingurl.split("/").pop() ?? "") : ""}`;
+  const sxe = /\bS(\d{1,2})\s*E(\d{1,3})\b/i.exec(combined);
+  if (sxe?.[1] && sxe[2]) {
+    return {
+      season: Math.max(1, Number.parseInt(sxe[1], 10) || 1),
+      episode: Math.max(1, Number.parseInt(sxe[2], 10) || 1),
+    };
+  }
+  const epMatch = /\b(?:episode|ep|part)\s*(\d{1,3})\b/i.exec(combined);
+  if (epMatch?.[1]) {
+    return {
+      season: fallbackSeason,
+      episode: Math.max(1, Number.parseInt(epMatch[1], 10) || fallbackEpisode),
+    };
+  }
+  const trailingNum = /\s(\d{1,3})$/.exec(title.trim());
+  if (trailingNum?.[1]) {
+    const num = Number.parseInt(trailingNum[1], 10);
+    if (num >= 1 && num <= 500) {
+      return { season: fallbackSeason, episode: num };
+    }
+  }
+  return { season: fallbackSeason, episode: fallbackEpisode };
+}
+
+/**
+ * Fetches full series metadata and ALL episodes by calling `/series/:anchorId` (with `/serie/:anchorId` fallback)
+ * and combining the anchor episode (Episode 1) with the returned episode list.
+ */
+export async function fetchLiveMunowatchSeriesBySlugOrId(
+  slugOrId: string,
+): Promise<LiveMunowatchSeriesDetail | null> {
+  if (MUNOWATCH_API_DISCONNECTED) return null;
+  const key = slugOrId.trim();
+  if (!key) return null;
+
+  const reg = getRegistry();
+  let regHit = reg.bySlug.get(key) ?? reg.byUuid.get(key) ?? null;
+  let anchorId = regHit?.seriesAnchorId ?? regHit?.munowatchId ?? extractMunowatchIdFromSlug(key);
+
+  if (!anchorId) {
+    await loadLiveMunowatchCatalog();
+    regHit = reg.bySlug.get(key) ?? reg.byUuid.get(key) ?? null;
+    anchorId = regHit?.seriesAnchorId ?? regHit?.munowatchId ?? extractMunowatchIdFromSlug(key);
+  }
+  if (!anchorId) return null;
+
+  return catalogCache.getOrLoad(
+    `munowatch:live:series-detail:v1:${anchorId}`,
+    async () => {
+      const existingReg = reg.bySeriesAnchorId.get(anchorId) ?? regHit;
+      const [anchorDetail, seriesRes] = await Promise.all([
+        fetchMunowatchMovie(anchorId, { retries: 0, suppressErrorLog: true }).catch(() => null),
+        fetchMunowatchSeries(anchorId).catch(() => null),
+      ]);
+
+      if (!anchorDetail && !seriesRes && !existingReg) return null;
+
+      const title = (
+        seriesRes?.base_name ||
+        seriesRes?.title ||
+        anchorDetail?.title ||
+        existingReg?.title ||
+        ""
+      ).trim();
+      if (!title) return null;
+
+      const seriesUuid = munowatchSeriesUuid(anchorId);
+      const slug = existingReg?.slug || buildCanonicalSlug(title, anchorId);
+      const vjName =
+        cleanVjForCatalog(seriesRes?.vj) ||
+        cleanVjForCatalog(anchorDetail?.vj) ||
+        cleanVjForCatalog(seriesRes?.episodes?.[0]?.vj) ||
+        existingReg?.vjName ||
+        "";
+      const posterUrl =
+        sanitizeMunowatchImageUrl(seriesRes?.image) ||
+        sanitizeMunowatchImageUrl(anchorDetail?.image) ||
+        sanitizeMunowatchImageUrl(seriesRes?.episodes?.[0]?.image) ||
+        existingReg?.posterUrl ||
+        "";
+      const description =
+        (seriesRes?.description ?? "").trim() ||
+        (anchorDetail?.description ?? "").trim() ||
+        existingReg?.description ||
+        `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`;
+      const seriesCode =
+        (seriesRes?.series_code ? String(seriesRes.series_code).trim() : null) ||
+        (anchorDetail?.series_code ? String(anchorDetail.series_code).trim() : null) ||
+        existingReg?.seriesCode ||
+        null;
+      const categoryName = (anchorDetail?.category_name || existingReg?.categoryName || "").trim();
+      const { genreLabel } = mapCategoryToGenresAndCategories(categoryName);
+      const nowIso = new Date().toISOString();
+
+      // Collect Episode 1 (the anchor item itself) + all episodes from /series/:anchorId
+      const rawEpList: Array<{
+        id: string;
+        title: string;
+        image?: string | null | undefined;
+        duration?: string | number | null | undefined;
+        vj?: string | null | undefined;
+        playingurl?: string | null | undefined;
+        season?: number | undefined;
+        episode?: number | undefined;
+      }> = [];
+
+      const anchorPlay = cleanPlayingUrl(anchorDetail?.playingurl) || existingReg?.playingurl || null;
+      if (anchorPlay || anchorDetail) {
+        rawEpList.push({
+          id: anchorId,
+          title: (anchorDetail?.title ?? `${title} 1`).trim(),
+          image: anchorDetail?.image ?? posterUrl,
+          duration: anchorDetail?.duration ?? "",
+          vj: anchorDetail?.vj ?? vjName,
+          playingurl: anchorPlay,
+          season: 1,
+          episode: 1,
+        });
+      }
+
+      const pushApiEp = (ep: MunowatchSeriesEpisode, defaultSeason = 1) => {
+        const epId = String(ep.id ?? "").trim();
+        if (!epId) return;
+        rawEpList.push({
+          id: epId,
+          title: (ep.title ?? `${title}`).trim(),
+          image: ep.image ?? posterUrl,
+          duration: ep.duration ?? "",
+          vj: ep.vj ?? vjName,
+          playingurl: cleanPlayingUrl(ep.playingurl),
+          season: Number(ep.season ?? ep.season_number ?? defaultSeason) || defaultSeason,
+          episode: Number(ep.episode ?? ep.episode_number ?? 0) || undefined,
+        });
+      };
+
+      for (const s of seriesRes?.seasons ?? []) {
+        const sNum = Number(s.season ?? s.season_number ?? 1) || 1;
+        for (const ep of s.episodes ?? []) pushApiEp(ep, sNum);
+      }
+      for (const ep of seriesRes?.episodes ?? []) {
+        pushApiEp(ep, 1);
+      }
+
+      const seenEpIds = new Set<string>();
+      const episodes: LiveMunowatchEpisodeRow[] = [];
+      let runningEpIdx = 1;
+
+      for (const item of rawEpList) {
+        if (seenEpIds.has(item.id)) continue;
+        seenEpIds.add(item.id);
+        const parsed = parseSeasonAndEpisode(
+          item.title,
+          item.playingurl ?? null,
+          item.season ?? 1,
+          item.episode ?? runningEpIdx,
+        );
+        runningEpIdx++;
+
+        const epUuid = munowatchEpisodeUuid(item.id);
+        const epThumb = sanitizeMunowatchImageUrl(item.image) || posterUrl;
+        const epDuration = Math.min(240, parseMunowatchDurationMinutes(item.duration) || 45);
+
+        registerItem({
+          kind: "episode",
+          uuid: epUuid,
+          munowatchId: item.id,
+          slug,
+          title: item.title,
+          vjName: cleanVjForCatalog(item.vj) || vjName,
+          posterUrl: epThumb,
+          description,
+          durationMinutes: epDuration,
+          categoryName,
+          playingurl: item.playingurl ?? null,
+          seriesAnchorId: anchorId,
+          seriesCode,
+          seasonNumber: parsed.season,
+          episodeNumber: parsed.episode,
+        });
+
+        episodes.push({
+          id: epUuid,
+          series_id: seriesUuid,
+          season_number: parsed.season,
+          episode_number: parsed.episode,
+          title: item.title,
+          description,
+          duration_minutes: epDuration,
+          thumbnail_url: epThumb,
+          created_at: nowIso,
+          munowatch_id: item.id,
+        });
+      }
+
+      episodes.sort((a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number);
+
+      registerItem({
+        kind: "series",
+        uuid: seriesUuid,
+        munowatchId: anchorId,
+        slug,
+        title,
+        vjName,
+        posterUrl,
+        description,
+        durationMinutes: 45,
+        categoryName,
+        playingurl: anchorPlay,
+        seriesAnchorId: anchorId,
+        seriesCode,
+      });
+
+      return {
+        id: seriesUuid,
+        slug,
+        title,
+        description,
+        release_year: parseReleaseYear({
+          title,
+          playingurl: anchorPlay,
+          release_year: anchorDetail?.release_year,
+        }),
+        age_rating: "TV-14",
+        rating: 7.8,
+        genre: genreLabel,
+        country: "",
+        vj_name: vjName,
+        cast_members: [],
+        cast_details: [],
+        crew: {},
+        imdb_rating_count: 0,
+        poster_url: posterUrl,
+        backdrop_url: posterUrl,
+        trailer_url: "",
+        is_featured: false,
+        published: true,
+        yocinema_id: null,
+        yocinema_synced_at: null,
+        munowatch_id: anchorId,
+        munowatch_series_code: seriesCode,
+        munowatch_synced_at: nowIso,
+        created_at: nowIso,
+        updated_at: nowIso,
+        episodes,
+      };
+    },
+    { ttlMs: 120_000, staleTtlMs: 300_000, allowDistributed: false },
+  );
+}
+
+/**
+ * Fetches an individual live Munowatch episode (with parent series and sibling episode list)
+ * for `/watch/episode/$id`.
+ */
+export async function fetchLiveMunowatchEpisodeById(episodeUuidOrId: string) {
+  if (MUNOWATCH_API_DISCONNECTED) return null;
+  const key = episodeUuidOrId.trim();
+  if (!key) return null;
+
+  const reg = getRegistry();
+  let epReg = reg.byUuid.get(key) ?? null;
+  if (!epReg) {
+    await loadLiveMunowatchCatalog();
+    epReg = reg.byUuid.get(key) ?? null;
+  }
+
+  if (epReg?.kind === "episode" && epReg.seriesAnchorId) {
+    const parent = await fetchLiveMunowatchSeriesBySlugOrId(epReg.seriesAnchorId);
+    if (parent) {
+      const ep =
+        parent.episodes.find((e) => e.id === key || e.munowatch_id === epReg?.munowatchId) ??
+        parent.episodes[0];
+      if (ep) {
+        return {
+          ...ep,
+          series: {
+            ...parent,
+            episodes: parent.episodes.map((e) => ({
+              id: e.id,
+              season_number: e.season_number,
+              episode_number: e.episode_number,
+              title: e.title,
+            })),
+          },
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a Munowatch numeric ID (and cached CDN `playingurl` if available) for playback
+ * given a deterministic UUID, slug (`...-mw-<id>`), or episode UUID.
+ */
+export async function lookupLiveMunowatchStreamRef(target: {
+  movieId?: string | null;
+  movieSlug?: string | null;
+  episodeId?: string | null;
+}): Promise<LiveMunowatchStreamRef | null> {
+  if (MUNOWATCH_API_DISCONNECTED) return null;
+  const reg = getRegistry();
+
+  if (target.episodeId) {
+    let hit = reg.byUuid.get(target.episodeId.trim()) ?? null;
+    if (!hit) {
+      await loadLiveMunowatchCatalog();
+      hit = reg.byUuid.get(target.episodeId.trim()) ?? null;
+    }
+    if (hit && hit.kind === "episode") {
+      return {
+        kind: "episode",
+        munowatchId: hit.munowatchId,
+        title: hit.title,
+        slug: hit.slug,
+        playingurl: hit.playingurl,
+        seriesAnchorId: hit.seriesAnchorId ?? null,
+      };
+    }
+    return null;
+  }
+
+  const keys = [target.movieSlug?.trim(), target.movieId?.trim()].filter((k): k is string => Boolean(k));
+  for (const k of keys) {
+    const hit = reg.bySlug.get(k) ?? reg.byUuid.get(k) ?? null;
+    if (hit && hit.kind === "movie") {
+      return {
+        kind: "movie",
+        munowatchId: hit.munowatchId,
+        title: hit.title,
+        slug: hit.slug,
+        playingurl: hit.playingurl,
+      };
+    }
+    const idFromSlug = extractMunowatchIdFromSlug(k);
+    if (idFromSlug) {
+      const byNum = reg.byMovieId.get(idFromSlug);
+      return {
+        kind: "movie",
+        munowatchId: idFromSlug,
+        title: byNum?.title ?? `Movie ${idFromSlug}`,
+        slug: byNum?.slug ?? k,
+        playingurl: byNum?.playingurl ?? null,
+      };
+    }
+  }
+
+  // Cold-start fallback: hydrate dashboard once and retry UUID lookup
+  if (keys.length > 0) {
+    await loadLiveMunowatchCatalog();
+    for (const k of keys) {
+      const hit = reg.bySlug.get(k) ?? reg.byUuid.get(k) ?? null;
+      if (hit && hit.kind === "movie") {
+        return {
+          kind: "movie",
+          munowatchId: hit.munowatchId,
+          title: hit.title,
+          slug: hit.slug,
+          playingurl: hit.playingurl,
+        };
+      }
+    }
+  }
+
+  return null;
+}

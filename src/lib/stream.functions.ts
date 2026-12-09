@@ -3,10 +3,10 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
 import {
-  EXTERNAL_MOVIE_APIS_DISCONNECTED,
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   HIDE_YOCINEMA_CATALOG,
+  MUNOWATCH_API_DISCONNECTED,
   isVisiblePublicCatalogRecord,
 } from "./catalog";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
@@ -115,7 +115,7 @@ function computeResumeSeconds(
 export const warmStreamSource = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data }): Promise<WarmStreamResult> => {
-    if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    if (HIDE_ALL_PUBLIC_CATALOG || MUNOWATCH_API_DISCONNECTED) {
       return { ok: false, preconnectOrigin: null, isHls: false };
     }
     try {
@@ -336,7 +336,7 @@ export const getStream = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => streamTarget.parse(d))
   .handler(async ({ data, context }): Promise<StreamResult> => {
-    if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    if (HIDE_ALL_PUBLIC_CATALOG || MUNOWATCH_API_DISCONNECTED) {
       return {
         ok: false,
         reason: "not-found",
@@ -389,9 +389,7 @@ export const getStream = createServerFn({ method: "POST" })
     } = await import("./storage-stream.server");
     const forceRefresh = Boolean(data.forceRefresh);
     let movieMeta: SlimMovieMeta | null = null;
-    let directCatalogHit:
-      | Awaited<ReturnType<(typeof import("./direct-cdn.server"))["lookupDirectCdnMovieByIdOrSlug"]>>
-      | null = null;
+    let isLiveMunowatchTarget = false;
     let epMeta: SlimEpisodeMeta | null = null;
     type MediaSourceRow = Database["public"]["Tables"]["media_sources"]["Row"] & {
       munowatch_movie_id?: string | null;
@@ -421,17 +419,17 @@ export const getStream = createServerFn({ method: "POST" })
       srcRes = { data: bundle.mediaSource };
       historyRes = histRes;
       if (!movieMeta && !HIDE_MUNOWATCH_CATALOG) {
-        const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
-        directCatalogHit = lookupDirectCdnMovieByIdOrSlug(resolvedMovieId);
-        if (directCatalogHit) {
+        const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
+        const liveHit = await lookupLiveMunowatchStreamRef({ movieId: resolvedMovieId });
+        if (liveHit) {
+          isLiveMunowatchTarget = true;
           movieMeta = {
-            id: directCatalogHit.movie.id,
+            id: resolvedMovieId,
             published: true,
-            slug: directCatalogHit.movie.slug,
-            title: directCatalogHit.movie.title,
-            vj_name: directCatalogHit.movie.vj_name,
+            slug: liveHit.slug,
+            title: liveHit.title,
             yocinema_id: null,
-            munowatch_id: directCatalogHit.record.externalMovieId,
+            munowatch_id: liveHit.munowatchId,
             munowatch_series_code: null,
           };
         }
@@ -458,23 +456,30 @@ export const getStream = createServerFn({ method: "POST" })
           .eq("movie_id", resolvedMovieId)
           .maybeSingle();
       } else {
+        let liveHit: Awaited<
+          ReturnType<(typeof import("./munowatch-live.server"))["lookupLiveMunowatchStreamRef"]>
+        > = null;
         if (!HIDE_MUNOWATCH_CATALOG) {
-          const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
-          directCatalogHit = lookupDirectCdnMovieByIdOrSlug(data.movieSlug);
+          const { lookupLiveMunowatchStreamRef, munowatchMovieUuid } = await import(
+            "./munowatch-live.server"
+          );
+          liveHit = await lookupLiveMunowatchStreamRef({ movieSlug: data.movieSlug });
+          if (liveHit) {
+            isLiveMunowatchTarget = true;
+            movieMeta = {
+              id: munowatchMovieUuid(liveHit.munowatchId),
+              published: true,
+              slug: liveHit.slug,
+              title: liveHit.title,
+              yocinema_id: null,
+              munowatch_id: liveHit.munowatchId,
+              munowatch_series_code: null,
+            };
+          }
         }
-        if (!directCatalogHit) {
+        if (!movieMeta) {
           return { ok: false, reason: "not-found" };
         }
-        movieMeta = {
-          id: directCatalogHit.movie.id,
-          published: true,
-          slug: directCatalogHit.movie.slug,
-          title: directCatalogHit.movie.title,
-          vj_name: directCatalogHit.movie.vj_name,
-          yocinema_id: null,
-          munowatch_id: directCatalogHit.record.externalMovieId,
-          munowatch_series_code: null,
-        };
         resolvedMovieId = movieMeta.id;
         srcRes = { data: null };
         historyRes = { data: null };
@@ -497,6 +502,23 @@ export const getStream = createServerFn({ method: "POST" })
       epMeta = (bundle.episode as SlimEpisodeMeta | null) ?? null;
       srcRes = { data: bundle.mediaSource };
       historyRes = histRes;
+      if (!epMeta && !HIDE_MUNOWATCH_CATALOG && episodeId) {
+        const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
+        const liveEp = await lookupLiveMunowatchStreamRef({ episodeId });
+        if (liveEp) {
+          movieMunowatchFallback = liveEp.munowatchId;
+          epMeta = {
+            id: episodeId,
+            season_number: 1,
+            episode_number: 1,
+            series: {
+              published: true,
+              yocinema_id: null,
+              munowatch_series_code: null,
+            },
+          };
+        }
+      }
     }
 
     if (movieMeta) {
@@ -675,8 +697,7 @@ export const getStream = createServerFn({ method: "POST" })
     const rawDirectIndexMatch = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
     const directIndexMatch =
       rawDirectIndexMatch &&
-      (directCatalogHit ||
-        !movieMeta ||
+      (!movieMeta ||
         !rawDirectIndexMatch.record ||
         doesDirectRecordMatchMovie(
           {
@@ -689,15 +710,11 @@ export const getStream = createServerFn({ method: "POST" })
         ))
         ? rawDirectIndexMatch
         : null;
-    pushDirectCandidate(directCatalogHit?.playbackUrl);
     pushDirectCandidate(directIndexMatch?.playbackUrl);
     if (Array.isArray(srcRecord?.["fallback_urls"])) {
       for (const fb of srcRecord["fallback_urls"] as unknown[]) {
         if (typeof fb === "string") pushDirectCandidate(fb);
       }
-    }
-    for (const fb of directCatalogHit?.fallbackUrls ?? []) {
-      pushDirectCandidate(fb);
     }
     for (const fb of directIndexMatch?.alternativeUrls ?? []) {
       pushDirectCandidate(fb);
@@ -957,7 +974,7 @@ export const getStream = createServerFn({ method: "POST" })
     if (!url && !embedUrl) return { ok: false, reason: "not-found" };
 
     // Increment view_count asynchronously for DB movies so it never delays playback startup
-    if (resolvedMovieId && premium && !directCatalogHit) {
+    if (resolvedMovieId && premium && !isLiveMunowatchTarget) {
       const movieIdToBump = resolvedMovieId;
       void Promise.resolve(
         supabaseAdmin.from("movies").select("view_count").eq("id", movieIdToBump).single(),
@@ -1016,7 +1033,7 @@ export const getDownload = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data, context }): Promise<DownloadResult> => {
-    if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    if (HIDE_ALL_PUBLIC_CATALOG || MUNOWATCH_API_DISCONNECTED) {
       return {
         ok: false,
         reason: "not-available",

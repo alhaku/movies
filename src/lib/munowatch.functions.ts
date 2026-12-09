@@ -7,6 +7,7 @@ import {
   HIDE_MUNOWATCH_CATALOG,
   YOCINEMA_ONLY_CATALOG,
   isVisiblePublicCatalogRecord,
+  slugifyCatalogLabel,
 } from "./catalog";
 import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
@@ -155,6 +156,84 @@ export const getMunowatchPublicShowcase = createServerFn({ method: "GET" }).hand
       }
 
       const analytics = await getMunowatchAnalytics();
+      if (analytics.totals.totalMovies + analytics.totals.totalSeries === 0) {
+        const { loadLiveMunowatchCatalog } = await import("./munowatch-live.server");
+        const live = await loadLiveMunowatchCatalog();
+        if (live.movies.length > 0 || live.series.length > 0) {
+          const vjCounts = new Map<string, { movieCount: number; seriesCount: number }>();
+          for (const m of live.movies) {
+            if (!m.vj_name) continue;
+            const e = vjCounts.get(m.vj_name) ?? { movieCount: 0, seriesCount: 0 };
+            e.movieCount += 1;
+            vjCounts.set(m.vj_name, e);
+          }
+          for (const s of live.series) {
+            if (!s.vj_name) continue;
+            const e = vjCounts.get(s.vj_name) ?? { movieCount: 0, seriesCount: 0 };
+            e.seriesCount += 1;
+            vjCounts.set(s.vj_name, e);
+          }
+          const sectionCounts = new Map<string, { name: string; slug: string; count: number }>();
+          for (const m of live.movies) {
+            for (const g of m.genres) {
+              const e = sectionCounts.get(g.slug) ?? { name: g.name, slug: g.slug, count: 0 };
+              e.count += 1;
+              sectionCounts.set(g.slug, e);
+            }
+          }
+          const liveTitles = [
+            ...live.movies.slice(0, 12).map((m) => ({
+              id: m.id,
+              slug: m.slug,
+              title: m.title,
+              kind: "movie" as const,
+              vjName: m.vj_name,
+              posterUrl: m.poster_url,
+              section: m.genres[0]?.name ?? "Movies",
+              createdAt: m.created_at,
+            })),
+            ...live.series.slice(0, 6).map((s) => ({
+              id: s.id,
+              slug: s.slug,
+              title: s.title,
+              kind: "series" as const,
+              vjName: s.vj_name,
+              posterUrl: s.poster_url,
+              section: "TV Series",
+              createdAt: s.created_at,
+            })),
+          ];
+          return {
+            today: {
+              ...analytics.today,
+              moviesAddedToday: live.movies.length,
+              seriesAddedToday: live.series.length,
+              totalAddedToday: live.movies.length + live.series.length,
+              newTitlesToday: liveTitles,
+            },
+            totals: {
+              ...analytics.totals,
+              totalMovies: live.movies.length,
+              munowatchMovies: live.movies.length,
+              totalSeries: live.series.length,
+              munowatchSeries: live.series.length,
+              uniqueVjsCount: vjCounts.size,
+              sectionsCount: sectionCounts.size,
+            },
+            vjs: [...vjCounts.entries()]
+              .map(([name, c]) => ({
+                name,
+                movieCount: c.movieCount,
+                seriesCount: c.seriesCount,
+                totalCount: c.movieCount + c.seriesCount,
+              }))
+              .sort((a, b) => b.totalCount - a.totalCount),
+            sections: [...sectionCounts.values()].sort((a, b) => b.count - a.count),
+            scheduler: analytics.scheduler,
+            channels: [],
+          };
+        }
+      }
       return {
         today: analytics.today,
         totals: analytics.totals,
@@ -412,15 +491,17 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
     }
 
     const movies = rawMovies.map((m) => {
-      const local = movieLocalByMuno.get(String(m.id));
+      const idStr = String(m.id);
+      const local = movieLocalByMuno.get(idStr);
       const releaseYear =
         local?.releaseYear ??
         extractMunowatchExplicitReleaseYear(m) ??
         extractReleaseYearFromTitle(m.title) ??
         extractReleaseYearFromPlayUrl(m.playingurl) ??
         null;
+      const canonicalSlug = `${slugifyCatalogLabel(m.title) || "title"}-mw-${idStr}`;
       return {
-        id: String(m.id),
+        id: idStr,
         title: m.title,
         vjName: normalizeVjName(m.vj),
         image: sanitizeMunowatchImageUrl(m.image),
@@ -431,7 +512,7 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
           m.is_series || String(m.media_type ?? m.type ?? "").toUpperCase() === "SERIES",
         ),
         seriesCode: m.series_code ? String(m.series_code) : null,
-        localSlug: local?.slug ?? null,
+        localSlug: local?.slug ?? canonicalSlug,
       };
     });
 

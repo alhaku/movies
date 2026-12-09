@@ -29,13 +29,21 @@ function isMissingRelationError(err: unknown): boolean {
 }
 
 /**
- * Controls whether ALL existing movies and series are deleted/hidden from the user-facing front end.
- * Set to `true` because all movie catalogs (Munowatch, YoCinema, Direct Link MP4, etc.) have been cleared.
+ * Controls whether ALL movies and series are hidden from the user-facing front end.
  */
-export const HIDE_ALL_PUBLIC_CATALOG = true;
+export const HIDE_ALL_PUBLIC_CATALOG = false;
 
 /**
- * Master switch disconnecting all external movie APIs (Munowatch, YoCinema, YoCinema Axis movies, Direct CDN link imports).
+ * Provider-specific API disconnect switches:
+ * - Munowatch is actively connected via `MUNOWATCH_API_BASE_URL` / `MUNOWATCH_API_KEY`.
+ * - YoCinema (translated & non-translated Axis movies) and legacy Direct CDN link files remain disconnected.
+ */
+export const MUNOWATCH_API_DISCONNECTED = false;
+export const YOCINEMA_API_DISCONNECTED = true;
+export const DIRECT_LINKS_DISCONNECTED = true;
+
+/**
+ * Legacy alias kept `true` so YoCinema and legacy Direct Link MP4 modules stay disconnected.
  */
 export const EXTERNAL_MOVIE_APIS_DISCONNECTED = true;
 
@@ -46,14 +54,14 @@ export const EXTERNAL_MOVIE_APIS_DISCONNECTED = true;
 export const HIDE_YOCINEMA_CATALOG = true;
 
 /**
- * Controls whether Munowatch catalog titles are disconnected and hidden across all public web & mobile views.
+ * Controls whether Munowatch catalog titles are hidden across public web & mobile views.
  */
-export const HIDE_MUNOWATCH_CATALOG = true;
+export const HIDE_MUNOWATCH_CATALOG = false;
 export const YOCINEMA_ONLY_CATALOG = HIDE_MUNOWATCH_CATALOG && !HIDE_YOCINEMA_CATALOG;
 export const CATALOG_PROVIDER_CACHE_SCOPE = HIDE_ALL_PUBLIC_CATALOG
   ? "empty"
   : HIDE_YOCINEMA_CATALOG
-    ? "direct-no-yocinema"
+    ? "munowatch-live-v1"
     : YOCINEMA_ONLY_CATALOG
       ? "yocinema-only"
       : "all";

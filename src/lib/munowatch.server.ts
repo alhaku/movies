@@ -1,8 +1,8 @@
 // Server-only Munowatch API client, parsers, SSRF guards, and playback ticket signer.
 // Never import this file into browser bundles.
 import crypto from "node:crypto";
-import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
-import { getServerEnv } from "./env.server";
+import { MUNOWATCH_API_DISCONNECTED } from "./catalog";
+import { getServerEnv, readLocalEnvValue } from "./env.server";
 
 const DEFAULT_MUNOWATCH_BASE_URL = "https://mumowatch.ai.studio";
 
@@ -430,6 +430,8 @@ export function getMunowatchBaseUrlOverride(): string | null {
 
 export function munowatchBaseUrl(): string {
   if (runtimeBaseUrlOverride) return runtimeBaseUrlOverride;
+  const localEnvUrl = normalizeMunowatchBaseUrl(readLocalEnvValue("MUNOWATCH_API_BASE_URL"));
+  if (localEnvUrl) return localEnvUrl;
   const envUrl = normalizeMunowatchBaseUrl(getServerEnv("MUNOWATCH_API_BASE_URL"));
   return envUrl ?? DEFAULT_MUNOWATCH_BASE_URL;
 }
@@ -534,6 +536,8 @@ function collectMunowatchKeyCandidates(): MunowatchKeyCandidate[] {
     seenKeys.add(cleaned);
     candidates.push({ source, key: cleaned });
   };
+
+  addCandidate(".env.local:MUNOWATCH_API_KEY", readLocalEnvValue("MUNOWATCH_API_KEY"));
 
   for (const envName of MUNOWATCH_KEY_ENV_NAMES) {
     addCandidate(envName, getServerEnv(envName));
@@ -660,7 +664,7 @@ export async function fetchMunowatchMediaSafe(
   signal: AbortSignal,
   reqMethod: "GET" | "HEAD" = "GET",
 ): Promise<Response> {
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+  if (MUNOWATCH_API_DISCONNECTED) {
     return new Response(
       JSON.stringify({ ok: false, error: "Munowatch movie API is disconnected." }),
       { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
@@ -717,16 +721,16 @@ export async function fetchMunowatchMediaSafe(
 }
 
 /**
- * Builds an outbound Munowatch upstream request URL, attaching `?api_key=...`
- * server-side when `MUNOWATCH_API_KEY` is configured while preserving existing query params.
+ * Builds an outbound Munowatch upstream request URL using path-based key authentication:
+ *   `https://mumowatch.ai.studio/<API_KEY>/<endpoint>`
+ * Preserves existing query parameters cleanly without exposing the key to browser bundles.
  */
 export function buildMunowatchRequestUrl(endpoint: string, baseUrl = munowatchBaseUrl()): string {
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
   const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
-  const url = new URL(`${baseUrl}${normalizedEndpoint}`);
   const apiKey = munowatchApiKey();
-  if (apiKey) {
-    url.searchParams.set("api_key", apiKey);
-  }
+  const keyPrefix = apiKey ? `/${encodeURIComponent(apiKey)}` : "";
+  const url = new URL(`${normalizedBase}${keyPrefix}${normalizedEndpoint}`);
   return url.toString();
 }
 
@@ -735,8 +739,18 @@ function stripMunowatchApiKeyFromRedirect(candidateUrl: string, baseUrl: string)
   try {
     const parsed = new URL(candidateUrl);
     const baseOrigin = new URL(baseUrl).origin;
-    if (parsed.origin === baseOrigin && parsed.searchParams.has("api_key")) {
-      parsed.searchParams.delete("api_key");
+    if (parsed.origin === baseOrigin) {
+      if (parsed.searchParams.has("api_key")) {
+        parsed.searchParams.delete("api_key");
+      }
+      const apiKey = munowatchApiKey();
+      if (apiKey) {
+        const encoded = encodeURIComponent(apiKey);
+        const strippedPath = parsed.pathname
+          .replace(new RegExp(`^/+${encoded.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=/|$)`), "")
+          .replace(/^\/+/, "/");
+        parsed.pathname = strippedPath || "/";
+      }
       return parsed.toString();
     }
     return parsed.toString();
@@ -1474,7 +1488,7 @@ async function munoFetchJson<T>(
   endpoint: string,
   options: { timeoutMs?: number; retries?: number; suppressErrorLog?: boolean } = {},
 ): Promise<T> {
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+  if (MUNOWATCH_API_DISCONNECTED) {
     throw new MunowatchApiError("Munowatch movie API is disconnected.", 410, endpoint);
   }
   const { timeoutMs = 15_000, retries = 1, suppressErrorLog = false } = options;
@@ -1658,10 +1672,22 @@ export async function fetchMunowatchMovie(
 }
 
 export async function fetchMunowatchSeries(codeOrSlug: string): Promise<MunowatchSeriesDetail> {
-  return munoFetchJson<MunowatchSeriesDetail>(`/series/${encodeURIComponent(codeOrSlug.trim())}`, {
-    timeoutMs: 20_000,
-    retries: 1,
-  });
+  const cleanId = encodeURIComponent(codeOrSlug.trim());
+  try {
+    return await munoFetchJson<MunowatchSeriesDetail>(`/series/${cleanId}`, {
+      timeoutMs: 20_000,
+      retries: 1,
+    });
+  } catch (err) {
+    if (err instanceof MunowatchApiError && err.status === 404) {
+      return munoFetchJson<MunowatchSeriesDetail>(`/serie/${cleanId}`, {
+        timeoutMs: 15_000,
+        retries: 0,
+        suppressErrorLog: true,
+      });
+    }
+    throw err;
+  }
 }
 
 export async function fetchMunowatchChannels(): Promise<MunowatchChannel[]> {
@@ -1806,7 +1832,7 @@ export async function resolveMunowatchPlayUrl(
   munowatchId: string,
   options: { forceRefresh?: boolean } = {},
 ): Promise<string | null> {
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
+  if (MUNOWATCH_API_DISCONNECTED) return null;
   const cleanId = munowatchId.trim();
   if (!cleanId) return null;
 
@@ -1975,7 +2001,7 @@ export async function resolveMunowatchSeriesPlayUrl(
   episodeNumber = 1,
   options: { forceRefresh?: boolean } = {},
 ): Promise<{ cdnUrl: string; episodeId: string } | null> {
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
+  if (MUNOWATCH_API_DISCONNECTED) return null;
   const cleanCode = seriesCode.trim();
   if (!cleanCode) return null;
 
@@ -2099,7 +2125,7 @@ export async function resolveMunowatchChannelPlayUrl(
   channelId: string,
   options: { forceRefresh?: boolean } = {},
 ): Promise<string | null> {
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
+  if (MUNOWATCH_API_DISCONNECTED) return null;
   const cleanId = channelId.trim();
   if (!cleanId) return null;
   const { playUrlCache } = await import("./cache.server");

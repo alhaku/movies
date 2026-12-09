@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { EXTERNAL_MOVIE_APIS_DISCONNECTED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
+import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catalog";
 import {
   serveDownloadRequest,
   verifyDownloadTicket,
@@ -10,7 +10,7 @@ import { logSecurityEvent } from "@/lib/security-log.server";
 import { StrictUuidSchema } from "@/lib/validation.server";
 
 async function handleDownload(request: Request): Promise<Response> {
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
+  if (MUNOWATCH_API_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
     return new Response(
       JSON.stringify({
         ok: false,

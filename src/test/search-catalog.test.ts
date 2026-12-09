@@ -96,10 +96,10 @@ describe("Unified search & facet helpers", () => {
     expect(filterMovies(movies, { q: "trending" }).map((m) => m.id)).toEqual(["m1"]);
   });
 
-  it("hides all movies from YoCinema, Munowatch, and Direct CDN when movie APIs are disconnected", () => {
-    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(true);
+  it("shows Munowatch catalog records while keeping YoCinema records hidden", () => {
+    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(false);
     expect(HIDE_YOCINEMA_CATALOG).toBe(true);
-    expect(HIDE_MUNOWATCH_CATALOG).toBe(true);
+    expect(HIDE_MUNOWATCH_CATALOG).toBe(false);
 
     const yocinemaMovie = {
       id: "yo-1",
@@ -120,7 +120,7 @@ describe("Unified search & facet helpers", () => {
       slug: "extraction-mw-8821",
       yocinema_id: null,
       munowatch_id: "8821",
-      poster_url: "/api/munowatch/image?id=8821",
+      poster_url: "https://apposters.b-cdn.net/poster.jpg",
     };
     const munowatchSlugOnly = {
       id: "mw-2",
@@ -140,8 +140,8 @@ describe("Unified search & facet helpers", () => {
 
     expect(isVisiblePublicCatalogRecord(yocinemaMovie)).toBe(false);
     expect(isVisiblePublicCatalogRecord(yocinemaPosterOnly)).toBe(false);
-    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(false);
-    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(false);
+    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(true);
+    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(true);
     expect(isVisiblePublicCatalogRecord(null)).toBe(false);
   });
 });

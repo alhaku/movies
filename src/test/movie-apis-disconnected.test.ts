@@ -3,10 +3,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CATALOG_PROVIDER_CACHE_SCOPE,
+  DIRECT_LINKS_DISCONNECTED,
   EXTERNAL_MOVIE_APIS_DISCONNECTED,
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   HIDE_YOCINEMA_CATALOG,
+  MUNOWATCH_API_DISCONNECTED,
+  YOCINEMA_API_DISCONNECTED,
 } from "@/lib/catalog";
 import {
   authorizeMoviePlaybackServer,
@@ -16,8 +19,17 @@ import {
   mergeDbMoviesWithDirectCdnCatalog,
   resolveSuppliedMoviesLinksFilePath,
 } from "@/lib/direct-cdn.server";
-import { resolveMunowatchPlayUrl, resolveMunowatchSeriesPlayUrl } from "@/lib/munowatch.server";
-import { syncMunowatchCatalog } from "@/lib/munowatch-sync.server";
+import {
+  buildMunowatchRequestUrl,
+  munowatchApiKey,
+  scrubMunowatchSecrets,
+} from "@/lib/munowatch.server";
+import {
+  extractMunowatchIdFromSlug,
+  munowatchEpisodeUuid,
+  munowatchMovieUuid,
+  munowatchSeriesUuid,
+} from "@/lib/munowatch-live.server";
 import {
   checkYocinemaConnection,
   resolveYocinemaPlayRedirect,
@@ -26,13 +38,17 @@ import {
 import { purgeAllMoviesAndResync, syncYocinemaCatalog } from "@/lib/yocinema-sync.server";
 import { getAxisHome } from "@/lib/yocinema-axis.server";
 
-describe("Movie catalog deletion and external API disconnection", () => {
-  it("enables full disconnect flags and deletes the direct-link MP4 file", () => {
+describe("Munowatch API connection & legacy provider disconnection", () => {
+  it("enables Munowatch while keeping YoCinema and legacy direct-link MP4 disconnected", () => {
+    expect(MUNOWATCH_API_DISCONNECTED).toBe(false);
+    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(false);
+    expect(HIDE_MUNOWATCH_CATALOG).toBe(false);
+    expect(CATALOG_PROVIDER_CACHE_SCOPE).toBe("munowatch-live-v1");
+
+    expect(YOCINEMA_API_DISCONNECTED).toBe(true);
+    expect(DIRECT_LINKS_DISCONNECTED).toBe(true);
     expect(EXTERNAL_MOVIE_APIS_DISCONNECTED).toBe(true);
-    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(true);
-    expect(HIDE_MUNOWATCH_CATALOG).toBe(true);
     expect(HIDE_YOCINEMA_CATALOG).toBe(true);
-    expect(CATALOG_PROVIDER_CACHE_SCOPE).toBe("empty");
 
     const legacyLinksFile = path.resolve(
       process.cwd(),
@@ -41,7 +57,37 @@ describe("Movie catalog deletion and external API disconnection", () => {
     expect(fs.existsSync(legacyLinksFile)).toBe(false);
   });
 
-  it("returns zero direct-link movies and blocks direct-link playback", async () => {
+  it("builds path-authenticated Munowatch request URLs and redacts secrets cleanly", () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    process.env["MUNOWATCH_API_KEY"] = "test-secret-key-999";
+    try {
+      expect(munowatchApiKey()).toBe("test-secret-key-999");
+      expect(buildMunowatchRequestUrl("/dashboard", "https://mumowatch.ai.studio")).toBe(
+        "https://mumowatch.ai.studio/test-secret-key-999/dashboard",
+      );
+      expect(buildMunowatchRequestUrl("/search?q=action", "https://mumowatch.ai.studio")).toBe(
+        "https://mumowatch.ai.studio/test-secret-key-999/search?q=action",
+      );
+      expect(buildMunowatchRequestUrl("/movie/67906/play", "https://mumowatch.ai.studio")).toBe(
+        "https://mumowatch.ai.studio/test-secret-key-999/movie/67906/play",
+      );
+      expect(
+        scrubMunowatchSecrets("Failed GET https://mumowatch.ai.studio/test-secret-key-999/dashboard"),
+      ).not.toContain("test-secret-key-999");
+    } finally {
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+
+    // Deterministic UUID and slug parsing
+    expect(munowatchMovieUuid("67906")).toBe(munowatchMovieUuid("67906"));
+    expect(munowatchMovieUuid("67906")).not.toBe(munowatchSeriesUuid("67906"));
+    expect(munowatchMovieUuid("67906")).not.toBe(munowatchEpisodeUuid("67906"));
+    expect(extractMunowatchIdFromSlug("tumbeetu-mw-67906")).toBe("67906");
+    expect(extractMunowatchIdFromSlug("67906")).toBe("67906");
+  });
+
+  it("returns zero legacy direct-link movies and blocks direct-link playback", async () => {
     expect(resolveSuppliedMoviesLinksFilePath()).toBeNull();
     expect(getDirectCdnCatalogMovies()).toEqual([]);
     expect(mergeDbMoviesWithDirectCdnCatalog([])).toEqual([]);
@@ -58,23 +104,15 @@ describe("Movie catalog deletion and external API disconnection", () => {
     }
   });
 
-  it("disconnects Munowatch, YoCinema, and YoCinema Axis movie APIs without outbound requests", async () => {
+  it("keeps YoCinema and YoCinema Axis movie APIs disconnected without outbound requests", async () => {
     expect(yocinemaConfigured()).toBe(false);
 
-    const [munoPlay, munoSeries, munoSync, yoPlay, yoConn, yoSync, yoPurge] = await Promise.all([
-      resolveMunowatchPlayUrl("83214"),
-      resolveMunowatchSeriesPlayUrl("series-1"),
-      syncMunowatchCatalog({ triggerType: "manual" }),
+    const [yoPlay, yoConn, yoSync, yoPurge] = await Promise.all([
       resolveYocinemaPlayRedirect({ yocinemaId: "abc123" }),
       checkYocinemaConnection(),
       syncYocinemaCatalog({ triggerType: "manual" }),
       purgeAllMoviesAndResync({ triggerType: "manual" }),
     ]);
-
-    expect(munoPlay).toBeNull();
-    expect(munoSeries).toBeNull();
-    expect(munoSync.status).toBe("failed");
-    expect(munoSync.errors[0]).toMatch(/disconnected/i);
 
     expect(yoPlay).toBeNull();
     expect(yoConn.configured).toBe(false);
@@ -90,18 +128,14 @@ describe("Movie catalog deletion and external API disconnection", () => {
     await expect(getAxisHome()).rejects.toThrow(/disconnected/i);
   });
 
-  it("returns HTTP 410 Gone from disconnected playback and proxy route handlers", async () => {
+  it("keeps YoCinema routes at 410 Gone while protecting active Munowatch playback, cron, and download routes", async () => {
     const { handleMoviePlaybackRequest } = await import("@/routes/api/movies/$id.playback");
     const playbackRes = await handleMoviePlaybackRequest(
       new Request("http://localhost:3000/api/movies/83214/playback"),
       "83214",
     );
     expect(playbackRes.status).toBe(410);
-    const playbackBody = (await playbackRes.json()) as { ok: boolean; code?: string };
-    expect(playbackBody.ok).toBe(false);
-    expect(playbackBody.code).toBe("API_DISCONNECTED");
 
-    const { Route: munoStatsRoute } = await import("@/routes/api/munowatch/stats");
     const { Route: munoPlayRoute } = await import("@/routes/api/munowatch/play");
     const { Route: yoImageRoute } = await import("@/routes/api/yocinema/image");
     const { Route: yoPlayRoute } = await import("@/routes/api/yocinema/play");
@@ -117,18 +151,25 @@ describe("Movie catalog deletion and external API disconnection", () => {
       return fn!({ request: new Request(url, { method }) });
     };
 
-    const responses = await Promise.all([
-      invoke(munoStatsRoute, "GET", "http://localhost:3000/api/munowatch/stats"),
-      invoke(munoPlayRoute, "GET", "http://localhost:3000/api/munowatch/play"),
-      invoke(yoImageRoute, "GET", "http://localhost:3000/api/yocinema/image"),
-      invoke(yoPlayRoute, "GET", "http://localhost:3000/api/yocinema/play"),
-      invoke(cronMunoRoute, "POST", "http://localhost:3000/api/cron/munowatch-sync"),
-      invoke(cronYoRoute, "POST", "http://localhost:3000/api/cron/yocinema-sync"),
-      invoke(downloadRoute, "GET", "http://localhost:3000/api/download"),
-    ]);
+    const [yoImgRes, yoPlayRes, cronYoRes, munoPlayMissing, munoPlayBad, cronMunoUnauth, dlUnauth] =
+      await Promise.all([
+        invoke(yoImageRoute, "GET", "http://localhost:3000/api/yocinema/image"),
+        invoke(yoPlayRoute, "GET", "http://localhost:3000/api/yocinema/play"),
+        invoke(cronYoRoute, "POST", "http://localhost:3000/api/cron/yocinema-sync"),
+        invoke(munoPlayRoute, "GET", "http://localhost:3000/api/munowatch/play"),
+        invoke(munoPlayRoute, "GET", "http://localhost:3000/api/munowatch/play?ticket=forged.sig"),
+        invoke(cronMunoRoute, "POST", "http://localhost:3000/api/cron/munowatch-sync"),
+        invoke(downloadRoute, "GET", "http://localhost:3000/api/download"),
+      ]);
 
-    for (const res of responses) {
-      expect(res.status).toBe(410);
-    }
+    expect(yoImgRes.status).toBe(410);
+    expect(yoPlayRes.status).toBe(410);
+    expect(cronYoRes.status).toBe(410);
+
+    // Active Munowatch routes enforce auth/tickets (never 410)
+    expect(munoPlayMissing.status).toBe(401);
+    expect(munoPlayBad.status).toBe(403);
+    expect([401, 503]).toContain(cronMunoUnauth.status);
+    expect(dlUnauth.status).toBe(401);
   });
 });

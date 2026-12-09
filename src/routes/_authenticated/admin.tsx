@@ -13,6 +13,7 @@ import {
   MonitorSmartphone,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -70,6 +71,7 @@ const NAV = [
   { to: "/admin/promo-codes", label: "Promo Codes", icon: Ticket },
   { to: "/admin/referrals", label: "Referral Management", icon: Gift },
   { to: "/admin/devices", label: "Device Management", icon: MonitorSmartphone },
+  { to: "/admin/munowatch", label: "Munowatch Auto-Sync", icon: Radio },
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 

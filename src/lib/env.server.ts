@@ -98,6 +98,33 @@ export function getServerEnv(
   return value ? value : undefined;
 }
 
+let cachedLocalEnvEntries: Record<string, string> | null = null;
+
+/**
+ * Reads a value directly from `.env.local` in local dev/preview (returns `undefined` in tests
+ * and in production deployments where `.env.local` is not deployed).
+ */
+export function readLocalEnvValue(name: string): string | undefined {
+  if (typeof process === "undefined" || !process.env) return undefined;
+  if (process.env["VITEST"]) return undefined;
+  if (cachedLocalEnvEntries === null) {
+    cachedLocalEnvEntries = {};
+    try {
+      const cwd = typeof process.cwd === "function" ? process.cwd() : "";
+      if (cwd) {
+        const fullPath = path.resolve(cwd, ".env.local");
+        if (fs.existsSync(fullPath)) {
+          cachedLocalEnvEntries = parseEnvFile(fs.readFileSync(fullPath, "utf8"));
+        }
+      }
+    } catch {
+      cachedLocalEnvEntries = {};
+    }
+  }
+  const value = cachedLocalEnvEntries[name]?.trim();
+  return value ? value : undefined;
+}
+
 function isLocalHostname(hostname: string): boolean {
   const h = hostname.toLowerCase();
   return (

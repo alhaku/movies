@@ -31,15 +31,15 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
-  EXTERNAL_MOVIE_APIS_DISCONNECTED,
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
+  MUNOWATCH_API_DISCONNECTED,
 } from "@/lib/catalog";
 import { Spinner } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/munowatch")({
   beforeLoad: () => {
-    if (HIDE_ALL_PUBLIC_CATALOG || HIDE_MUNOWATCH_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    if (HIDE_ALL_PUBLIC_CATALOG || HIDE_MUNOWATCH_CATALOG || MUNOWATCH_API_DISCONNECTED) {
       throw redirect({ to: "/movies" });
     }
   },
