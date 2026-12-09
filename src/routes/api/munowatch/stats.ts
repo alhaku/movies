@@ -1,48 +1,22 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { catalogCache } from "@/lib/cache.server";
-import { getMunowatchAnalytics } from "@/lib/munowatch-sync.server";
+
+const DISCONNECTED_RESPONSE = () =>
+  new Response(
+    JSON.stringify({
+      ok: false,
+      error: "Munowatch movie API is disconnected.",
+      code: "API_DISCONNECTED",
+    }),
+    {
+      status: 410,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    },
+  );
 
 export const Route = createFileRoute("/api/munowatch/stats")({
   server: {
     handlers: {
-      GET: async () => {
-        try {
-          const analytics = await catalogCache.getOrLoad(
-            "munowatch:public-stats:v1",
-            () => getMunowatchAnalytics(),
-            { ttlMs: 1000 * 60, staleTtlMs: 1000 * 60 * 5 },
-          );
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              today: analytics.today,
-              totals: analytics.totals,
-              vjs: analytics.vjs,
-              sections: analytics.sections,
-              scheduler: {
-                running: analytics.scheduler.schedulerActive,
-                isSyncing: analytics.scheduler.isSyncing,
-                lastSyncAt: analytics.scheduler.lastSyncAt,
-              },
-            }),
-            {
-              status: 200,
-              headers: {
-                "content-type": "application/json",
-                "cache-control": "public, max-age=30, stale-while-revalidate=120",
-              },
-            },
-          );
-        } catch {
-          return new Response(
-            JSON.stringify({
-              ok: false,
-              error: "Catalog statistics are temporarily unavailable.",
-            }),
-            { status: 500, headers: { "content-type": "application/json" } },
-          );
-        }
-      },
+      GET: async () => DISCONNECTED_RESPONSE(),
     },
   },
 });

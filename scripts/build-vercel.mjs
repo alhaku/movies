@@ -48,25 +48,6 @@ for (const cfOnly of ["_headers", ".assetsignore"]) {
 fs.mkdirSync(funcServerDir, { recursive: true });
 fs.cpSync(serverDir, funcServerDir, { recursive: true });
 
-// 3b. Bundle direct CDN movieslinks database inside __ssr.func so Vercel Serverless Functions
-// can read public/assets/aistudio/movieslinks_9665087a.txt directly from disk at runtime
-const aistudioAssetsSrc = path.join(repoRoot, "public", "assets", "aistudio");
-const aistudioAssetsDest = path.join(funcDir, "public", "assets", "aistudio");
-if (fs.existsSync(aistudioAssetsSrc)) {
-  const linkFiles = fs
-    .readdirSync(aistudioAssetsSrc)
-    .filter((name) => /^movieslinks.*\.txt$/i.test(name));
-  if (linkFiles.length > 0) {
-    fs.mkdirSync(aistudioAssetsDest, { recursive: true });
-    for (const file of linkFiles) {
-      fs.copyFileSync(path.join(aistudioAssetsSrc, file), path.join(aistudioAssetsDest, file));
-    }
-    console.log(
-      `[build-vercel] Bundled ${linkFiles.length} direct-link database file(s) into __ssr.func/public/assets/aistudio (${linkFiles.join(", ")})`,
-    );
-  }
-}
-
 // 4. Write ESM package marker + Vercel Function config + Node HTTP <-> Web Fetch adapter
 fs.writeFileSync(
   path.join(funcDir, "package.json"),

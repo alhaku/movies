@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import {
   serveDownloadRequest,
   verifyDownloadTicket,
@@ -9,6 +10,16 @@ import { logSecurityEvent } from "@/lib/security-log.server";
 import { StrictUuidSchema } from "@/lib/validation.server";
 
 async function handleDownload(request: Request): Promise<Response> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: "Movie downloads are disconnected.",
+        code: "API_DISCONNECTED",
+      }),
+      { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
   const u = new URL(request.url);
   const ticket = u.searchParams.get("ticket");
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");

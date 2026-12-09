@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
 import {
   buildMunowatchVideoRef,
   clearMunowatchRecentErrors,
@@ -871,6 +872,22 @@ export async function syncMunowatchCatalog(
     searchQueries?: string[];
   } = {},
 ): Promise<MunowatchSyncResult> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return {
+      logId: "",
+      status: "failed",
+      triggerType: opts.triggerType ?? "manual",
+      moviesSynced: 0,
+      seriesSynced: 0,
+      seasonsSynced: 0,
+      episodesSynced: 0,
+      channelsSynced: 0,
+      newlyAdded: 0,
+      newTitles: [],
+      latestUpstreamTimestamp: null,
+      errors: ["Munowatch movie API is disconnected."],
+    };
+  }
   if (activeMunowatchSync) return activeMunowatchSync;
 
   const run = (async (): Promise<MunowatchSyncResult> => {
@@ -2466,6 +2483,7 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
  * - Schedules recurring automatic updates every `MUNOWATCH_SYNC_INTERVAL_MINUTES` (default 15m).
  */
 export function ensureMunowatchScheduler() {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return;
   if (munowatchSchedulerStarted) return;
   const isWorkers =
     typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";

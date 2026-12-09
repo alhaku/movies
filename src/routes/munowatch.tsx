@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
@@ -30,9 +30,19 @@ import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import {
+  EXTERNAL_MOVIE_APIS_DISCONNECTED,
+  HIDE_ALL_PUBLIC_CATALOG,
+  HIDE_MUNOWATCH_CATALOG,
+} from "@/lib/catalog";
 import { Spinner } from "@/components/ms/PageHeader";
 
 export const Route = createFileRoute("/munowatch")({
+  beforeLoad: () => {
+    if (HIDE_ALL_PUBLIC_CATALOG || HIDE_MUNOWATCH_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+      throw redirect({ to: "/movies" });
+    }
+  },
   loader: async ({ context }) => {
     const queryOpts = {
       queryKey: ["munowatch-public-showcase"],

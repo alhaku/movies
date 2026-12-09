@@ -3,6 +3,8 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
 import {
+  EXTERNAL_MOVIE_APIS_DISCONNECTED,
+  HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   HIDE_YOCINEMA_CATALOG,
   isVisiblePublicCatalogRecord,
@@ -113,6 +115,9 @@ function computeResumeSeconds(
 export const warmStreamSource = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data }): Promise<WarmStreamResult> => {
+    if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+      return { ok: false, preconnectOrigin: null, isHls: false };
+    }
     try {
       const yo = await import("./yocinema.server");
       const { getServerEnv } = await import("./env.server");
@@ -331,6 +336,13 @@ export const getStream = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => streamTarget.parse(d))
   .handler(async ({ data, context }): Promise<StreamResult> => {
+    if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+      return {
+        ok: false,
+        reason: "not-found",
+        message: "Movie streaming is currently unavailable.",
+      };
+    }
     const streamStartedAt = Date.now();
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
@@ -1004,6 +1016,13 @@ export const getDownload = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => target.parse(d))
   .handler(async ({ data, context }): Promise<DownloadResult> => {
+    if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+      return {
+        ok: false,
+        reason: "not-available",
+        message: "Movie downloads are currently unavailable.",
+      };
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { resolveDownloadSource, signDownloadTicket } = await import("./download.server");
 

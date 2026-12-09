@@ -96,10 +96,10 @@ describe("Unified search & facet helpers", () => {
     expect(filterMovies(movies, { q: "trending" }).map((m) => m.id)).toEqual(["m1"]);
   });
 
-  it("hides all YoCinema titles from the public front end while keeping direct catalog titles visible", () => {
-    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(false);
+  it("hides all movies from YoCinema, Munowatch, and Direct CDN when movie APIs are disconnected", () => {
+    expect(HIDE_ALL_PUBLIC_CATALOG).toBe(true);
     expect(HIDE_YOCINEMA_CATALOG).toBe(true);
-    expect(HIDE_MUNOWATCH_CATALOG).toBe(false);
+    expect(HIDE_MUNOWATCH_CATALOG).toBe(true);
 
     const yocinemaMovie = {
       id: "yo-1",
@@ -140,8 +140,8 @@ describe("Unified search & facet helpers", () => {
 
     expect(isVisiblePublicCatalogRecord(yocinemaMovie)).toBe(false);
     expect(isVisiblePublicCatalogRecord(yocinemaPosterOnly)).toBe(false);
-    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(true);
-    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(true);
+    expect(isVisiblePublicCatalogRecord(munowatchMovie)).toBe(false);
+    expect(isVisiblePublicCatalogRecord(munowatchSlugOnly)).toBe(false);
     expect(isVisiblePublicCatalogRecord(null)).toBe(false);
   });
 });

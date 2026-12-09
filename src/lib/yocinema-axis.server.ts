@@ -1,6 +1,7 @@
 // Server-only YoCinema Non-Translated, Nigerian & Sports API client (https://axis.yocinema.dpdns.org).
 // SECURITY: Never import this file in browser bundles. API key stays strictly on the server.
 import { ServerSwrCache } from "./cache.server";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
 import { getServerEnv } from "./env.server";
 
 const DEFAULT_AXIS_BASE_URL = "https://axis.yocinema.dpdns.org";
@@ -469,6 +470,14 @@ async function axisFetchJson<T>(
   path: string,
   options: { retries?: number; timeoutMs?: number } = {},
 ): Promise<T> {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED && !normalizedPath.startsWith("/api/v1/sports")) {
+    throw new YocinemaAxisError(
+      "YoCinema movie & TV API is disconnected.",
+      410,
+      "API_DISCONNECTED",
+    );
+  }
   const apiKey = getYocinemaAxisApiKey();
   if (!apiKey) {
     throw new YocinemaAxisError(

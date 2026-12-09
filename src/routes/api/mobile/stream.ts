@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
 import {
+  EXTERNAL_MOVIE_APIS_DISCONNECTED,
+  HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   HIDE_YOCINEMA_CATALOG,
   isVisiblePublicCatalogRecord,
@@ -58,6 +60,16 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
       /** POST /api/mobile/stream -> Authorize movie or episode stream with server-enforced 2-minute rule. */
       POST: async ({ request }) => {
+        if (HIDE_ALL_PUBLIC_CATALOG || EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+          return mobileJson(
+            {
+              error: "Movie streaming APIs are disconnected.",
+              code: "API_DISCONNECTED",
+            },
+            410,
+            request,
+          );
+        }
         const authUser = await resolveMobileBearerUser(request);
         if (!authUser) {
           logSecurityEvent({

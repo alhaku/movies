@@ -1,6 +1,7 @@
 // Server-only Munowatch API client, parsers, SSRF guards, and playback ticket signer.
 // Never import this file into browser bundles.
 import crypto from "node:crypto";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
 import { getServerEnv } from "./env.server";
 
 const DEFAULT_MUNOWATCH_BASE_URL = "https://mumowatch.ai.studio";
@@ -659,6 +660,12 @@ export async function fetchMunowatchMediaSafe(
   signal: AbortSignal,
   reqMethod: "GET" | "HEAD" = "GET",
 ): Promise<Response> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "Munowatch movie API is disconnected." }),
+      { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
   const baseUrl = munowatchBaseUrl();
   const runHop = async (targetUrl: string, method: "GET" | "HEAD"): Promise<Response> => {
     const onApiOrigin = isMunowatchApiOriginUrl(targetUrl, baseUrl);
@@ -1467,6 +1474,9 @@ async function munoFetchJson<T>(
   endpoint: string,
   options: { timeoutMs?: number; retries?: number; suppressErrorLog?: boolean } = {},
 ): Promise<T> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    throw new MunowatchApiError("Munowatch movie API is disconnected.", 410, endpoint);
+  }
   const { timeoutMs = 15_000, retries = 1, suppressErrorLog = false } = options;
   const baseUrl = munowatchBaseUrl();
   const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
@@ -1796,6 +1806,7 @@ export async function resolveMunowatchPlayUrl(
   munowatchId: string,
   options: { forceRefresh?: boolean } = {},
 ): Promise<string | null> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
   const cleanId = munowatchId.trim();
   if (!cleanId) return null;
 
@@ -1964,6 +1975,7 @@ export async function resolveMunowatchSeriesPlayUrl(
   episodeNumber = 1,
   options: { forceRefresh?: boolean } = {},
 ): Promise<{ cdnUrl: string; episodeId: string } | null> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
   const cleanCode = seriesCode.trim();
   if (!cleanCode) return null;
 
@@ -2087,6 +2099,7 @@ export async function resolveMunowatchChannelPlayUrl(
   channelId: string,
   options: { forceRefresh?: boolean } = {},
 ): Promise<string | null> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
   const cleanId = channelId.trim();
   if (!cleanId) return null;
   const { playUrlCache } = await import("./cache.server");

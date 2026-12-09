@@ -484,6 +484,92 @@ export const deleteAdminMovieFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+export const purgeAllCatalogMoviesAndSeriesFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { invalidateCatalogCache, playUrlCache } = await import("./cache.server");
+    const { invalidateStreamMediaCaches } = await import("./storage-stream.server");
+
+    const countTable = async (table: "movies" | "series"): Promise<number> => {
+      const { count } = await supabaseAdmin
+        .from(table)
+        .select("id", { head: true, count: "exact" });
+      return count ?? 0;
+    };
+
+    const [moviesBefore, seriesBefore] = await Promise.all([
+      countTable("movies"),
+      countTable("series"),
+    ]);
+
+    // Clean dependent and auxiliary movie tables first; ignore optional tables if not migrated
+    const auxTables = [
+      "playback_failure_reports",
+      "streaming_import_runs",
+      "movie_streaming_sources",
+      "munowatch_channels",
+      "munowatch_sync_logs",
+      "yocinema_sync_logs",
+      "watch_history",
+      "watchlist",
+      "media_sources",
+      "movie_genres",
+      "movie_categories",
+      "episodes",
+    ] as const;
+
+    for (const table of auxTables) {
+      try {
+        await (
+          supabaseAdmin as unknown as {
+            from: (t: string) => {
+              delete: () => { not: (col: string, op: string, val: null) => Promise<unknown> };
+            };
+          }
+        )
+          .from(table)
+          .delete()
+          .not("id", "is", null);
+      } catch {
+        // Optional or junction table without id column — handled below or via ON DELETE CASCADE
+      }
+    }
+
+    // Delete junction tables that do not have an `id` column
+    await Promise.allSettled([
+      supabaseAdmin.from("movie_genres").delete().not("movie_id", "is", null),
+      supabaseAdmin.from("movie_categories").delete().not("movie_id", "is", null),
+    ]);
+
+    const [seriesDel, moviesDel] = await Promise.all([
+      supabaseAdmin.from("series").delete().not("id", "is", null),
+      supabaseAdmin.from("movies").delete().not("id", "is", null),
+    ]);
+
+    if (seriesDel.error) throw new Error(`Failed deleting series: ${seriesDel.error.message}`);
+    if (moviesDel.error) throw new Error(`Failed deleting movies: ${moviesDel.error.message}`);
+
+    invalidateCatalogCache();
+    invalidateStreamMediaCaches();
+    playUrlCache.clear();
+
+    await logAdminAction({
+      actor,
+      action: "admin.catalog.purge_all",
+      targetType: "catalog",
+      metadata: { deletedMovies: moviesBefore, deletedSeries: seriesBefore },
+    });
+
+    return {
+      ok: true,
+      deletedMovies: moviesBefore,
+      deletedSeries: seriesBefore,
+    };
+  });
+
 const SaveSeriesInput = z.object({
   id: z.string().uuid().optional(),
   row: z.object({

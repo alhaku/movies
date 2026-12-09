@@ -14,6 +14,8 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "./access.server";
 import { catalogCache, invalidateCatalogCache } from "./cache.server";
 import {
+  EXTERNAL_MOVIE_APIS_DISCONNECTED,
+  HIDE_ALL_PUBLIC_CATALOG,
   HIDE_YOCINEMA_CATALOG,
   isVisiblePublicCatalogRecord,
   isYocinemaCatalogRecord,
@@ -243,6 +245,9 @@ function isMissingSchemaError(err: unknown): boolean {
  * (`__ssr.func/server/*` -> `__ssr.func/public/assets/aistudio/...` or `/var/task/...`).
  */
 export function resolveSuppliedMoviesLinksFilePath(): string | null {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
+    return null;
+  }
   const candidates: string[] = [];
   const envOverride = process.env["MOVIESLINKS_FILE_PATH"]?.trim();
   if (envOverride) {
@@ -314,6 +319,7 @@ export function lookupDirectCdnRecordByExternalId(
   cdnDomain: string | null;
   record: ParsedMovieLinkRecord | null;
 } | null {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) return null;
   const id = externalMovieId?.trim();
   if (!id) return null;
 
@@ -567,6 +573,7 @@ function getDirectCatalogIndex() {
  * Returns all valid, directly playable movies from movieslinks.txt (plus any admin-imported link files).
  */
 export function getDirectCdnCatalogMovies(): Movie[] {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) return [];
   return getDirectCatalogIndex().movies;
 }
 
@@ -695,6 +702,7 @@ export function mergeDbMoviesWithDirectCdnCatalog(
   dbMovies: Movie[],
   options?: { directDbMovieIds?: Set<string> | null },
 ): Movie[] {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) return [];
   const index = getDirectCatalogIndex();
   const seenIds = new Set<string>();
   const existingSlugs = new Set<string>();
@@ -775,6 +783,7 @@ export function lookupDirectCdnMovieByIdOrSlug(idOrSlug: string | null | undefin
   fallbackUrls: string[];
   cdnDomain: string | null;
 } | null {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) return null;
   const key = idOrSlug?.trim();
   if (!key) return null;
 
@@ -1129,6 +1138,9 @@ export async function importMoviesLinksDatabase(params: {
   forceOverwrite?: boolean;
 }): Promise<StreamingImportRunSummary> {
   const startedAt = new Date().toISOString();
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    throw new Error("Direct-link movie imports are disabled while movie APIs are disconnected.");
+  }
   const parsed = parseMoviesLinksText(params.rawText);
 
   // Merge non-destructively into server runtime index
@@ -1902,6 +1914,14 @@ export async function authorizeMoviePlaybackServer(params: {
   movieIdentifier: string;
   userId: string;
 }): Promise<AuthorizedPlaybackResult> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
+    return {
+      ok: false,
+      status: 410,
+      reason: "not-found",
+      message: "Movie streaming APIs are disconnected.",
+    };
+  }
   const startedAt = Date.now();
   const idOrSlug = params.movieIdentifier.trim();
   if (!idOrSlug || idOrSlug.length > 160) {

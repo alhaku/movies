@@ -1,5 +1,6 @@
 // Server-only YOCINEMA API client. Never import this file in browser bundles.
 import { ServerSwrCache } from "./cache.server";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
 import { getServerEnv } from "./env.server";
 
 const DEFAULT_BASE_URL = "https://api.yocinema.cc.cd/api/v1";
@@ -139,6 +140,7 @@ function readServerEnv(name: string): string | undefined {
 }
 
 export function yocinemaConfigured(): boolean {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return false;
   return !!readServerEnv("YOCINEMA_API_KEY")?.replace(/^copy\s+/i, "").trim();
 }
 
@@ -256,6 +258,9 @@ async function yoRequest<T>(
   } = {},
 ): Promise<T> {
   const { method = "GET", body, requiresAuth = true, retries = 2, timeoutMs = 30_000 } = options;
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    throw new YocinemaApiError("YoCinema movie API is disconnected.", 410, endpoint);
+  }
   const url = `${yocinemaBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -635,6 +640,15 @@ export async function resolveYocinemaAssetHop1(
   signal?: AbortSignal,
   options: ResolveHop1Options = {},
 ): Promise<YocinemaHop1Result> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return {
+      kind: "response",
+      response: new Response(
+        JSON.stringify({ ok: false, error: "YoCinema movie API is disconnected." }),
+        { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+      ),
+    };
+  }
   const origin = new URL(yocinemaBaseUrl()).origin;
   const maxRetries = Math.max(0, options.retries ?? 0);
 
@@ -804,6 +818,7 @@ export async function resolveYocinemaPlayRedirect(params: {
   signal?: AbortSignal | undefined;
   forceRefresh?: boolean | undefined;
 }): Promise<ResolvedYocinemaPlayTarget | null> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return null;
   const { playUrlCache } = await import("./cache.server");
   const primaryAudio: "translated" | "original" = params.audioType ?? "translated";
   const key = playCacheKey(params.yocinemaId, params.season, params.episode, primaryAudio);
@@ -946,6 +961,12 @@ export async function fetchYocinemaAsset(
   signal?: AbortSignal,
   method: "GET" | "HEAD" = "GET",
 ): Promise<Response> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "YoCinema movie API is disconnected." }),
+      { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
   const origin = new URL(yocinemaBaseUrl()).origin;
   const targetUrl = apiPath.startsWith("http") ? apiPath : `${origin}${apiPath}`;
   const isPublic = apiPath.startsWith("/api/v1/movies/public/");
@@ -1002,6 +1023,17 @@ export async function checkYocinemaConnection(): Promise<{
   publicStats?: Awaited<ReturnType<typeof getPublicStats>>["stats"];
   rateLimit: typeof telemetry.rateLimit;
 }> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    const msg = "YoCinema movie API is disconnected.";
+    telemetry.lastConnectionCheck = { ok: false, message: msg, checkedAt: new Date().toISOString() };
+    return {
+      configured: false,
+      reachable: false,
+      authenticated: false,
+      message: msg,
+      rateLimit: { ...telemetry.rateLimit },
+    };
+  }
   let publicStats: Awaited<ReturnType<typeof getPublicStats>>["stats"] | undefined;
   let reachable = false;
   try {

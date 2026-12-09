@@ -29,21 +29,26 @@ function isMissingRelationError(err: unknown): boolean {
 }
 
 /**
- * Controls whether ALL existing movies and series are hidden from the user-facing front end.
- * Set to `false` so the movie catalog is active and served with Direct CDN streaming playback.
+ * Controls whether ALL existing movies and series are deleted/hidden from the user-facing front end.
+ * Set to `true` because all movie catalogs (Munowatch, YoCinema, Direct Link MP4, etc.) have been cleared.
  */
-export const HIDE_ALL_PUBLIC_CATALOG = false;
+export const HIDE_ALL_PUBLIC_CATALOG = true;
+
+/**
+ * Master switch disconnecting all external movie APIs (Munowatch, YoCinema, YoCinema Axis movies, Direct CDN link imports).
+ */
+export const EXTERNAL_MOVIE_APIS_DISCONNECTED = true;
 
 /**
  * Controls whether ALL YoCinema catalog titles (both translated and original/non-translated Axis
- * movies & series) are hidden across public web & mobile views without deleting database rows.
+ * movies & series) are disconnected and hidden across all public web & mobile views.
  */
 export const HIDE_YOCINEMA_CATALOG = true;
 
 /**
- * Controls whether Munowatch catalog titles are hidden across public web & mobile views.
+ * Controls whether Munowatch catalog titles are disconnected and hidden across all public web & mobile views.
  */
-export const HIDE_MUNOWATCH_CATALOG = false;
+export const HIDE_MUNOWATCH_CATALOG = true;
 export const YOCINEMA_ONLY_CATALOG = HIDE_MUNOWATCH_CATALOG && !HIDE_YOCINEMA_CATALOG;
 export const CATALOG_PROVIDER_CACHE_SCOPE = HIDE_ALL_PUBLIC_CATALOG
   ? "empty"

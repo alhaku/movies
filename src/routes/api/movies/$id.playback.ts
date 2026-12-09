@@ -6,6 +6,7 @@
 // - Never proxies video bytes through Vercel or Express
 
 import { createFileRoute } from "@tanstack/react-router";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { authorizeMoviePlaybackServer } from "@/lib/direct-cdn.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import { resolveMobileBearerUser, verifyMobileDeviceHeader } from "@/lib/mobile-auth.server";
@@ -33,6 +34,18 @@ export async function handleMoviePlaybackRequest(
       status: 204,
       headers: buildStrictCorsHeaders(request, ["GET", "OPTIONS"]),
     });
+  }
+
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
+    return playbackJson(
+      {
+        ok: false,
+        error: "Movie playback API is disconnected.",
+        code: "API_DISCONNECTED",
+      },
+      410,
+      request,
+    );
   }
 
   const cleanId = rawId.trim();

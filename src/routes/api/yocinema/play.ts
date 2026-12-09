@@ -211,6 +211,20 @@ async function fetchDirectCdnVideo(
 }
 
 async function handlePlay(request: Request): Promise<Response> {
+  const { EXTERNAL_MOVIE_APIS_DISCONNECTED } = await import("@/lib/catalog");
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: "YoCinema movie API is disconnected.",
+        code: "API_DISCONNECTED",
+      }),
+      {
+        status: 410,
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      },
+    );
+  }
   const reqStartedAt = Date.now();
   const u = new URL(request.url);
   const ticket = u.searchParams.get("ticket") ?? "";

@@ -1,6 +1,7 @@
 // Server-only YOCINEMA catalogue synchronization service.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
+import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
 import {
   getEpisodes,
   getFacets,
@@ -338,6 +339,18 @@ export async function syncYocinemaCatalog(opts: {
   mode?: "incremental" | "full";
   staleAfterHours?: number;
 } = {}): Promise<SyncResult> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return {
+      logId: "",
+      status: "failed",
+      moviesSynced: 0,
+      seriesSynced: 0,
+      seasonsSynced: 0,
+      episodesSynced: 0,
+      newlyAdded: 0,
+      errors: ["YoCinema movie API is disconnected."],
+    };
+  }
   if (activeSync) return activeSync;
 
   const run = (async (): Promise<SyncResult> => {
@@ -1044,6 +1057,9 @@ export function startYocinemaSyncInBackground(opts: {
   mode?: "incremental" | "full";
   staleAfterHours?: number;
 } = {}): { started: boolean; alreadyRunning: boolean } {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return { started: false, alreadyRunning: false };
+  }
   if (isYocinemaSyncRunning()) {
     return { started: false, alreadyRunning: true };
   }
@@ -1063,6 +1079,16 @@ export async function purgeAllMoviesAndResync(opts: {
   includeSeries?: boolean;
   background?: boolean;
 } = {}): Promise<PurgeAndResyncResult> {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    return {
+      ok: false,
+      status: "failed",
+      deletedMovies: 0,
+      deletedSeries: 0,
+      logId: "",
+      errors: ["YoCinema movie API is disconnected."],
+    };
+  }
   if (isYocinemaSyncRunning()) {
     return {
       ok: false,
@@ -1208,6 +1234,7 @@ export async function purgeAllMoviesAndResync(opts: {
 
 /** Starts a lightweight 6-hour background sync timer in long-lived Node runtime when YOCINEMA_API_KEY is configured. */
 export function ensureYocinemaScheduler() {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) return;
   if (schedulerStarted) return;
   const isWorkers =
     typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";

@@ -2,15 +2,15 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
+import { Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import {
   deleteAdminMovieFn,
+  purgeAllCatalogMoviesAndSeriesFn,
   saveAdminMovieFn,
   toggleAdminMovieFlagFn,
 } from "@/lib/admin.functions";
-import { purgeAndResyncYocinemaCatalog } from "@/lib/yocinema.functions";
 import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer, moviesQuery, type Movie } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
 import { Button } from "@/components/ui/button";
@@ -100,7 +100,7 @@ function AdminMovies() {
   const saveMovieServer = useServerFn(saveAdminMovieFn);
   const deleteMovieServer = useServerFn(deleteAdminMovieFn);
   const toggleFlagServer = useServerFn(toggleAdminMovieFlagFn);
-  const purgeResyncServer = useServerFn(purgeAndResyncYocinemaCatalog);
+  const purgeAllServer = useServerFn(purgeAllCatalogMoviesAndSeriesFn);
   const { data: movies = [], isLoading } = useQuery(moviesQuery());
   const { data: genres = [] } = useQuery(genresQuery());
   const { data: categories = [] } = useQuery(categoriesQuery());
@@ -257,19 +257,14 @@ function AdminMovies() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const purgeAndResync = useMutation({
-    mutationFn: () => purgeResyncServer({ data: { includeSeries: false } }),
+  const purgeAllCatalog = useMutation({
+    mutationFn: () => purgeAllServer(),
     onSuccess: (res) => {
       setConfirmPurgeAll(false);
-      if (!res?.ok) {
-        toast.error(res?.errors?.[0] || "Failed to delete movies and start re-sync.");
-        return;
-      }
       toast.success(
-        `Removed ${res.deletedMovies} movies. Fresh YOCINEMA sync is now running in the background.`,
+        `Deleted ${res.deletedMovies} movies and ${res.deletedSeries} series from the database.`,
       );
       void qc.invalidateQueries({ queryKey: ["admin-movie-sources"] });
-      void qc.invalidateQueries({ queryKey: ["admin-yocinema"] });
       void invalidateCatalogClientAndServer(qc);
     },
     onError: (e: Error) => {
@@ -293,11 +288,11 @@ function AdminMovies() {
           <BulkImport genres={genres} categories={categories} />
           <Button
             variant="destructive"
-            disabled={purgeAndResync.isPending}
+            disabled={purgeAllCatalog.isPending}
             onClick={() => setConfirmPurgeAll(true)}
           >
-            <RefreshCw className={purgeAndResync.isPending ? "animate-spin" : ""} />
-            {purgeAndResync.isPending ? "Resetting…" : "Delete All & Re-Sync"}
+            <Trash2 />
+            {purgeAllCatalog.isPending ? "Deleting…" : "Delete All Movies & Series"}
           </Button>
           <Button variant="hero" className="flex-1 sm:flex-initial" onClick={() => setForm({ ...empty, video: { ...empty.video } })}>
             <Plus /> Add movie
@@ -544,24 +539,24 @@ function AdminMovies() {
       <AlertDialog open={confirmPurgeAll} onOpenChange={setConfirmPurgeAll}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete all movies and re-sync from YOCINEMA?</AlertDialogTitle>
+            <AlertDialogTitle>Permanently delete all movies and series?</AlertDialogTitle>
             <AlertDialogDescription>
-              This verifies live YOCINEMA API access first, then removes all existing movie records
-              (along with their genre/category links, media sources, watch history, and watchlist
-              entries) and starts a clean full re-sync in the background.
+              This permanently removes every movie, series, episode, media source, sync log, watch
+              history, and watchlist entry from the database. External movie APIs are disconnected
+              and will not re-sync. User accounts, subscriptions, and payments are preserved.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={purgeAndResync.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={purgeAllCatalog.isPending}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              disabled={purgeAndResync.isPending}
+              disabled={purgeAllCatalog.isPending}
               onClick={(e) => {
                 e.preventDefault();
-                purgeAndResync.mutate();
+                purgeAllCatalog.mutate();
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {purgeAndResync.isPending ? "Deleting & Starting Sync…" : "Delete All & Re-Sync"}
+              {purgeAllCatalog.isPending ? "Deleting…" : "Delete All Movies & Series"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
