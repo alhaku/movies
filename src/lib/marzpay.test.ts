@@ -338,4 +338,43 @@ describe("MarzPay server integration", () => {
     expect(result.currency).toBe("UGX");
     expect(result.providerReference).toBe("MTN-99887766");
   });
+
+  it("accepts customer-paid MarzPay fee surcharges (e.g. UGX 4,000 -> UGX 4,120) while strictly rejecting underpayments", async () => {
+    const { parseMarzCollectionPayload } = await import("./marzpay.server");
+    const { isAcceptableSettledAmount } = await import("./payment-settle.server");
+
+    const withFees = parseMarzCollectionPayload({
+      event_type: "collection.completed",
+      transaction: {
+        uuid: "4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94",
+        reference: "c97fae8b-9b7f-4192-9f72-6f0859d33e67",
+        status: "completed",
+        amount: { formatted: "4,120.00", raw: 4120, currency: "UGX" },
+        charge: { formatted: "120.00", raw: 120, currency: "UGX" },
+        net_amount: { formatted: "4,000.00", raw: 4000, currency: "UGX" },
+      },
+    });
+    expect(withFees.amount).toBe(4120);
+    expect(withFees.charge).toBe(120);
+    expect(withFees.netAmount).toBe(4000);
+
+    // Exact match (merchant pays fee)
+    expect(isAcceptableSettledAmount({ expectedAmount: 4000, receivedAmount: 4000 })).toBe(true);
+    // Customer pays 3% fee with explicit net_amount / charge breakdown
+    expect(
+      isAcceptableSettledAmount({
+        expectedAmount: 4000,
+        receivedAmount: 4120,
+        netAmount: 4000,
+        charge: 120,
+      }),
+    ).toBe(true);
+    // Customer pays 3% fee when status endpoint omits charge / net_amount
+    expect(isAcceptableSettledAmount({ expectedAmount: 4000, receivedAmount: 4120 })).toBe(true);
+    // Strict underpayment rejection
+    expect(isAcceptableSettledAmount({ expectedAmount: 4000, receivedAmount: 3999 })).toBe(false);
+    expect(isAcceptableSettledAmount({ expectedAmount: 10000, receivedAmount: 500 })).toBe(false);
+    // Reject gross unit/100x discrepancies when no matching net_amount exists
+    expect(isAcceptableSettledAmount({ expectedAmount: 4000, receivedAmount: 400000 })).toBe(false);
+  });
 });

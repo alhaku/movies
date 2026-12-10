@@ -465,6 +465,8 @@ export type ParsedMarzCollectionStatus = {
   reference: string | undefined;
   uuid: string | undefined;
   amount: number;
+  netAmount: number;
+  charge: number;
   currency: string | null;
   providerReference: string | undefined;
   raw: Json;
@@ -501,26 +503,29 @@ export function parseMarzCollectionPayload(json: Record<string, unknown>): Parse
           : undefined;
   const status = rawTxStatus ?? statusFromEventType(eventType);
 
-  const amountCandidates = [
-    tx["amount"],
-    coll?.["amount"],
-    root["amount"],
-  ];
-  let amount = NaN;
-  for (const cand of amountCandidates) {
-    const parsed = parseMarzNumericAmount(cand);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      amount = parsed;
-      break;
+  const pickNumeric = (candidates: unknown[], preferPositive = true): number => {
+    let fallback = NaN;
+    for (const cand of candidates) {
+      const parsed = parseMarzNumericAmount(cand);
+      if (Number.isFinite(parsed) && (!preferPositive || parsed > 0)) {
+        return parsed;
+      }
+      if (Number.isFinite(parsed) && !Number.isFinite(fallback)) {
+        fallback = parsed;
+      }
     }
-    if (Number.isFinite(parsed) && !Number.isFinite(amount)) {
-      amount = parsed;
-    }
-  }
+    return fallback;
+  };
+
+  const amount = pickNumeric([tx["amount"], coll?.["amount"], root["amount"]], true);
+  const netAmount = pickNumeric([tx["net_amount"], coll?.["net_amount"], root["net_amount"]], true);
+  const charge = pickNumeric([tx["charge"], coll?.["charge"], root["charge"]], false);
 
   const currency =
     parseMarzCurrency(tx["amount"]) ??
     parseMarzCurrency(coll?.["amount"]) ??
+    parseMarzCurrency(tx["net_amount"]) ??
+    parseMarzCurrency(coll?.["net_amount"]) ??
     parseMarzCurrency(tx["currency"]) ??
     parseMarzCurrency(coll?.["currency"]) ??
     parseMarzCurrency(root["currency"]) ??
@@ -553,6 +558,8 @@ export function parseMarzCollectionPayload(json: Record<string, unknown>): Parse
     reference,
     uuid,
     amount,
+    netAmount,
+    charge,
     currency,
     providerReference,
     raw: json as Json,
@@ -616,19 +623,21 @@ export async function marzGetCollection(uuid: string): Promise<ParsedMarzCollect
         const fallbackFinal = isFinalMarzStatus(parsedFallback.status);
         const chosen = fallbackFinal && !primaryFinal ? parsedFallback : parsedPrimary;
         const other = chosen === parsedFallback ? parsedPrimary : parsedFallback;
-        const mergedAmount =
-          Number.isFinite(chosen.amount) && chosen.amount > 0
-            ? chosen.amount
-            : Number.isFinite(other.amount) && other.amount > 0
-              ? other.amount
-              : Number.isFinite(chosen.amount)
-                ? chosen.amount
-                : other.amount;
+        const mergePositive = (a: number, b: number) =>
+          Number.isFinite(a) && a > 0
+            ? a
+            : Number.isFinite(b) && b > 0
+              ? b
+              : Number.isFinite(a)
+                ? a
+                : b;
         return {
           status: chosen.status ?? other.status,
           reference: chosen.reference ?? other.reference,
           uuid: chosen.uuid ?? other.uuid,
-          amount: mergedAmount,
+          amount: mergePositive(chosen.amount, other.amount),
+          netAmount: mergePositive(chosen.netAmount, other.netAmount),
+          charge: Number.isFinite(chosen.charge) ? chosen.charge : other.charge,
           currency: chosen.currency ?? other.currency,
           providerReference: chosen.providerReference ?? other.providerReference,
           raw: chosen.raw,

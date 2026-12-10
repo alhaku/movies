@@ -13,6 +13,59 @@ import { computeSubscriptionPeriod, mapMarzPayStatus } from "./subscription-rule
 
 const EXPECTED_CURRENCY = "UGX";
 
+/**
+ * Validates that the settled amount reported by MarzPay covers our expected plan price.
+ * - Strictly rejects any underpayment (`received < expected`).
+ * - Accepts exact match (`received === expected`, merchant-pays-fee mode).
+ * - Accepts customer-pays-fee mode where MarzPay adds its processing fee on top of our price
+ *   (e.g. UGX 4,000 + 3% fee = UGX 4,120), verified via `net_amount === expected`,
+ *   `amount - charge === expected`, or a bounded provider-fee surcharge when fee breakdown
+ *   fields are omitted by the status endpoint.
+ */
+export function isAcceptableSettledAmount(opts: {
+  expectedAmount: number;
+  receivedAmount: number;
+  netAmount?: number | undefined;
+  charge?: number | undefined;
+}): boolean {
+  if (!Number.isFinite(opts.expectedAmount) || !Number.isFinite(opts.receivedAmount)) {
+    return false;
+  }
+  const expected = Math.round(opts.expectedAmount);
+  const received = Math.round(opts.receivedAmount);
+  if (expected <= 0 || received < expected) {
+    return false;
+  }
+  if (received === expected) {
+    return true;
+  }
+  // Customer-pays-fee mode: merchant wallet receives net_amount === expected
+  if (typeof opts.netAmount === "number" && Number.isFinite(opts.netAmount)) {
+    const net = Math.round(opts.netAmount);
+    if (net >= expected && net <= expected + 5) {
+      return true;
+    }
+  }
+  // Gross minus explicit provider charge equals expected
+  if (typeof opts.charge === "number" && Number.isFinite(opts.charge) && opts.charge >= 0) {
+    const derivedNet = Math.round(received - opts.charge);
+    if (derivedNet >= expected && derivedNet <= expected + 5) {
+      return true;
+    }
+  }
+  // Fallback when status endpoint returns gross collected amount (with customer-paid fee)
+  // without breaking out charge/net_amount: allow bounded mobile-money fee surcharge (<= 15% + UGX 1,000)
+  // while rejecting extreme discrepancies (e.g. 100x subunit bugs).
+  const hasExplicitBreakdown =
+    (typeof opts.netAmount === "number" && Number.isFinite(opts.netAmount)) ||
+    (typeof opts.charge === "number" && Number.isFinite(opts.charge));
+  if (!hasExplicitBreakdown) {
+    const maxWithFee = Math.ceil(expected * 1.15) + 1000;
+    return received <= maxWithFee;
+  }
+  return false;
+}
+
 type PlanMeta = { duration_days: number; name: string; code?: string } | null;
 
 type PaymentWithPlan = {
@@ -267,6 +320,8 @@ export async function settlePaymentDetailed(
     status: string | undefined;
     reference: string | undefined;
     amount: number;
+    netAmount: number;
+    charge: number;
     currency: string | null;
     providerReference: string | undefined;
     raw: Json;
@@ -279,6 +334,8 @@ export async function settlePaymentDetailed(
         status: apiRemote.status,
         reference: apiRemote.reference,
         amount: apiRemote.amount,
+        netAmount: apiRemote.netAmount,
+        charge: apiRemote.charge,
         currency: apiRemote.currency,
         providerReference: apiRemote.providerReference,
         raw: apiRemote.raw,
@@ -298,6 +355,8 @@ export async function settlePaymentDetailed(
         status: foundByRef.status,
         reference: foundByRef.reference,
         amount: foundByRef.amount,
+        netAmount: foundByRef.netAmount,
+        charge: foundByRef.charge,
         currency: foundByRef.currency,
         providerReference: foundByRef.providerReference,
         raw: foundByRef.raw,
@@ -316,6 +375,12 @@ export async function settlePaymentDetailed(
           amount: Number.isFinite(remote.amount)
             ? remote.amount
             : (verifiedWebhook?.amount ?? NaN),
+          netAmount: Number.isFinite(remote.netAmount)
+            ? remote.netAmount
+            : (verifiedWebhook?.netAmount ?? NaN),
+          charge: Number.isFinite(remote.charge)
+            ? remote.charge
+            : (verifiedWebhook?.charge ?? NaN),
           currency: remote.currency ?? verifiedWebhook?.currency ?? null,
           providerReference: remote.providerReference ?? verifiedWebhook?.providerReference,
           raw: remote.raw,
@@ -327,6 +392,12 @@ export async function settlePaymentDetailed(
             amount: Number.isFinite(verifiedWebhook.amount)
               ? verifiedWebhook.amount
               : (remote?.amount ?? NaN),
+            netAmount: Number.isFinite(verifiedWebhook.netAmount)
+              ? verifiedWebhook.netAmount
+              : (remote?.netAmount ?? NaN),
+            charge: Number.isFinite(verifiedWebhook.charge)
+              ? verifiedWebhook.charge
+              : (remote?.charge ?? NaN),
             currency: verifiedWebhook.currency ?? remote?.currency ?? null,
             providerReference: verifiedWebhook.providerReference ?? remote?.providerReference,
             raw: verifiedWebhook.raw,
@@ -415,16 +486,25 @@ export async function settlePaymentDetailed(
       };
     }
     const receivedAmount = Math.round(Number(effectiveRemote.amount));
-    if (receivedAmount !== expectedAmount) {
+    if (
+      !isAcceptableSettledAmount({
+        expectedAmount,
+        receivedAmount,
+        netAmount: effectiveRemote.netAmount,
+        charge: effectiveRemote.charge,
+      })
+    ) {
       logSecurityEvent({
         event: "payment.amount_mismatch",
         severity: "critical",
         userId: payment.user_id,
-        reason: "Provider settled amount does not match expected payment amount",
+        reason: "Provider settled amount does not cover expected payment amount",
         details: {
           paymentId: payment.id,
           expectedAmount,
           receivedAmount,
+          netAmount: Number.isFinite(effectiveRemote.netAmount) ? effectiveRemote.netAmount : null,
+          charge: Number.isFinite(effectiveRemote.charge) ? effectiveRemote.charge : null,
         },
       });
       const mismatchReason = `Amount mismatch (expected UGX ${expectedAmount.toLocaleString("en-US")}, received UGX ${receivedAmount.toLocaleString("en-US")})`;
@@ -653,12 +733,12 @@ export async function reconcilePayments(options?: {
     pendingQuery = pendingQuery.eq("user_id", options.userId);
   }
 
-  // Also re-check recent failed payments caused by the earlier MarzPay amount-parsing bug
+  // Also re-check recent failed payments caused by the earlier MarzPay amount/fee mismatch check
   let recoverableFailedQuery = supabaseAdmin
     .from("payments")
     .select("id")
     .eq("status", "failed")
-    .eq("failure_reason", "Amount mismatch")
+    .like("failure_reason", "Amount mismatch%")
     .gte("created_at", cutoffIso)
     .order("created_at", { ascending: false })
     .limit(Math.min(limit, 30));

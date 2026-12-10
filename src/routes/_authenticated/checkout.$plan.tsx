@@ -179,7 +179,12 @@ function Checkout() {
           <div className="space-y-4 py-6 text-center">
             <XCircle className="mx-auto size-14 text-destructive" />
             <h2 className="text-3xl">Payment failed</h2>
-            <p className="text-sm text-muted-foreground">{phase.reason || "The payment was declined or cancelled."} You have not been charged.</p>
+            <p className="text-sm text-muted-foreground">
+              {phase.reason || "The payment was declined or cancelled."}{" "}
+              {/mismatch/i.test(phase.reason ?? "")
+                ? "If mobile money was deducted, please refresh your account or contact support."
+                : "You have not been charged."}
+            </p>
             <Button variant="hero" size="xl" onClick={() => setPhase({ kind: "form" })}>Try again</Button>
           </div>
         )}
