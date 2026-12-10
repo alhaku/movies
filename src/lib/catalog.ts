@@ -620,19 +620,7 @@ export const seriesListQuery = () =>
     staleTime: CATALOG_STALE_MS,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
-    queryFn: async () => {
-      const serverSeries = await fetchCatalogSeriesList().catch(() => []);
-      if (serverSeries.length > 0) return serverSeries;
-      let query = supabase
-        .from("series")
-        .select("id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)")
-        .eq("published", true);
-      if (YOCINEMA_ONLY_CATALOG) {
-        query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
-      }
-      const { data, error } = await query.order("created_at", { ascending: false });
-      return !error && data ? data.filter(isVisiblePublicCatalogRecord) : [];
-    },
+    queryFn: async () => fetchCatalogSeriesList().catch(() => []),
   });
 
 export const seriesQuery = (slug: string) =>
@@ -641,22 +629,7 @@ export const seriesQuery = (slug: string) =>
     staleTime: CATALOG_STALE_MS,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
-    queryFn: async () => {
-      const serverSeries = await fetchCatalogSeriesBySlug({ data: { slug } }).catch(() => null);
-      if (serverSeries) return serverSeries;
-      const { data, error } = await supabase
-        .from("series")
-        .select("*, episodes(*)")
-        .eq("slug", slug)
-        .maybeSingle();
-      if (!error && data && isVisiblePublicCatalogRecord(data)) {
-        const episodes = [...(data.episodes ?? [])].sort(
-          (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
-        );
-        return { ...data, episodes };
-      }
-      return null;
-    },
+    queryFn: async () => fetchCatalogSeriesBySlug({ data: { slug } }).catch(() => null),
   });
 
 export const plansQuery = () =>

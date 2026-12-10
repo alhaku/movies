@@ -18,7 +18,6 @@ import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
-import { isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
 
 const episodeDetailQuery = (id: string) =>
@@ -27,19 +26,7 @@ const episodeDetailQuery = (id: string) =>
     staleTime: 1000 * 60 * 2,
     gcTime: 1000 * 60 * 15,
     refetchOnWindowFocus: false,
-    queryFn: async () => {
-      const serverEp = await fetchCatalogEpisodeById({ data: { id } }).catch(() => null);
-      if (serverEp) return serverEp;
-      const { data, error } = await supabase
-        .from("episodes")
-        .select("*, series(*, episodes(id, season_number, episode_number, title))")
-        .eq("id", id)
-        .maybeSingle();
-      if (error || !data) return null;
-      const parentSeries = data.series as { yocinema_id?: string | null } | null | undefined;
-      if (!isVisiblePublicCatalogRecord(parentSeries)) return null;
-      return data;
-    },
+    queryFn: async () => fetchCatalogEpisodeById({ data: { id } }).catch(() => null),
   });
 
 export const Route = createFileRoute("/_authenticated/watch/episode/$id")({

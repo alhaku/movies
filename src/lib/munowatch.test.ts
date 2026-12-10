@@ -16,6 +16,7 @@ import {
   fetchMunowatchDiagnostics,
   fetchMunowatchMediaSafe,
   fetchMunowatchMovie,
+  fetchMunowatchSeries,
   formatMunowatchErrorMessage,
   getMunowatchRecentErrors,
   isMunowatchApiKeyConfigured,
@@ -48,6 +49,8 @@ import {
   unsealMunowatchUpstreamUrl,
   verifyMunowatchTicket,
 } from "./munowatch.server";
+import { loadLiveMunowatchCatalog } from "./munowatch-live.server";
+import { catalogCache } from "./cache.server";
 
 describe("munowatch parsers & validators", () => {
   afterEach(() => {
@@ -558,7 +561,7 @@ describe("munowatch parsers & validators", () => {
     expect(diag.offlineReason).toBeNull();
   });
 
-  it("attaches MUNOWATCH_API_KEY via ?api_key=... server-side, preserves query params, and redacts secrets in errors and redirects", async () => {
+  it("attaches MUNOWATCH_API_KEY via path prefix server-side, preserves query params, and redacts secrets in errors and redirects", async () => {
     const prevKey = process.env["MUNOWATCH_API_KEY"];
     try {
       delete process.env["MUNOWATCH_API_KEY"];
@@ -573,7 +576,7 @@ describe("munowatch parsers & validators", () => {
           JSON.stringify({
             error: "Access denied",
             status: 401,
-            message: "Missing or invalid API key in URL. Add ?api_key=YOUR_API_KEY to the request URL.",
+            message: "Missing or invalid API key in URL.",
           }),
           { status: 401, headers: { "content-type": "application/json" } },
         ),
@@ -584,24 +587,24 @@ describe("munowatch parsers & validators", () => {
       expect(missingDiag.authError).toBe(true);
       expect(missingDiag.offlineReason).toContain("MUNOWATCH_API_KEY");
 
-      // Configured key is appended to plain endpoints, search queries, and play redirects
+      // Configured key is placed in the path prefix for endpoints, search queries, and play redirects
       process.env["MUNOWATCH_API_KEY"] = "secret-muno-key-999";
       expect(isMunowatchApiKeyConfigured()).toBe(true);
       expect(buildMunowatchRequestUrl("/dashboard", "https://mumowatch.ai.studio")).toBe(
-        "https://mumowatch.ai.studio/dashboard?api_key=secret-muno-key-999",
+        "https://mumowatch.ai.studio/secret-muno-key-999/dashboard",
       );
       expect(buildMunowatchRequestUrl("/search?q=action&type=movie", "https://mumowatch.ai.studio")).toBe(
-        "https://mumowatch.ai.studio/search?q=action&type=movie&api_key=secret-muno-key-999",
+        "https://mumowatch.ai.studio/secret-muno-key-999/search?q=action&type=movie",
       );
 
       // Secret scrubbing redacts both query param values and raw key occurrences
       const scrubbed = scrubMunowatchSecrets(
-        "Failed GET https://mumowatch.ai.studio/dashboard?api_key=secret-muno-key-999 (secret-muno-key-999)",
+        "Failed GET https://mumowatch.ai.studio/secret-muno-key-999/dashboard?api_key=secret-muno-key-999",
       );
       expect(scrubbed).not.toContain("secret-muno-key-999");
       expect(scrubbed).toContain("api_key=[REDACTED]");
 
-      // Search sends ?api_key=... and resolves JSON
+      // Search sends path-prefixed key and resolves JSON
       vi.restoreAllMocks();
       const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         new Response(JSON.stringify({ query: "action", total: 1, movies: [{ id: "42", title: "Hitman" }] }), {
@@ -612,10 +615,10 @@ describe("munowatch parsers & validators", () => {
       const searchRes = await searchMunowatch("action", "movie");
       expect(searchRes.movies?.[0]?.title).toBe("Hitman");
       expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
-        "https://mumowatch.ai.studio/search?q=action&type=movie&api_key=secret-muno-key-999",
+        "https://mumowatch.ai.studio/secret-muno-key-999/search?q=action&type=movie",
       );
 
-      // Play URL resolution sends ?api_key=... and never leaks api_key in redirect target
+      // Play URL resolution sends path-prefixed key and never leaks api_key in redirect target
       fetchMock.mockResolvedValueOnce(
         new Response(null, {
           status: 302,
@@ -625,7 +628,7 @@ describe("munowatch parsers & validators", () => {
       const playUrl = await resolveMunowatchPlayUrl("42", { forceRefresh: true });
       expect(playUrl).toBe("https://munotek-vault.b-cdn.net/videos/hitman.mp4");
       expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
-        "https://mumowatch.ai.studio/movie/42/play?api_key=secret-muno-key-999",
+        "https://mumowatch.ai.studio/secret-muno-key-999/movie/42/play",
       );
 
       // Normalization extracts clean keys from commonly pasted formats
@@ -664,17 +667,17 @@ describe("munowatch parsers & validators", () => {
       expect(munowatchBaseUrl()).toBe("https://mumowatch.ai.studio");
       expect(munowatchApiKey()).toBe("embedded_key_777");
 
-      // API-origin URLs receive ?api_key=, third-party CDNs never do
+      // API-origin URLs receive path-prefixed key, third-party CDNs never do
       expect(isMunowatchApiOriginUrl("https://mumowatch.ai.studio/movie/99/play")).toBe(true);
       expect(isMunowatchApiOriginUrl("https://munotek-vault.b-cdn.net/videos/99.mp4")).toBe(false);
       expect(attachMunowatchApiKeyIfNeeded("https://mumowatch.ai.studio/movie/99/play")).toBe(
-        "https://mumowatch.ai.studio/movie/99/play?api_key=embedded_key_777",
+        "https://mumowatch.ai.studio/embedded_key_777/movie/99/play",
       );
       expect(attachMunowatchApiKeyIfNeeded("https://munotek-vault.b-cdn.net/videos/99.mp4")).toBe(
         "https://munotek-vault.b-cdn.net/videos/99.mp4",
       );
 
-      // fetchMunowatchMediaSafe attaches ?api_key on Hop 1 and strips it when following 302 to Bunny CDN
+      // fetchMunowatchMediaSafe attaches path-prefixed key on Hop 1 and strips it when following 302 to Bunny CDN
       const fetchMock = vi
         .spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(
@@ -698,7 +701,7 @@ describe("munowatch parsers & validators", () => {
       );
       expect(res.status).toBe(206);
       expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
-        "https://mumowatch.ai.studio/movie/99/play?api_key=embedded_key_777",
+        "https://mumowatch.ai.studio/embedded_key_777/movie/99/play",
       );
       expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("manual");
       expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
@@ -710,6 +713,118 @@ describe("munowatch parsers & validators", () => {
       if (prevBase === undefined) delete process.env["MUNOWATCH_API_BASE_URL"];
       else process.env["MUNOWATCH_API_BASE_URL"] = prevBase;
       setMunowatchBaseUrlOverride(null);
+    }
+  });
+
+  it("queries /serie/{id} first for series details and falls back to /series/{id} only on 404", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "serie-test-key";
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            title: "Money Heist",
+            series_code: "68025",
+            vj: "VJ Junior",
+            episodes: [{ id: "70001", title: "Episode 1", season: 1, episode: 1 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+
+      const series = await fetchMunowatchSeries("68025");
+      expect(series.title).toBe("Money Heist");
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        "https://mumowatch.ai.studio/serie-test-key/serie/68025",
+      );
+
+      // On 404 from /serie/{id}, falls back to /series/{id}
+      fetchMock
+        .mockResolvedValueOnce(new Response("Not Found", { status: 404 }))
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ title: "Fallback Show", series_code: "68026", episodes: [] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      const fallback = await fetchMunowatchSeries("68026");
+      expect(fallback.title).toBe("Fallback Show");
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+        "https://mumowatch.ai.studio/serie-test-key/serie/68026",
+      );
+      expect(String(fetchMock.mock.calls[2]?.[0])).toBe(
+        "https://mumowatch.ai.studio/serie-test-key/series/68026",
+      );
+    } finally {
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+  });
+
+  it("does not blacklist movies when upstream returns transient HTTP 503", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "transient-503-key";
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response("<html><title>503 Server Error</title></html>", {
+          status: 503,
+          headers: { "content-type": "text/html" },
+        }),
+      );
+
+      await expect(fetchMunowatchMovie("67906")).rejects.toThrow(/503/);
+      expect(isMunowatchMovieUnavailable("67906")).toBe(false);
+    } finally {
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+  });
+
+  it("extracts series from dashboard sections and does not poison live catalog cache on HTTP 503", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "live-catalog-key";
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+
+      // First call fails with 503 — must NOT poison the cache for subsequent calls
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response("503", { status: 503 }))
+        .mockResolvedValueOnce(new Response("503", { status: 503 }))
+        .mockResolvedValueOnce(new Response("503", { status: 503 }))
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              sections: [
+                {
+                  title: "Trending Movies",
+                  items: [{ id: "101", title: "Extraction (2023)", vj: "VJ Junior" }],
+                },
+                {
+                  title: "TV Series",
+                  items: [{ id: "202", title: "Squid Game", vj: "VJ Jingo" }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+
+      const first = await loadLiveMunowatchCatalog();
+      expect(first.movies).toHaveLength(0);
+      expect(first.series).toHaveLength(0);
+
+      // Second call immediately retries upstream because 503 was not cached
+      const recovered = await loadLiveMunowatchCatalog();
+      expect(recovered.movies).toHaveLength(1);
+      expect(recovered.movies[0]?.title).toBe("Extraction (2023)");
+      expect(recovered.series).toHaveLength(1);
+      expect(recovered.series[0]?.title).toBe("Squid Game");
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
     }
   });
 });

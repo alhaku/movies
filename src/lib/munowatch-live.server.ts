@@ -56,8 +56,8 @@ export type LiveMunowatchSeriesDetail = {
   country: string;
   vj_name: string;
   cast_members: string[];
-  cast_details: [];
-  crew: Record<string, never>;
+  cast_details: Array<Record<string, string | number | boolean | null>>;
+  crew: Record<string, string | number | boolean | null>;
   imdb_rating_count: number;
   poster_url: string;
   backdrop_url: string;
@@ -66,9 +66,9 @@ export type LiveMunowatchSeriesDetail = {
   published: boolean;
   yocinema_id: string | null;
   yocinema_synced_at: string | null;
-  munowatch_id: string;
+  munowatch_id: string | null;
   munowatch_series_code: string | null;
-  munowatch_synced_at: string;
+  munowatch_synced_at: string | null;
   created_at: string;
   updated_at: string;
   episodes: LiveMunowatchEpisodeRow[];
@@ -431,14 +431,27 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
 
 function isSeriesItem(item: MunowatchDashboardItem): boolean {
   if (item.is_series === true) return true;
-  const t = String(item.type ?? item.media_type ?? "").toUpperCase();
-  if (t === "SERIES") return true;
-  if (item.category_name?.toLowerCase() === "tv series") return true;
+  const t = String(item.type ?? item.media_type ?? "").trim().toUpperCase();
+  if (t === "SERIES" || t === "TV" || t === "SHOW") return true;
+  if (item.series_code != null && String(item.series_code).trim() !== "" && String(item.series_code).trim() !== "0") {
+    return true;
+  }
+  const catLower = `${item.category_name ?? ""} ${item.section ?? ""}`.toLowerCase();
+  if (/\b(?:tv\s*series|series|tv\s*shows?)\b/.test(catLower)) return true;
   return false;
 }
 
+const LIVE_DASHBOARD_CACHE_KEY = "munowatch:live:dashboard:v2";
+let lastGoodLiveCatalog: {
+  movies: Movie[];
+  series: SeriesCardItem[];
+  savedAt: number;
+} | null = null;
+
 /**
  * Loads the live Munowatch `/dashboard` feed and maps it into deduplicated Movie[] and SeriesCardItem[].
+ * Preserves the last known good catalog if upstream transiently fails (e.g. HTTP 503) and never
+ * poisons the SWR cache with empty results on upstream errors.
  */
 export async function loadLiveMunowatchCatalog(): Promise<{
   movies: Movie[];
@@ -448,13 +461,45 @@ export async function loadLiveMunowatchCatalog(): Promise<{
     return { movies: [], series: [] };
   }
 
-  return catalogCache.getOrLoad(
-    "munowatch:live:dashboard:v1",
-    async () => {
-      try {
+  try {
+    const result = await catalogCache.getOrLoad(
+      LIVE_DASHBOARD_CACHE_KEY,
+      async () => {
         const dash = await fetchMunowatchDashboard();
         const dashAny = dash as Record<string, unknown>;
         const rawItems: MunowatchDashboardItem[] = [];
+
+        // Extract section items first so section names (e.g. "TV Series", "Action") are preserved
+        if (Array.isArray(dash.sections)) {
+          for (const sec of dash.sections) {
+            if (!sec || typeof sec !== "object") continue;
+            const secTitle = String(sec.title ?? sec.name ?? sec.category ?? "").trim();
+            const secItems = [
+              ...(Array.isArray(sec.movies) ? sec.movies : []),
+              ...(Array.isArray(sec.items) ? sec.items : []),
+            ];
+            for (const item of secItems) {
+              if (!item || typeof item !== "object") continue;
+              rawItems.push(
+                secTitle
+                  ? {
+                      ...item,
+                      section: item.section || secTitle,
+                      category_name: item.category_name || secTitle,
+                    }
+                  : item,
+              );
+            }
+          }
+        }
+
+        if (Array.isArray(dashAny["series"])) {
+          for (const s of dashAny["series"] as MunowatchDashboardItem[]) {
+            if (s && typeof s === "object") {
+              rawItems.push({ ...s, is_series: true });
+            }
+          }
+        }
         if (Array.isArray(dash.movies)) rawItems.push(...dash.movies);
         if (Array.isArray(dashAny["items"])) {
           rawItems.push(...(dashAny["items"] as MunowatchDashboardItem[]));
@@ -499,17 +544,33 @@ export async function loadLiveMunowatchCatalog(): Promise<{
           }
         });
 
-        return {
+        const parsed = {
           movies: [...movieById.values()],
           series: [...seriesById.values()],
         };
-      } catch (err) {
-        console.error("[Munowatch Live] dashboard load failed:", err instanceof Error ? err.message : err);
-        return { movies: [], series: [] };
+        if (parsed.movies.length > 0 || parsed.series.length > 0) {
+          lastGoodLiveCatalog = { ...parsed, savedAt: Date.now() };
+        }
+        return parsed;
+      },
+      { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
+    );
+
+    if (result.movies.length === 0 && result.series.length === 0) {
+      catalogCache.invalidate(LIVE_DASHBOARD_CACHE_KEY);
+      if (lastGoodLiveCatalog) {
+        return { movies: lastGoodLiveCatalog.movies, series: lastGoodLiveCatalog.series };
       }
-    },
-    { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
-  );
+    }
+    return result;
+  } catch (err) {
+    catalogCache.invalidate(LIVE_DASHBOARD_CACHE_KEY);
+    console.error("[Munowatch Live] dashboard load failed:", err instanceof Error ? err.message : err);
+    if (lastGoodLiveCatalog) {
+      return { movies: lastGoodLiveCatalog.movies, series: lastGoodLiveCatalog.series };
+    }
+    return { movies: [], series: [] };
+  }
 }
 
 /**
@@ -524,16 +585,38 @@ export async function searchLiveMunowatch(
   const cleanQuery = rawQuery.trim();
   if (cleanQuery.length < 2) return { movies: [], series: [] };
 
-  const cacheKey = `munowatch:live:search:v1:${type}:${cleanQuery.toLowerCase()}`;
-  return catalogCache.getOrLoad(
-    cacheKey,
-    async () => {
-      try {
-        const res = await searchMunowatch(cleanQuery, type);
+  const cacheKey = `munowatch:live:search:v2:${type}:${cleanQuery.toLowerCase()}`;
+  try {
+    return await catalogCache.getOrLoad(
+      cacheKey,
+      async () => {
+        // Query `/search?q=<query>` without restricting upstream type so all matching movies & series return
+        const res = await searchMunowatch(cleanQuery, "all");
         const resAny = res as Record<string, unknown>;
         const rawItems: MunowatchDashboardItem[] = [];
         if (Array.isArray(res.items)) rawItems.push(...res.items);
         if (Array.isArray(res.movies)) rawItems.push(...res.movies);
+        if (Array.isArray(res.series)) {
+          for (const s of res.series) {
+            if (!s || typeof s !== "object") continue;
+            const sAny = s as Record<string, unknown>;
+            const sid = String(sAny["id"] ?? s.seed_id ?? s.series_code ?? "").trim();
+            if (!sid) continue;
+            const item: MunowatchDashboardItem = {
+              id: sid,
+              title: s.title || s.base_name || "",
+              is_series: true,
+              type: "SERIES",
+            };
+            if (s.image) item.image = s.image;
+            if (s.vj) item.vj = s.vj;
+            if (s.description) item.description = s.description;
+            if (s.series_code != null) item.series_code = s.series_code;
+            const yr = s.release_year ?? s.year;
+            if (yr != null) item.release_year = yr;
+            rawItems.push(item);
+          }
+        }
         if (Array.isArray(resAny["results"])) {
           rawItems.push(...(resAny["results"] as MunowatchDashboardItem[]));
         }
@@ -566,12 +649,13 @@ export async function searchLiveMunowatch(
           movies: [...movieById.values()],
           series: [...seriesById.values()],
         };
-      } catch {
-        return { movies: [], series: [] };
-      }
-    },
-    { ttlMs: 60_000, staleTtlMs: 180_000, allowDistributed: false },
-  );
+      },
+      { ttlMs: 60_000, staleTtlMs: 180_000, allowDistributed: false },
+    );
+  } catch {
+    catalogCache.invalidate(cacheKey);
+    return { movies: [], series: [] };
+  }
 }
 
 /**

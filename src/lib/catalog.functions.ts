@@ -172,59 +172,37 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
   );
 }
 
-/** Loads ALL published slim series with episode counts and normalized genres/VJs via SWR cache. */
+/** Loads live series strictly from the new MunoWatch API (no legacy Supabase DB series rows). */
 async function getCachedSlimSeries(): Promise<SeriesCardItem[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
-  return catalogCache.getOrLoad(
-    `catalog:series:slim:v2:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+  const cacheKey = `catalog:series:slim:v3:${CATALOG_PROVIDER_CACHE_SCOPE}`;
+  const result = await catalogCache.getOrLoad(
+    cacheKey,
     async () => {
-      const [{ supabaseAdmin }, { loadLiveMunowatchCatalog }] = await Promise.all([
-        import("@/integrations/supabase/client.server"),
-        import("./munowatch-live.server"),
-      ]);
-      const [liveCatalog, dbSeries] = await Promise.all([
-        loadLiveMunowatchCatalog().catch(() => ({ movies: [], series: [] as SeriesCardItem[] })),
-        (async () => {
-          const all: SeriesCardItem[] = [];
-          for (let from = 0; from < CATALOG_MAX_SERIES; from += CATALOG_PAGE_CHUNK) {
-            const to = from + CATALOG_PAGE_CHUNK - 1;
-            let query = supabaseAdmin
-              .from("series")
-              .select(SERIES_CARD_SELECT)
-              .eq("published", true);
-            if (YOCINEMA_ONLY_CATALOG) {
-              query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
-            }
-            const { data, error } = await query
-              .order("created_at", { ascending: false })
-              .range(from, to);
-            if (error) {
-              if (from === 0) return [];
-              break;
-            }
-            const rawBatch = data ?? [];
-            const batch = rawBatch.filter(isVisiblePublicCatalogRecord).map(normaliseSeriesCard);
-            all.push(...batch);
-            if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
-          }
-          return all;
-        })(),
-      ]);
+      const { loadLiveMunowatchCatalog } = await import("./munowatch-live.server");
+      const liveCatalog = await loadLiveMunowatchCatalog().catch(() => ({
+        movies: [],
+        series: [] as SeriesCardItem[],
+      }));
 
       const seenIds = new Set<string>();
       const seenSlugs = new Set<string>();
-      const merged: SeriesCardItem[] = [];
-      for (const s of [...liveCatalog.series, ...dbSeries]) {
+      const deduped: SeriesCardItem[] = [];
+      for (const s of liveCatalog.series) {
         if (!s.id || !s.slug || seenIds.has(s.id) || seenSlugs.has(s.slug)) continue;
         seenIds.add(s.id);
         seenSlugs.add(s.slug);
-        merged.push(s);
+        deduped.push(s);
       }
-      return merged;
+      return deduped;
     },
     { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
   );
+  if (result.length === 0) {
+    catalogCache.invalidate(cacheKey);
+  }
+  return result;
 }
 
 const VALID_MIN_YEAR = 1950;
@@ -606,7 +584,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:unified:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:unified:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
@@ -1300,63 +1278,51 @@ export const fetchCatalogCategories = createServerFn({ method: "GET" }).handler(
 export const fetchCatalogSeriesList = createServerFn({ method: "GET" }).handler(async () => {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
-  return catalogCache.getOrLoad(
-    `catalog:series:list:v2:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+  const cacheKey = `catalog:series:list:v3:${CATALOG_PROVIDER_CACHE_SCOPE}`;
+  const result = await catalogCache.getOrLoad(
+    cacheKey,
     async () => {
-      const [{ supabaseAdmin }, { loadLiveMunowatchCatalog }] = await Promise.all([
-        import("@/integrations/supabase/client.server"),
-        import("./munowatch-live.server"),
-      ]);
-      const [liveCatalog, dbRes] = await Promise.all([
-        loadLiveMunowatchCatalog().catch(() => ({ movies: [], series: [] as SeriesCardItem[] })),
-        (async () => {
-          let query = supabaseAdmin
-            .from("series")
-            .select(
-              "id,slug,title,description,release_year,age_rating,rating,genre,country,vj_name,cast_members,poster_url,backdrop_url,trailer_url,is_featured,published,yocinema_id,created_at,episodes(id)",
-            )
-            .eq("published", true);
-          if (YOCINEMA_ONLY_CATALOG) {
-            query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
-          }
-          const { data } = await query.order("created_at", { ascending: false });
-          return (data ?? []).filter(isVisiblePublicCatalogRecord);
-        })(),
-      ]);
-
-      const liveAsRows = liveCatalog.series.map((s) => ({
-        id: s.id,
-        slug: s.slug,
-        title: s.title,
-        description: s.description,
-        release_year: s.release_year,
-        age_rating: s.age_rating,
-        rating: s.rating,
-        genre: s.genre,
-        country: s.country,
-        vj_name: s.vj_name,
-        cast_members: s.cast_members,
-        poster_url: s.poster_url,
-        backdrop_url: s.backdrop_url,
-        trailer_url: s.trailer_url,
-        is_featured: s.is_featured,
-        published: s.published,
-        yocinema_id: s.yocinema_id,
-        created_at: s.created_at,
-        episodes: [{ id: s.id }],
+      const { loadLiveMunowatchCatalog } = await import("./munowatch-live.server");
+      const liveCatalog = await loadLiveMunowatchCatalog().catch(() => ({
+        movies: [],
+        series: [] as SeriesCardItem[],
       }));
 
       const seenSlugs = new Set<string>();
-      const merged = [];
-      for (const row of [...liveAsRows, ...dbRes]) {
-        if (!row.slug || seenSlugs.has(row.slug)) continue;
-        seenSlugs.add(row.slug);
-        merged.push(row);
+      const rows = [];
+      for (const s of liveCatalog.series) {
+        if (!s.slug || seenSlugs.has(s.slug)) continue;
+        seenSlugs.add(s.slug);
+        rows.push({
+          id: s.id,
+          slug: s.slug,
+          title: s.title,
+          description: s.description,
+          release_year: s.release_year,
+          age_rating: s.age_rating,
+          rating: s.rating,
+          genre: s.genre,
+          country: s.country,
+          vj_name: s.vj_name,
+          cast_members: s.cast_members,
+          poster_url: s.poster_url,
+          backdrop_url: s.backdrop_url,
+          trailer_url: s.trailer_url,
+          is_featured: s.is_featured,
+          published: s.published,
+          yocinema_id: s.yocinema_id,
+          created_at: s.created_at,
+          episodes: [{ id: s.id }],
+        });
       }
-      return merged;
+      return rows;
     },
-    { ttlMs: 90_000, staleTtlMs: 300_000 },
+    { ttlMs: 90_000, staleTtlMs: 300_000, allowDistributed: false },
   );
+  if (result.length === 0) {
+    catalogCache.invalidate(cacheKey);
+  }
+  return result;
 });
 
 export const fetchCatalogSeriesBySlug = createServerFn({ method: "POST" })
@@ -1364,30 +1330,19 @@ export const fetchCatalogSeriesBySlug = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
     const { catalogCache } = await import("./cache.server");
-    return catalogCache.getOrLoad(
-      `catalog:series:v2:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
+    const cacheKey = `catalog:series:v3:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`;
+    const result = await catalogCache.getOrLoad(
+      cacheKey,
       async () => {
-        const [{ supabaseAdmin }, { fetchLiveMunowatchSeriesBySlugOrId }] = await Promise.all([
-          import("@/integrations/supabase/client.server"),
-          import("./munowatch-live.server"),
-        ]);
-
-        const liveSeries = await fetchLiveMunowatchSeriesBySlugOrId(data.slug).catch(() => null);
-        if (liveSeries) return liveSeries;
-
-        const { data: row } = await supabaseAdmin
-          .from("series")
-          .select("*, episodes(*)")
-          .eq("slug", data.slug)
-          .maybeSingle();
-        if (!row || !isVisiblePublicCatalogRecord(row)) return null;
-        const episodes = [...(row.episodes ?? [])].sort(
-          (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
-        );
-        return { ...row, episodes };
+        const { fetchLiveMunowatchSeriesBySlugOrId } = await import("./munowatch-live.server");
+        return fetchLiveMunowatchSeriesBySlugOrId(data.slug).catch(() => null);
       },
-      { ttlMs: 90_000, staleTtlMs: 300_000 },
+      { ttlMs: 90_000, staleTtlMs: 300_000, allowDistributed: false },
     );
+    if (!result) {
+      catalogCache.invalidate(cacheKey);
+    }
+    return result;
   });
 
 export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
@@ -1395,31 +1350,19 @@ export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
     const { catalogCache } = await import("./cache.server");
-    return catalogCache.getOrLoad(
-      `catalog:episode:v2:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.id}`,
+    const cacheKey = `catalog:episode:v3:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.id}`;
+    const result = await catalogCache.getOrLoad(
+      cacheKey,
       async () => {
-        const [{ supabaseAdmin }, { fetchLiveMunowatchEpisodeById }] = await Promise.all([
-          import("@/integrations/supabase/client.server"),
-          import("./munowatch-live.server"),
-        ]);
-
-        const liveEp = await fetchLiveMunowatchEpisodeById(data.id).catch(() => null);
-        if (liveEp) return liveEp;
-
-        const { data: row } = await supabaseAdmin
-          .from("episodes")
-          .select("*, series(*, episodes(id, season_number, episode_number, title))")
-          .eq("id", data.id)
-          .maybeSingle();
-        if (!row) return null;
-        const parentSeries = row.series as { yocinema_id?: string | null } | null | undefined;
-        if (YOCINEMA_ONLY_CATALOG && !isVisiblePublicCatalogRecord(parentSeries)) {
-          return null;
-        }
-        return row;
+        const { fetchLiveMunowatchEpisodeById } = await import("./munowatch-live.server");
+        return fetchLiveMunowatchEpisodeById(data.id).catch(() => null);
       },
-      { ttlMs: 90_000, staleTtlMs: 300_000 },
+      { ttlMs: 90_000, staleTtlMs: 300_000, allowDistributed: false },
     );
+    if (!result) {
+      catalogCache.invalidate(cacheKey);
+    }
+    return result;
   });
 
 export const fetchCatalogPlans = createServerFn({ method: "GET" }).handler(async () => {
