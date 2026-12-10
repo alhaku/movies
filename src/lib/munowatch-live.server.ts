@@ -276,20 +276,9 @@ function registerItem(entry: RegisteredItem): void {
     reg.bySeriesAnchorId.set(merged.munowatchId, merged);
   }
   if (merged.playingurl && (merged.kind === "movie" || merged.kind === "episode")) {
-    void seedMunowatchPlayUrlCache(merged.munowatchId, merged.playingurl).catch(() => {});
+    // Seed L1 in-memory stream link cache synchronously with zero outbound Redis flood during catalog hydration
+    void seedMunowatchPlayUrlCache(merged.munowatchId, merged.playingurl, { memoryOnly: true }).catch(() => {});
   }
-  // Persist non-sensitive UUID -> MunoWatch ID index to L2 Upstash Redis so cold Vercel instances
-  // can resolve episode/movie UUIDs across serverless containers without repeating /dashboard or /serie calls.
-  void writeCachedStreamRef(merged.uuid, {
-    kind: merged.kind,
-    munowatchId: merged.munowatchId,
-    slug: merged.slug,
-    title: merged.title,
-    seriesAnchorId: merged.seriesAnchorId ?? null,
-    seriesCode: merged.seriesCode ?? null,
-    ...(typeof merged.seasonNumber === "number" ? { seasonNumber: merged.seasonNumber } : {}),
-    ...(typeof merged.episodeNumber === "number" ? { episodeNumber: merged.episodeNumber } : {}),
-  }).catch(() => {});
 }
 
 function cleanVjForCatalog(raw?: string | null): string {
@@ -849,8 +838,11 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
     `munowatch:live:series-detail:v1:${anchorId}`,
     async () => {
       const existingReg = reg.bySeriesAnchorId.get(anchorId) ?? regHit;
+      const isKnownSeriesContainer = Boolean(existingReg?.seriesCode && existingReg.seriesCode === anchorId);
       const [anchorDetail, seriesRes] = await Promise.all([
-        fetchMunowatchMovie(anchorId, { retries: 0, suppressErrorLog: true }).catch(() => null),
+        isKnownSeriesContainer
+          ? Promise.resolve(null)
+          : fetchMunowatchMovie(anchorId, { retries: 0, suppressErrorLog: true }).catch(() => null),
         fetchMunowatchSeries(anchorId).catch(() => null),
       ]);
 
@@ -1024,11 +1016,11 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
         seriesCode,
       });
 
-      // Await persisting episode UUID -> MunoWatch ID mappings to L2 Redis (bounded batch)
-      // so clicking any episode routes cleanly even if Vercel routes /watch/episode/$id to a cold instance.
+      // Persist episode UUID -> MunoWatch ID mappings to L2 Redis asynchronously in the background
+      // so cold Vercel instances resolve /watch/episode/$id without blocking initial series/episode render.
       if (episodes.length > 0) {
-        await Promise.all(
-          episodes.slice(0, 60).map((ep) =>
+        void Promise.all(
+          episodes.slice(0, 24).map((ep) =>
             writeCachedStreamRef(ep.id, {
               kind: "episode",
               munowatchId: ep.munowatch_id,
@@ -1040,7 +1032,7 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
               episodeNumber: ep.episode_number,
             }).catch(() => {}),
           ),
-        );
+        ).catch(() => {});
       }
 
       return {

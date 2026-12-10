@@ -270,6 +270,13 @@ export const warmStreamSource = createServerFn({ method: "POST" })
                 ...(data.movieSlug ? { movieSlug: data.movieSlug } : {}),
               })
             : await lookupLiveMunowatchStreamRef({ episodeId: data.episodeId });
+        if (liveRef?.playingurl && munoMod.isSafeMunowatchMediaUrl(liveRef.playingurl)) {
+          return {
+            ok: true,
+            preconnectOrigin: yo.extractSafePreconnectOrigin(liveRef.playingurl),
+            isHls: /\.m3u8($|\?)/i.test(liveRef.playingurl),
+          };
+        }
         if (liveRef?.munowatchId) {
           munowatchId = liveRef.munowatchId;
         }
@@ -434,6 +441,7 @@ export const getStream = createServerFn({ method: "POST" })
     const forceRefresh = Boolean(data.forceRefresh);
     let movieMeta: SlimMovieMeta | null = null;
     let isLiveMunowatchTarget = false;
+    let liveDirectPlayingUrl: string | null = null;
     let epMeta: SlimEpisodeMeta | null = null;
     type MediaSourceRow = Database["public"]["Tables"]["media_sources"]["Row"] & {
       munowatch_movie_id?: string | null;
@@ -445,8 +453,18 @@ export const getStream = createServerFn({ method: "POST" })
     let rawPreviewRemaining: number;
 
     if (resolvedMovieId) {
-      // Fast path: coalesced movie + media_sources lookup runs in parallel with per-user auth & resume queries
-      const [acc, prev, bundle, histRes] = await Promise.all([
+      // Fast path: run live MunoWatch lookup in parallel with Supabase DB & per-user auth/resume checks
+      const liveLookupPromise = !HIDE_MUNOWATCH_CATALOG
+        ? import("./munowatch-live.server")
+            .then(({ lookupLiveMunowatchStreamRef }) =>
+              lookupLiveMunowatchStreamRef({
+                movieId: resolvedMovieId,
+                movieSlug: movieSlugFallback,
+              }),
+            )
+            .catch(() => null)
+        : Promise.resolve(null);
+      const [acc, prev, bundle, histRes, liveHit] = await Promise.all([
         accessPromise,
         previewPromise,
         loadCachedMovieStreamBundleById(resolvedMovieId, forceRefresh),
@@ -456,40 +474,47 @@ export const getStream = createServerFn({ method: "POST" })
           .eq("user_id", context.userId)
           .eq("movie_id", resolvedMovieId)
           .maybeSingle(),
+        liveLookupPromise,
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
       movieMeta = (bundle.movie as SlimMovieMeta | null) ?? null;
       srcRes = { data: bundle.mediaSource };
       historyRes = histRes;
-      if (!movieMeta && !HIDE_MUNOWATCH_CATALOG) {
-        const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
-        const liveHit = await lookupLiveMunowatchStreamRef({
-          movieId: resolvedMovieId,
-          movieSlug: movieSlugFallback,
-        });
-        if (liveHit) {
-          isLiveMunowatchTarget = true;
-          movieMeta = {
-            id: resolvedMovieId,
-            published: true,
-            slug: liveHit.slug,
-            title: liveHit.title,
-            yocinema_id: null,
-            munowatch_id: liveHit.munowatchId,
-            munowatch_series_code: null,
-          };
-        }
+      if (!movieMeta && liveHit) {
+        isLiveMunowatchTarget = true;
+        liveDirectPlayingUrl = liveHit.playingurl ?? null;
+        movieMeta = {
+          id: resolvedMovieId,
+          published: true,
+          slug: liveHit.slug,
+          title: liveHit.title,
+          yocinema_id: null,
+          munowatch_id: liveHit.munowatchId,
+          munowatch_series_code: null,
+        };
       }
       if (!movieMeta) {
         return { ok: false, reason: "not-found" };
       }
     } else if ("movieSlug" in data && data.movieSlug) {
       const targetMovieSlug = data.movieSlug;
-      const [acc, prev, bundle] = await Promise.all([
+      const isLiveSlugHint = /-mw-\d+$/i.test(targetMovieSlug);
+      const liveLookupPromise = !HIDE_MUNOWATCH_CATALOG
+        ? import("./munowatch-live.server")
+            .then(async ({ lookupLiveMunowatchStreamRef, munowatchMovieUuid }) => {
+              const hit = await lookupLiveMunowatchStreamRef({ movieSlug: targetMovieSlug });
+              return hit ? { hit, uuid: munowatchMovieUuid(hit.munowatchId) } : null;
+            })
+            .catch(() => null)
+        : Promise.resolve(null);
+      const [acc, prev, bundle, liveResolved] = await Promise.all([
         accessPromise,
         previewPromise,
-        loadCachedMovieStreamBundleBySlug(targetMovieSlug, forceRefresh),
+        isLiveSlugHint
+          ? Promise.resolve({ movie: null, mediaSource: null })
+          : loadCachedMovieStreamBundleBySlug(targetMovieSlug, forceRefresh),
+        liveLookupPromise,
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
@@ -503,38 +528,33 @@ export const getStream = createServerFn({ method: "POST" })
           .eq("user_id", context.userId)
           .eq("movie_id", resolvedMovieId)
           .maybeSingle();
-      } else {
-        let liveHit: Awaited<
-          ReturnType<(typeof import("./munowatch-live.server"))["lookupLiveMunowatchStreamRef"]>
-        > = null;
-        if (!HIDE_MUNOWATCH_CATALOG) {
-          const { lookupLiveMunowatchStreamRef, munowatchMovieUuid } = await import(
-            "./munowatch-live.server"
-          );
-          liveHit = await lookupLiveMunowatchStreamRef({ movieSlug: targetMovieSlug });
-          if (liveHit) {
-            isLiveMunowatchTarget = true;
-            movieMeta = {
-              id: munowatchMovieUuid(liveHit.munowatchId),
-              published: true,
-              slug: liveHit.slug,
-              title: liveHit.title,
-              yocinema_id: null,
-              munowatch_id: liveHit.munowatchId,
-              munowatch_series_code: null,
-            };
-          }
-        }
-        if (!movieMeta) {
-          return { ok: false, reason: "not-found" };
-        }
+      } else if (liveResolved) {
+        isLiveMunowatchTarget = true;
+        liveDirectPlayingUrl = liveResolved.hit.playingurl ?? null;
+        movieMeta = {
+          id: liveResolved.uuid,
+          published: true,
+          slug: liveResolved.hit.slug,
+          title: liveResolved.hit.title,
+          yocinema_id: null,
+          munowatch_id: liveResolved.hit.munowatchId,
+          munowatch_series_code: null,
+        };
         resolvedMovieId = movieMeta.id;
         srcRes = { data: null };
         historyRes = { data: null };
+      } else {
+        return { ok: false, reason: "not-found" };
       }
     } else {
-      // Episode path: coalesced episode + series + media_sources lookup in parallel with per-user auth & resume
-      const [acc, prev, bundle, histRes] = await Promise.all([
+      // Episode path: run live MunoWatch episode lookup in parallel with Supabase DB & per-user auth/resume checks
+      const liveEpPromise =
+        !HIDE_MUNOWATCH_CATALOG && episodeId
+          ? import("./munowatch-live.server")
+              .then(({ lookupLiveMunowatchStreamRef }) => lookupLiveMunowatchStreamRef({ episodeId }))
+              .catch(() => null)
+          : Promise.resolve(null);
+      const [acc, prev, bundle, histRes, liveEp] = await Promise.all([
         accessPromise,
         previewPromise,
         loadCachedEpisodeStreamBundle(episodeId!, forceRefresh),
@@ -544,28 +564,26 @@ export const getStream = createServerFn({ method: "POST" })
           .eq("user_id", context.userId)
           .eq("episode_id", episodeId!)
           .maybeSingle(),
+        liveEpPromise,
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
       epMeta = (bundle.episode as SlimEpisodeMeta | null) ?? null;
       srcRes = { data: bundle.mediaSource };
       historyRes = histRes;
-      if (!epMeta && !HIDE_MUNOWATCH_CATALOG && episodeId) {
-        const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
-        const liveEp = await lookupLiveMunowatchStreamRef({ episodeId });
-        if (liveEp) {
-          movieMunowatchFallback = liveEp.munowatchId;
-          epMeta = {
-            id: episodeId,
-            season_number: 1,
-            episode_number: 1,
-            series: {
-              published: true,
-              yocinema_id: null,
-              munowatch_series_code: null,
-            },
-          };
-        }
+      if (!epMeta && liveEp && episodeId) {
+        movieMunowatchFallback = liveEp.munowatchId;
+        liveDirectPlayingUrl = liveEp.playingurl ?? null;
+        epMeta = {
+          id: episodeId,
+          season_number: 1,
+          episode_number: 1,
+          series: {
+            published: true,
+            yocinema_id: null,
+            munowatch_series_code: null,
+          },
+        };
       }
     }
 
@@ -827,7 +845,11 @@ export const getStream = createServerFn({ method: "POST" })
       cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
-      const { logStreamDiagnostic } = await import("./stream-link-cache.server");
+      const {
+        detectStreamFormat,
+        isStreamUrlExpiredOrExpiring,
+        logStreamDiagnostic,
+      } = await import("./stream-link-cache.server");
       const contentKind: "movie" | "episode" | "series" = munowatchId
         ? episodeId
           ? "episode"
@@ -846,7 +868,23 @@ export const getStream = createServerFn({ method: "POST" })
       let diagUrlExpired = false;
       let diagAttempts = 0;
 
-      if (munowatchId) {
+      // 0ms fast-path when live catalog/backup registry already holds a valid, unexpired CDN URL
+      if (
+        munowatchId &&
+        !forceRefresh &&
+        liveDirectPlayingUrl &&
+        munoMod.isSafeMunowatchMediaUrl(liveDirectPlayingUrl) &&
+        !isStreamUrlExpiredOrExpiring(liveDirectPlayingUrl)
+      ) {
+        resolvedUpstream = liveDirectPlayingUrl;
+        resolvedFormat = detectStreamFormat(liveDirectPlayingUrl);
+        resolvedQuality = "1080p";
+        resolvedCacheStatus = "hit-l1";
+        diagResolutionMs = Math.max(0, Date.now() - streamStartedAt);
+        void munoMod
+          .seedMunowatchPlayUrlCache(munowatchId, liveDirectPlayingUrl, { memoryOnly: true })
+          .catch(() => {});
+      } else if (munowatchId) {
         const playRecord = await munoMod
           .resolveMunowatchPlayRecord(munowatchId, { forceRefresh })
           .catch((err) => ({

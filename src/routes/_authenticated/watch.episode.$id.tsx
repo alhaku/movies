@@ -7,7 +7,11 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { reportPlaybackMetric } from "@/lib/playback-metrics";
-import { consumePlayClickStart, preconnectKnownVideoCdn } from "@/lib/stream-warm";
+import {
+  consumePlayClickStart,
+  preconnectKnownVideoCdn,
+  preconnectMediaOrigin,
+} from "@/lib/stream-warm";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
 import {
   buildAuthRedirectSearch,
@@ -80,6 +84,9 @@ function WatchEpisode() {
         });
         const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
         setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
+        if (res.ok && res.url.startsWith("https://")) {
+          preconnectMediaOrigin(res.url, { cors: res.videoFormat === "hls" });
+        }
         if (!res.ok && res.reason === "provider-error") {
           reportPlaybackMetric({
             kind: "stream-fail",

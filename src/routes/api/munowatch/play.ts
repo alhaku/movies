@@ -199,19 +199,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   }
   const payload = verified.payload;
 
-  const hasUnlimitedAccess = await verifyCachedPaidEntitlement(payload.userId);
-  if (!hasUnlimitedAccess) {
-    if (!payload.isFreePreview) {
-      logSecurityEvent({
-        event: "video.entitlement_denied",
-        severity: "warn",
-        request,
-        userId: payload.userId,
-        statusCode: 403,
-        reason: "subscription_required_for_ticket",
-      });
-      return jsonError("Active subscription required to continue watching.", 403);
-    }
+  if (payload.isFreePreview) {
     const previewAllowed = await verifyCachedFreePreviewAllowed(payload.userId);
     if (!previewAllowed) {
       logSecurityEvent({
@@ -223,6 +211,19 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
         reason: "free_preview_expired",
       });
       return jsonError("Free preview time has ended. Subscribe to continue watching.", 403);
+    }
+  } else {
+    const hasUnlimitedAccess = await verifyCachedPaidEntitlement(payload.userId);
+    if (!hasUnlimitedAccess) {
+      logSecurityEvent({
+        event: "video.entitlement_denied",
+        severity: "warn",
+        request,
+        userId: payload.userId,
+        statusCode: 403,
+        reason: "subscription_required_for_ticket",
+      });
+      return jsonError("Active subscription required to continue watching.", 403);
     }
   }
 

@@ -695,7 +695,7 @@ export function VideoPlayer({
       }
     };
 
-    // If a direct CDN URL stalls without returning metadata for 8s, advance deterministically
+    // If a direct CDN URL stalls without returning metadata for 5s, advance deterministically
     // to the next authorized CDN fallback URL (if available).
     const nextFallbackIdx = fallbackIndex + 1;
     if (!activeAltAudioId && nextFallbackIdx < orderedFallbacks.length) {
@@ -704,12 +704,12 @@ export function VideoPlayer({
           reportPlaybackFailureToServer(
             activeSrc,
             "startup_timeout",
-            "CDN failed to deliver metadata within 8 seconds; failing over to authorized backup source.",
+            "CDN failed to deliver metadata within 5 seconds; failing over to authorized backup source.",
           );
           setRetrying(true);
           setFallbackIndex(nextFallbackIdx);
         }
-      }, 8_000);
+      }, 5_000);
     }
 
     if (isHls && !nativeHlsSupported) {

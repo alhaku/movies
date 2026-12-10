@@ -232,7 +232,7 @@ function captureQuotaFromHeaders(headers: Headers): void {
 const DEAD_MOVIE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for upstream dead/deleted movie IDs
 const TRANSIENT_MOVIE_TTL_MS = 10 * 60 * 1000; // 10 min cooldown for transient failures
 const MAX_UNAVAILABLE_MOVIE_ENTRIES = 2_000;
-const PRIMARY_OUTAGE_COOLDOWN_MS = 60_000; // 60s automatic SoftWatch backup failover window while primary is 502/503/504
+const PRIMARY_OUTAGE_COOLDOWN_MS = 5 * 60_000; // 5m automatic SoftWatch backup failover window while primary is 502/503/504
 
 let primaryOutageUntilMs = 0;
 let softwatchBackupOverrideForTests: boolean | null = null;
@@ -1670,7 +1670,7 @@ export async function fetchMunowatchDashboard(): Promise<MunowatchDashboardRespo
   }
   try {
     const primary = await munoFetchJson<MunowatchDashboardResponse>("/dashboard", {
-      timeoutMs: isSoftwatchBackupEnabled() ? 8_000 : 16_000,
+      timeoutMs: isSoftwatchBackupEnabled() ? 2_500 : 16_000,
       retries: isSoftwatchBackupEnabled() ? 0 : 1,
       suppressErrorLog: isSoftwatchBackupEnabled(),
     });
@@ -1718,7 +1718,7 @@ export async function searchMunowatch(
     type === "all" ? `/search?q=${q}` : `/search?q=${q}&type=${encodeURIComponent(type)}`;
   try {
     const primary = await munoFetchJson<MunowatchSearchResponse>(endpoint, {
-      timeoutMs: isSoftwatchBackupEnabled() ? 8_000 : 16_000,
+      timeoutMs: isSoftwatchBackupEnabled() ? 2_500 : 16_000,
       retries: isSoftwatchBackupEnabled() ? 0 : 1,
       suppressErrorLog: isSoftwatchBackupEnabled(),
     });
@@ -1759,7 +1759,7 @@ export async function fetchMunowatchMovie(
   }
   try {
     const detail = await munoFetchJson<MunowatchMovieDetail>(endpoint, {
-      timeoutMs: isSoftwatchBackupEnabled() ? 7_000 : 12_000,
+      timeoutMs: isSoftwatchBackupEnabled() ? 2_500 : 12_000,
       retries: isSoftwatchBackupEnabled() ? 0 : (options.retries ?? 1),
       suppressErrorLog: options.suppressErrorLog ?? isSoftwatchBackupEnabled(),
     });
@@ -1799,7 +1799,7 @@ export async function fetchMunowatchSeries(codeOrSlug: string): Promise<Munowatc
   const cleanId = encodeURIComponent(rawId);
   try {
     const primary = await munoFetchJson<MunowatchSeriesDetail>(`/serie/${cleanId}`, {
-      timeoutMs: isSoftwatchBackupEnabled() ? 8_000 : 20_000,
+      timeoutMs: isSoftwatchBackupEnabled() ? 2_500 : 20_000,
       retries: isSoftwatchBackupEnabled() ? 0 : 1,
       suppressErrorLog: isSoftwatchBackupEnabled(),
     });
@@ -2232,7 +2232,7 @@ export async function resolveMunowatchPlayRecord(
               ...(apiKey ? { "X-Api-Key": apiKey } : {}),
             },
             redirect: "manual",
-            signal: AbortSignal.timeout(10_000),
+            signal: AbortSignal.timeout(isSoftwatchBackupEnabled() ? 2_500 : 10_000),
           });
         } catch (netErr) {
           const isTimeout =
@@ -2423,6 +2423,25 @@ export async function resolveMunowatchPlayRecord(
         return null;
       }
 
+      // Immediately fail over to SoftWatch backup when primary /play returned a host-wide outage
+      // (502/503/504/408/0) instead of making a second doomed primary /movie/{id} request.
+      if (
+        deferredRetryableError &&
+        isSoftwatchBackupEnabled() &&
+        isPrimaryOutageStatus(deferredRetryableError.status)
+      ) {
+        markPrimaryOutageCooldown(deferredRetryableError.status);
+        const { resolveSoftwatchBackupPlayUrl } = await import("./softwatch-backup.server");
+        const backupHit = await resolveSoftwatchBackupPlayUrl(cleanId, isSafeMunowatchMediaUrl);
+        if (backupHit && !isStreamUrlExpiredOrExpiring(backupHit.resolvedUrl)) {
+          return {
+            resolvedUrl: backupHit.resolvedUrl,
+            quality: backupHit.quality ?? null,
+            sourceEndpoint: backupHit.sourceEndpoint,
+          };
+        }
+      }
+
       // 3. Fallback to /movie/{id} metadata endpoint when /movie/{id}/play did not return a playable URL
       //    (also rescues playback if /movie/{id}/play is degraded while /movie/{id} holds a valid CDN playingurl).
       //    Attempt at most once per resolution call so retries during a host-wide 503 outage do not double-hammer upstream.
@@ -2516,7 +2535,7 @@ export async function invalidateMunowatchPlayUrl(
 export async function seedMunowatchPlayUrlCache(
   munowatchId: string,
   directUrl: string,
-  options: { quality?: string | null; expiresAtMs?: number | null } = {},
+  options: { quality?: string | null; expiresAtMs?: number | null; memoryOnly?: boolean } = {},
 ): Promise<void> {
   const { seedCachedStreamLink } = await import("./stream-link-cache.server");
   await seedCachedStreamLink({
@@ -2526,6 +2545,7 @@ export async function seedMunowatchPlayUrlCache(
     expiresAtMs: options.expiresAtMs,
     sourceEndpoint: "/movie/{id}",
     validateUrl: isSafeMunowatchMediaUrl,
+    skipRedis: options.memoryOnly,
   });
 }
 

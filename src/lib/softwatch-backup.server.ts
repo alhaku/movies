@@ -19,8 +19,9 @@ import type {
 
 export const SOFTWATCH_BACKUP_BASE_URL = "https://softwatch.ai.studio";
 const LOCAL_SNAPSHOT_REL_PATH = "public/assets/aistudio/dashboard_96787ba3.json";
-const BACKUP_DASHBOARD_CACHE_TTL_MS = 60_000;
-const BACKUP_TIMEOUT_MS = 8_000;
+const BACKUP_DASHBOARD_CACHE_TTL_MS = 5 * 60_000; // 5m fresh cache
+const BACKUP_DASHBOARD_STALE_TTL_MS = 30 * 60_000; // 30m SWR window so playback never blocks on /dashboard
+const BACKUP_TIMEOUT_MS = 5_000;
 
 type SoftwatchMovieItem = {
   id: string | number;
@@ -101,6 +102,7 @@ type SoftwatchIndex = {
 };
 
 let cachedIndex: SoftwatchIndex | null = null;
+let cachedSnapshotIndex: SoftwatchIndex | null = null;
 let inFlightDashboardLoad: Promise<SoftwatchIndex | null> | null = null;
 
 /** Encodes raw spaces/unsafe characters in CDN media URLs while verifying strict public HTTPS. */
@@ -140,6 +142,14 @@ function readLocalSnapshotPayload(): SoftwatchDashboardPayload | null {
     }
   }
   return null;
+}
+
+function getLocalSnapshotIndex(): SoftwatchIndex | null {
+  if (cachedSnapshotIndex) return cachedSnapshotIndex;
+  const snapshot = readLocalSnapshotPayload();
+  if (!snapshot) return null;
+  cachedSnapshotIndex = buildIndex(snapshot, "snapshot");
+  return cachedSnapshotIndex;
 }
 
 function buildIndex(raw: SoftwatchDashboardPayload, source: "live" | "snapshot"): SoftwatchIndex {
@@ -198,17 +208,7 @@ function buildIndex(raw: SoftwatchDashboardPayload, source: "live" | "snapshot")
   };
 }
 
-async function loadSoftwatchIndex(options: { forceRefresh?: boolean } = {}): Promise<SoftwatchIndex | null> {
-  const now = Date.now();
-  if (
-    !options.forceRefresh &&
-    cachedIndex &&
-    cachedIndex.source === "live" &&
-    now - cachedIndex.loadedAt < BACKUP_DASHBOARD_CACHE_TTL_MS
-  ) {
-    return cachedIndex;
-  }
-
+function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
   if (inFlightDashboardLoad) return inFlightDashboardLoad;
 
   inFlightDashboardLoad = (async () => {
@@ -237,19 +237,49 @@ async function loadSoftwatchIndex(options: { forceRefresh?: boolean } = {}): Pro
 
     if (cachedIndex) return cachedIndex;
 
-    const snapshot = readLocalSnapshotPayload();
-    if (snapshot) {
-      cachedIndex = buildIndex(snapshot, "snapshot");
+    const snapshotIdx = getLocalSnapshotIndex();
+    if (snapshotIdx) {
+      cachedIndex = snapshotIdx;
       return cachedIndex;
     }
     return null;
   })();
 
-  try {
-    return await inFlightDashboardLoad;
-  } finally {
+  void inFlightDashboardLoad.finally(() => {
     inFlightDashboardLoad = null;
+  });
+
+  return inFlightDashboardLoad;
+}
+
+async function loadSoftwatchIndex(
+  options: { forceRefresh?: boolean; preferInstantSnapshot?: boolean } = {},
+): Promise<SoftwatchIndex | null> {
+  const now = Date.now();
+  if (!options.forceRefresh && cachedIndex) {
+    const age = now - cachedIndex.loadedAt;
+    if (cachedIndex.source === "live" && age < BACKUP_DASHBOARD_CACHE_TTL_MS) {
+      return cachedIndex;
+    }
+    if (age < BACKUP_DASHBOARD_STALE_TTL_MS) {
+      // Stale-while-revalidate: serve immediately in 0ms and refresh live /dashboard in the background
+      void triggerLiveDashboardRefresh().catch(() => {});
+      return cachedIndex;
+    }
   }
+
+  // On cold starts for playback/detail lookups, serve the local snapshot in <2ms while warming
+  // live /dashboard asynchronously so playback never stalls 2–3s on a cold SoftWatch container.
+  if (!options.forceRefresh && options.preferInstantSnapshot) {
+    const snapshotIdx = getLocalSnapshotIndex();
+    if (snapshotIdx) {
+      cachedIndex = snapshotIdx;
+      void triggerLiveDashboardRefresh().catch(() => {});
+      return snapshotIdx;
+    }
+  }
+
+  return triggerLiveDashboardRefresh();
 }
 
 function mapSoftwatchMovieToDashboardItem(
@@ -510,7 +540,7 @@ export async function searchSoftwatchBackup(
   };
 }
 
-/** Fetches movie detail from SoftWatch live `/movie/:id` or the cached/snapshot backup index. */
+/** Fetches movie detail from SoftWatch index (0ms when warm) or live `/movie/:id`. */
 export async function fetchSoftwatchBackupMovie(
   id: string,
   validateUrl: (u: string) => boolean,
@@ -518,52 +548,81 @@ export async function fetchSoftwatchBackupMovie(
   const cleanId = id.trim();
   if (!cleanId) return null;
 
-  let item: SoftwatchMovieItem | null = null;
-  try {
-    const res = await fetch(
-      `${SOFTWATCH_BACKUP_BASE_URL}/movie/${encodeURIComponent(cleanId)}`,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
-        },
-        signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
-      },
-    );
-    if (res.ok && (res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
-      const parsed = (await res.json()) as SoftwatchMovieItem;
-      if (parsed && typeof parsed === "object" && parsed.id) {
-        item = parsed;
-      }
-    }
-  } catch {
-    // Fall back to dashboard index / snapshot
+  const lookupInIndex = (index: SoftwatchIndex | null): SoftwatchMovieItem | null => {
+    if (!index) return null;
+    const directMovie = index.moviesById.get(cleanId);
+    if (directMovie) return directMovie;
+    const ep = index.episodeById.get(cleanId);
+    if (!ep) return null;
+    const epTitle = ep.title || ep.parentSeries.title;
+    const epDesc = ep.description || ep.parentSeries.description;
+    const epPoster = ep.thumbnail || ep.parentSeries.poster;
+    const epUrl = ep.playingurl ?? ep.videoUrl ?? null;
+    return {
+      id: ep.id,
+      ...(epTitle ? { title: epTitle } : {}),
+      ...(epDesc ? { description: epDesc } : {}),
+      ...(epPoster ? { poster: epPoster } : {}),
+      ...(ep.parentSeries.backdrop ? { backdrop: ep.parentSeries.backdrop } : {}),
+      releaseYear: ep.parentSeries.releaseYear ?? null,
+      ...(ep.parentSeries.genres ? { genres: ep.parentSeries.genres } : {}),
+      durationMinutes: ep.durationMinutes ?? null,
+      ...(ep.parentSeries.translator ? { translator: ep.parentSeries.translator } : {}),
+      ...(ep.parentSeries.quality ? { quality: ep.parentSeries.quality } : {}),
+      videoUrl: epUrl,
+      playingurl: epUrl,
+    };
+  };
+
+  // 1. Instant 0ms lookup from already-warmed index (avoids extra network hop on every movie detail/watch load)
+  let item: SoftwatchMovieItem | null = lookupInIndex(cachedIndex);
+  if (item && normalizeBackupMediaUrl(item.playingurl ?? item.videoUrl, validateUrl)) {
+    const playUrl = normalizeBackupMediaUrl(item.playingurl ?? item.videoUrl, validateUrl);
+    return {
+      id: String(item.id),
+      title: (item.title ?? "").trim(),
+      description: item.description ?? null,
+      image: item.poster || item.backdrop || null,
+      vj: item.translator ?? null,
+      quality: item.quality ?? "1080p",
+      duration: item.durationMinutes ?? item.rawDuration ?? null,
+      ...(item.size ? { size: item.size } : {}),
+      playingurl: playUrl,
+      category_name: item.genres?.[0] ?? null,
+      release_year: item.releaseYear ?? null,
+      type: "MOVIE",
+      media_type: "MOVIE",
+    };
   }
 
+  // 2. If index is cold, check local snapshot immediately (<2ms) while refreshing live dashboard in background
   if (!item) {
-    const index = await loadSoftwatchIndex();
-    item = index?.moviesById.get(cleanId) ?? null;
-    if (!item && index?.episodeById.has(cleanId)) {
-      const ep = index.episodeById.get(cleanId)!;
-      const epTitle = ep.title || ep.parentSeries.title;
-      const epDesc = ep.description || ep.parentSeries.description;
-      const epPoster = ep.thumbnail || ep.parentSeries.poster;
-      const epUrl = ep.playingurl ?? ep.videoUrl ?? null;
-      item = {
-        id: ep.id,
-        ...(epTitle ? { title: epTitle } : {}),
-        ...(epDesc ? { description: epDesc } : {}),
-        ...(epPoster ? { poster: epPoster } : {}),
-        ...(ep.parentSeries.backdrop ? { backdrop: ep.parentSeries.backdrop } : {}),
-        releaseYear: ep.parentSeries.releaseYear ?? null,
-        ...(ep.parentSeries.genres ? { genres: ep.parentSeries.genres } : {}),
-        durationMinutes: ep.durationMinutes ?? null,
-        ...(ep.parentSeries.translator ? { translator: ep.parentSeries.translator } : {}),
-        ...(ep.parentSeries.quality ? { quality: ep.parentSeries.quality } : {}),
-        videoUrl: epUrl,
-        playingurl: epUrl,
-      };
+    const fastIdx = await loadSoftwatchIndex({ preferInstantSnapshot: true });
+    item = lookupInIndex(fastIdx);
+  }
+
+  // 3. Only hit live `/movie/:id` when item wasn't in the index or lacked a playable URL
+  if (!item || !normalizeBackupMediaUrl(item.playingurl ?? item.videoUrl, validateUrl)) {
+    try {
+      const res = await fetch(
+        `${SOFTWATCH_BACKUP_BASE_URL}/movie/${encodeURIComponent(cleanId)}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+          },
+          signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
+        },
+      );
+      if (res.ok && (res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
+        const parsed = (await res.json()) as SoftwatchMovieItem;
+        if (parsed && typeof parsed === "object" && parsed.id) {
+          item = parsed;
+        }
+      }
+    } catch {
+      // Keep any index item found above
     }
   }
 
@@ -587,7 +646,7 @@ export async function fetchSoftwatchBackupMovie(
   };
 }
 
-/** Fetches series detail & all episodes from SoftWatch live `/series/:id` or backup index. */
+/** Fetches series detail & all episodes from SoftWatch index (instant when complete) or live `/series/:id`. */
 export async function fetchSoftwatchBackupSeries(
   codeOrId: string,
   validateUrl: (u: string) => boolean,
@@ -595,9 +654,23 @@ export async function fetchSoftwatchBackupSeries(
   const cleanId = codeOrId.trim();
   if (!cleanId) return null;
 
-  const index = await loadSoftwatchIndex();
+  const index = await loadSoftwatchIndex({ preferInstantSnapshot: true });
   // Support both SoftWatch series IDs (e.g. "12639") and episode anchor IDs (e.g. "68025")
   const mappedSeriesId = index?.episodeToSeriesId.get(cleanId) ?? cleanId;
+  const cachedSeries = index?.seriesById.get(mappedSeriesId) ?? null;
+
+  // If the loaded index already contains the full episode list (all episodes present with playable URLs),
+  // return immediately in <1ms without blocking on an extra `/series/:id` network call.
+  if (cachedSeries) {
+    const cachedEpCount = (cachedSeries.seasons ?? []).reduce(
+      (sum, s) => sum + (s.episodes?.length ?? 0),
+      0,
+    );
+    const expectedCount = cachedSeries.totalEpisodesCount ?? 0;
+    if (cachedEpCount > 1 && (expectedCount === 0 || cachedEpCount >= expectedCount)) {
+      return mapSoftwatchSeriesToDetail(cachedSeries, validateUrl);
+    }
+  }
 
   try {
     const res = await fetch(
@@ -621,12 +694,11 @@ export async function fetchSoftwatchBackupSeries(
     // Fall back to dashboard index / snapshot
   }
 
-  const fallbackSeries = index?.seriesById.get(mappedSeriesId) ?? null;
-  if (!fallbackSeries) return null;
-  return mapSoftwatchSeriesToDetail(fallbackSeries, validateUrl);
+  if (!cachedSeries) return null;
+  return mapSoftwatchSeriesToDetail(cachedSeries, validateUrl);
 }
 
-/** Resolves a playable CDN URL for a movie or episode ID via SoftWatch backup (`/movie/:id/play`, `/movie/:id`, or snapshot). */
+/** Resolves a playable CDN URL for a movie or episode ID via SoftWatch backup (instant index/snapshot, then `/movie/:id/play`). */
 export async function resolveSoftwatchBackupPlayUrl(
   contentId: string,
   validateUrl: (u: string) => boolean,
@@ -638,34 +710,51 @@ export async function resolveSoftwatchBackupPlayUrl(
   const cleanId = contentId.trim();
   if (!cleanId) return null;
 
-  // 1. Check already-loaded SoftWatch index first for instant 0ms resolution when playingurl is present
-  const index = await loadSoftwatchIndex();
-  const cachedMovie = index?.moviesById.get(cleanId);
-  const cachedMovieUrl = normalizeBackupMediaUrl(
-    cachedMovie?.playingurl ?? cachedMovie?.videoUrl,
-    validateUrl,
-  );
-  if (cachedMovieUrl) {
-    return {
-      resolvedUrl: cachedMovieUrl,
-      quality: cachedMovie?.quality ?? "1080p",
-      sourceEndpoint: "/softwatch/dashboard",
-    };
-  }
-  const cachedEp = index?.episodeById.get(cleanId);
-  const cachedEpUrl = normalizeBackupMediaUrl(
-    cachedEp?.playingurl ?? cachedEp?.videoUrl,
-    validateUrl,
-  );
-  if (cachedEpUrl) {
-    return {
-      resolvedUrl: cachedEpUrl,
-      quality: cachedEp?.parentSeries.quality ?? "1080p",
-      sourceEndpoint: "/softwatch/dashboard",
-    };
+  const findInIndex = (index: SoftwatchIndex | null) => {
+    if (!index) return null;
+    const cachedMovie = index.moviesById.get(cleanId);
+    const cachedMovieUrl = normalizeBackupMediaUrl(
+      cachedMovie?.playingurl ?? cachedMovie?.videoUrl,
+      validateUrl,
+    );
+    if (cachedMovieUrl) {
+      return {
+        resolvedUrl: cachedMovieUrl,
+        quality: cachedMovie?.quality ?? "1080p",
+        sourceEndpoint: "/softwatch/dashboard",
+      };
+    }
+    const cachedEp = index.episodeById.get(cleanId);
+    const cachedEpUrl = normalizeBackupMediaUrl(
+      cachedEp?.playingurl ?? cachedEp?.videoUrl,
+      validateUrl,
+    );
+    if (cachedEpUrl) {
+      return {
+        resolvedUrl: cachedEpUrl,
+        quality: cachedEp?.parentSeries.quality ?? "1080p",
+        sourceEndpoint: "/softwatch/dashboard",
+      };
+    }
+    return null;
+  };
+
+  // 1. Instant 0–2ms lookup from warm index or local snapshot (never blocks on a 2–3s cold /dashboard fetch)
+  const warmHit = findInIndex(cachedIndex);
+  if (warmHit) {
+    if (cachedIndex && Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS) {
+      void triggerLiveDashboardRefresh().catch(() => {});
+    }
+    return warmHit;
   }
 
-  // 2. Hit live SoftWatch `/movie/:id/play` (handles 302 redirect to BunnyCDN MP4)
+  const snapshotHit = findInIndex(getLocalSnapshotIndex());
+  if (snapshotHit) {
+    void triggerLiveDashboardRefresh().catch(() => {});
+    return snapshotHit;
+  }
+
+  // 2. Hit live SoftWatch `/movie/:id/play` directly (fast ~40ms 302 redirect to BunnyCDN MP4)
   try {
     const res = await fetch(
       `${SOFTWATCH_BACKUP_BASE_URL}/movie/${encodeURIComponent(cleanId)}/play`,
@@ -728,5 +817,6 @@ export async function resolveSoftwatchBackupPlayUrl(
 /** Test-only reset helper. */
 export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;
+  cachedSnapshotIndex = null;
   inFlightDashboardLoad = null;
 }

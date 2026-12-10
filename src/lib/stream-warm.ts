@@ -156,11 +156,20 @@ function getConfiguredStorageOrigin(): string | null {
   }
 }
 
-/** Pre-opens DNS + TCP + TLS to the active Supabase Storage origin before stream resolution completes. */
+const KNOWN_MUNOWATCH_CDN_ORIGINS = [
+  "https://munotech2.b-cdn.net",
+  "https://munotech3.b-cdn.net",
+  "https://munotek-vault.b-cdn.net",
+] as const;
+
+/** Pre-opens DNS + TCP + TLS to the active storage and top streaming CDN origins before stream resolution completes. */
 export function preconnectKnownVideoCdn(): void {
   const storageOrigin = getConfiguredStorageOrigin();
   if (storageOrigin) {
     preconnectMediaOrigin(storageOrigin);
+  }
+  for (const origin of KNOWN_MUNOWATCH_CDN_ORIGINS) {
+    preconnectMediaOrigin(origin);
   }
 }
 

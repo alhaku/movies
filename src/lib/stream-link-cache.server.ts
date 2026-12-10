@@ -131,7 +131,7 @@ const MAX_CACHE_TTL_MS = 4 * 60 * 60_000; // Cap at 4h so temporary links are ne
 const REDIS_KEY_PREFIX = "ms:streamlink:v1:";
 const REDIS_REF_PREFIX = "ms:mwref:v1:";
 const REDIS_METRICS_KEY = "ms:streamlink:v1:metrics";
-const REDIS_TIMEOUT_MS = 1200;
+const REDIS_TIMEOUT_MS = 650;
 const REDIS_REF_TTL_SEC = 60 * 60 * 24; // 24h non-sensitive UUID -> MunoWatch ID index
 const MAX_RETRY_AFTER_MS = 3_000;
 const MAX_BACKOFF_DELAY_MS = 3_500;
@@ -1049,8 +1049,9 @@ export async function getOrResolveCachedStreamLink(params: {
     };
 
     setL1Entry(state, entry);
-    // Await L2 Redis write (bounded by 1.2s timeout) so Vercel serverless instances never freeze before persisting
-    await writeRedisEntry(entry).catch(() => {});
+    // Persist to L2 Redis with a short 200ms ceiling so playback startup never blocks on slow Redis writes
+    const redisWrite = writeRedisEntry(entry).catch(() => {});
+    await Promise.race([redisWrite, sleepMs(200)]);
 
     const resolutionMs = Math.max(0, nowFn() - startMs);
     pushBoundedSample(state.metrics.urlResolutionDurationsMs, resolutionMs);
@@ -1089,6 +1090,7 @@ export async function seedCachedStreamLink(params: {
   expiresAtMs?: number | null | undefined;
   sourceEndpoint?: string | undefined;
   validateUrl: (url: string) => boolean;
+  skipRedis?: boolean | undefined;
 }): Promise<boolean> {
   const cleanId = params.movieId.trim();
   const cleanUrl = params.resolvedUrl.trim();
@@ -1120,7 +1122,9 @@ export async function seedCachedStreamLink(params: {
 
   const state = getState();
   setL1Entry(state, entry);
-  await writeRedisEntry(entry);
+  if (!params.skipRedis) {
+    await writeRedisEntry(entry);
+  }
   return true;
 }
 
