@@ -199,7 +199,7 @@ export async function verifyActiveSubscription(
         .select("id, status")
         .in("id", linkedPaymentIds);
       for (const p of payments ?? []) {
-        if (p.status === "successful") {
+        if (p.status === "successful" || p.status === "completed") {
           confirmedPaymentIds.add(p.id);
         }
       }

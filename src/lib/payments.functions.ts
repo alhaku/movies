@@ -114,12 +114,37 @@ export const checkPayment = createServerFn({ method: "POST" })
       .eq("user_id", context.userId)
       .maybeSingle();
     if (!p) throw new Error("Payment not found");
-    if (p.status !== "pending") return { status: p.status, reason: p.failure_reason };
-    const { settlePayment } = await import("./payment-settle.server");
+    if (p.status === "failed") return { status: p.status, reason: p.failure_reason, subscriptionActivated: false };
+    const { settlePaymentDetailed } = await import("./payment-settle.server");
     try {
-      const status = await settlePayment(p.id);
-      return { status, reason: null as string | null };
+      const result = await settlePaymentDetailed(p.id);
+      return {
+        status: result.status,
+        reason: result.failureReason,
+        subscriptionActivated: result.subscriptionActivated,
+      };
     } catch {
-      return { status: "pending", reason: null as string | null };
+      return {
+        status: p.status,
+        reason: p.failure_reason,
+        subscriptionActivated: false,
+      };
     }
+  });
+
+export const reconcileMyPendingPayments = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { assertServerFnRateLimit } = await import("./rate-limit.server");
+    await assertServerFnRateLimit(
+      "payment_status",
+      context.userId,
+      "Too many payment sync checks. Please wait a moment.",
+    );
+    const { reconcilePayments } = await import("./payment-settle.server");
+    return reconcilePayments({
+      userId: context.userId,
+      limit: 15,
+      lookbackDays: 30,
+    });
   });
