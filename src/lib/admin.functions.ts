@@ -381,6 +381,8 @@ const AdminPaymentsQueryInput = z
   })
   .optional();
 
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const getAdminPaymentsFn = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: z.infer<typeof AdminPaymentsQueryInput>) =>
@@ -402,7 +404,7 @@ export const getAdminPaymentsFn = createServerFn({ method: "GET" })
     let query = supabaseAdmin
       .from("payments")
       .select(
-        "id, created_at, amount_ugx, phone, reference, provider_reference, status, failure_reason, user_id, plan_id, profiles(full_name, email), subscription_plans(name)",
+        "id, created_at, amount_ugx, phone, reference, provider_reference, provider_uuid, status, failure_reason, user_id, plan_id, profiles(full_name, email), subscription_plans(name, duration_days)",
         { count: "exact" },
       )
       .order("created_at", { ascending: false });
@@ -415,9 +417,23 @@ export const getAdminPaymentsFn = createServerFn({ method: "GET" })
 
     if (search) {
       const pat = `%${search}%`;
-      query = query.or(
-        `reference.ilike.${pat},provider_reference.ilike.${pat},phone.ilike.${pat}`,
-      );
+      const { data: matchedProfiles } = await supabaseAdmin
+        .from("profiles")
+        .select("id")
+        .or(`email.ilike.${pat},full_name.ilike.${pat},phone.ilike.${pat}`)
+        .limit(50);
+      const matchedUserIds = (matchedProfiles ?? [])
+        .map((p) => p.id)
+        .filter((id): id is string => typeof id === "string" && SAFE_UUID_RE.test(id));
+      const orParts = [
+        `reference.ilike.${pat}`,
+        `provider_reference.ilike.${pat}`,
+        `phone.ilike.${pat}`,
+      ];
+      if (matchedUserIds.length > 0) {
+        orParts.push(`user_id.in.(${matchedUserIds.join(",")})`);
+      }
+      query = query.or(orParts.join(","));
     }
 
     const [pageRes, confirmedRevenueUgx] = await Promise.all([
@@ -441,13 +457,173 @@ export const getAdminPaymentsFn = createServerFn({ method: "GET" })
 
     if (pageRes.error) throw new Error(pageRes.error.message);
 
-    const rows = pageRes.data ?? [];
+    const rawRows = pageRes.data ?? [];
+    const paymentIds = rawRows.map((r) => r.id);
+    const linkedPaymentIds = new Set<string>();
+    if (paymentIds.length > 0) {
+      const { data: linkedSubs } = await supabaseAdmin
+        .from("subscriptions")
+        .select("payment_id")
+        .in("payment_id", paymentIds);
+      for (const s of linkedSubs ?? []) {
+        if (s.payment_id) linkedPaymentIds.add(s.payment_id);
+      }
+    }
+
+    const rows = rawRows.map((r) => ({
+      ...r,
+      hasSubscription: linkedPaymentIds.has(r.id),
+    }));
     const paged = buildPaginatedResult(rows, pageRes.count ?? rows.length, page, pageSize);
 
     return {
       ...paged,
       confirmedRevenueUgx,
     };
+  });
+
+const AdminReconcilePaymentsInput = z
+  .object({
+    limit: z.number().int().min(1).max(100).optional(),
+    lookbackDays: z.number().int().min(1).max(180).optional(),
+  })
+  .optional();
+
+export const adminReconcilePaymentsFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminReconcilePaymentsInput>) =>
+    AdminReconcilePaymentsInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { reconcilePayments } = await import("./payment-settle.server");
+
+    const result = await reconcilePayments({
+      limit: data?.limit ?? 50,
+      lookbackDays: data?.lookbackDays ?? 30,
+    });
+
+    await logAdminAction({
+      actor,
+      action: "admin.payments.reconcile",
+      targetType: "payment",
+      metadata: result,
+    });
+
+    return result;
+  });
+
+const AdminVerifyPaymentInput = z.object({
+  paymentId: z.string().uuid("Valid payment ID is required"),
+});
+
+export const adminVerifyPaymentFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminVerifyPaymentInput>) =>
+    AdminVerifyPaymentInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { settlePaymentDetailed } = await import("./payment-settle.server");
+
+    const result = await settlePaymentDetailed(data.paymentId);
+
+    await logAdminAction({
+      actor,
+      action: "admin.payment.verify",
+      targetType: "payment",
+      targetId: data.paymentId,
+      metadata: {
+        previousStatus: result.previousStatus,
+        status: result.status,
+        subscriptionActivated: result.subscriptionActivated,
+        subscriptionRepaired: result.subscriptionRepaired,
+      },
+    });
+
+    return result;
+  });
+
+const AdminApprovePaymentInput = z.object({
+  paymentId: z.string().uuid("Valid payment ID is required"),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const adminApprovePaymentFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminApprovePaymentInput>) =>
+    AdminApprovePaymentInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { manuallyApprovePayment } = await import("./payment-settle.server");
+
+    const result = await manuallyApprovePayment(data.paymentId, {
+      approvedByUserId: actor.userId,
+      approvedByEmail: actor.email,
+      note: data.note,
+    });
+
+    await logAdminAction({
+      actor,
+      action: "admin.payment.manual_approve",
+      targetType: "payment",
+      targetId: data.paymentId,
+      metadata: {
+        targetUserId: result.userId,
+        previousStatus: result.previousStatus,
+        subscriptionActivated: result.subscriptionActivated,
+        subscriptionId: result.subscriptionId,
+        note: data.note ?? null,
+      },
+    });
+
+    return result;
+  });
+
+const AdminGrantSubscriptionInput = z.object({
+  targetUserId: z.string().uuid("Valid target user ID is required"),
+  planId: z.string().uuid("Valid subscription plan ID is required"),
+  durationDays: z.number().int().min(1).max(3650).optional(),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const adminGrantSubscriptionFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminGrantSubscriptionInput>) =>
+    AdminGrantSubscriptionInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { grantManualSubscription } = await import("./payment-settle.server");
+
+    const result = await grantManualSubscription({
+      targetUserId: data.targetUserId,
+      planId: data.planId,
+      durationDays: data.durationDays,
+      note: data.note,
+    });
+
+    await logAdminAction({
+      actor,
+      action: "admin.subscription.manual_grant",
+      targetType: "subscription",
+      targetId: result.subscriptionId,
+      metadata: {
+        targetUserId: result.userId,
+        planId: data.planId,
+        planName: result.planName,
+        durationDays: result.durationDays,
+        expiresAt: result.expiresAt,
+        note: data.note ?? null,
+      },
+    });
+
+    return result;
   });
 
 const AdminMoviesQueryInput = z

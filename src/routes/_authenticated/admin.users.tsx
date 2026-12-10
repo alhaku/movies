@@ -1,15 +1,28 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { Gift } from "lucide-react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
+  adminGrantSubscriptionFn,
+  getAdminPlansFn,
   getAdminSubscriptionsFn,
   getAdminUsersFn,
   setUserAdminRoleFn,
 } from "@/lib/admin.functions";
 import { formatDate, formatUGX } from "@/lib/format";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -47,12 +60,14 @@ const UserRow = memo(function UserRow({
   currentUserId,
   disabled,
   onToggleRole,
+  onGrantSub,
 }: {
   u: UserRowItem;
   now: string;
   currentUserId: string;
   disabled: boolean;
   onToggleRole: (id: string, admin: boolean) => void;
+  onGrantSub: (u: UserRowItem) => void;
 }) {
   const active = Boolean(u.sub && u.sub.expires_at > now);
   return (
@@ -62,14 +77,25 @@ const UserRow = memo(function UserRow({
       <td className="p-3">{u.phone || "—"}</td>
       <td className="p-3 whitespace-nowrap">{formatDate(u.created_at)}</td>
       <td className="p-3">
-        {u.sub ? (
-          <span className={active ? "text-success" : "text-destructive"}>
-            {u.sub.subscription_plans?.name || "Plan"} · {active ? "until" : "expired"}{" "}
-            {formatDate(u.sub.expires_at)}
-          </span>
-        ) : (
-          <span className="text-muted-foreground">None</span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {u.sub ? (
+            <span className={active ? "text-success" : "text-destructive"}>
+              {u.sub.subscription_plans?.name || "Plan"} · {active ? "until" : "expired"}{" "}
+              {formatDate(u.sub.expires_at)}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">None</span>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => onGrantSub(u)}
+          >
+            <Gift className="size-3" />
+            Grant
+          </Button>
+        </div>
       </td>
       <td className="p-3">
         <Switch
@@ -88,7 +114,9 @@ function AdminUsers() {
   const { userId } = Route.useRouteContext();
   const fetchUsers = useServerFn(getAdminUsersFn);
   const fetchSubs = useServerFn(getAdminSubscriptionsFn);
+  const fetchPlans = useServerFn(getAdminPlansFn);
   const setUserRole = useServerFn(setUserAdminRoleFn);
+  const grantSub = useServerFn(adminGrantSubscriptionFn);
 
   const [tab, setTab] = useState<"users" | "subscriptions">("users");
 
@@ -99,6 +127,12 @@ function AdminUsers() {
   const [subFilter, setSubFilter] = useState<"all" | "active">("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+
+  // Grant subscription dialog state
+  const [grantTarget, setGrantTarget] = useState<UserRowItem | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<string>("");
+  const [customDays, setCustomDays] = useState<string>("");
+  const [grantNote, setGrantNote] = useState<string>("");
 
   // Subscriptions tab state
   const [subSearch, setSubSearch] = useState("");
@@ -141,6 +175,14 @@ function AdminUsers() {
     refetchOnWindowFocus: false,
   });
 
+  const plansQuery = useQuery({
+    queryKey: ["admin-plans"],
+    queryFn: () => fetchPlans(),
+    enabled: Boolean(grantTarget),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
   const toggle = useMutation({
     mutationFn: async ({ id, admin }: { id: string; admin: boolean }) => {
       await setUserRole({ data: { targetUserId: id, makeAdmin: admin } });
@@ -152,12 +194,41 @@ function AdminUsers() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const grantMutation = useMutation({
+    mutationFn: async (payload: {
+      targetUserId: string;
+      planId: string;
+      durationDays?: number;
+      note?: string;
+    }) => grantSub({ data: payload }),
+    onSuccess: (res) => {
+      toast.success(
+        `Granted ${res.planName} (${res.durationDays} days) until ${formatDate(res.expiresAt)}.`,
+      );
+      setGrantTarget(null);
+      setSelectedPlanId("");
+      setCustomDays("");
+      setGrantNote("");
+      void qc.invalidateQueries({ queryKey: ["admin-users"] });
+      void qc.invalidateQueries({ queryKey: ["admin-subscriptions"] });
+      void qc.invalidateQueries({ queryKey: ["admin-overview"] });
+    },
+    onError: (e: Error) => toast.error(e.message || "Could not grant subscription"),
+  });
+
   const handleToggleRole = useCallback(
     (id: string, admin: boolean) => {
       toggle.mutate({ id, admin });
     },
     [toggle],
   );
+
+  const handleOpenGrant = useCallback((u: UserRowItem) => {
+    setGrantTarget(u);
+    setSelectedPlanId("");
+    setCustomDays("");
+    setGrantNote("");
+  }, []);
 
   const rows = useMemo<UserRowItem[]>(() => {
     const res = usersQuery.data;
@@ -187,6 +258,10 @@ function AdminUsers() {
     const ts = Math.max(usersQuery.dataUpdatedAt, subsQuery.dataUpdatedAt);
     return new Date(ts > 0 ? ts : Date.now()).toISOString();
   }, [usersQuery.dataUpdatedAt, subsQuery.dataUpdatedAt]);
+
+  const availablePlans = plansQuery.data ?? [];
+  const effectivePlanId = selectedPlanId || availablePlans[0]?.id || "";
+  const activePlan = availablePlans.find((p) => p.id === effectivePlanId) ?? null;
 
   return (
     <div className="space-y-6">
@@ -252,7 +327,7 @@ function AdminUsers() {
           ) : (
             <div className="overflow-hidden rounded-xl border border-border">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] text-sm">
+                <table className="w-full min-w-[680px] text-sm">
                   <thead className="bg-surface text-left text-muted-foreground">
                     <tr>
                       <th className="p-3">Name</th>
@@ -272,6 +347,7 @@ function AdminUsers() {
                         currentUserId={userId}
                         disabled={toggle.isPending}
                         onToggleRole={handleToggleRole}
+                        onGrantSub={handleOpenGrant}
                       />
                     ))}
                     {rows.length === 0 && (
@@ -403,6 +479,95 @@ function AdminUsers() {
           )}
         </TabsContent>
       </Tabs>
+
+      <Dialog
+        open={Boolean(grantTarget)}
+        onOpenChange={(open) => {
+          if (!open && !grantMutation.isPending) {
+            setGrantTarget(null);
+            setSelectedPlanId("");
+            setCustomDays("");
+            setGrantNote("");
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Grant subscription</DialogTitle>
+            <DialogDescription>
+              Activate or extend premium access for{" "}
+              <b className="text-foreground">{grantTarget?.email}</b>.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label>Subscription plan</Label>
+              <Select value={effectivePlanId} onValueChange={setSelectedPlanId}>
+                <SelectTrigger className="bg-surface">
+                  <SelectValue placeholder={plansQuery.isLoading ? "Loading plans…" : "Choose a plan"} />
+                </SelectTrigger>
+                <SelectContent>
+                  {availablePlans.map((plan) => (
+                    <SelectItem key={plan.id} value={plan.id}>
+                      {plan.name} — {formatUGX(plan.price_ugx)} ({plan.duration_days} days)
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-days">Duration in days (optional override)</Label>
+              <Input
+                id="grant-days"
+                type="number"
+                min={1}
+                max={3650}
+                placeholder={activePlan ? String(activePlan.duration_days) : "30"}
+                value={customDays}
+                onChange={(e) => setCustomDays(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-note">Reason / payment note (optional)</Label>
+              <Input
+                id="grant-note"
+                placeholder="e.g. Manual confirmation of Mobile Money payment"
+                value={grantNote}
+                onChange={(e) => setGrantNote(e.target.value)}
+                maxLength={300}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={grantMutation.isPending}
+              onClick={() => setGrantTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={!grantTarget || !effectivePlanId || grantMutation.isPending}
+              onClick={() => {
+                if (!grantTarget || !effectivePlanId) return;
+                const parsedDays = customDays.trim() ? Number.parseInt(customDays, 10) : undefined;
+                if (parsedDays !== undefined && (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 3650)) {
+                  toast.error("Duration must be between 1 and 3650 days.");
+                  return;
+                }
+                grantMutation.mutate({
+                  targetUserId: grantTarget.id,
+                  planId: effectivePlanId,
+                  ...(parsedDays !== undefined ? { durationDays: parsedDays } : {}),
+                  ...(grantNote.trim() ? { note: grantNote.trim() } : {}),
+                });
+              }}
+            >
+              {grantMutation.isPending ? "Granting…" : "Grant Subscription"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

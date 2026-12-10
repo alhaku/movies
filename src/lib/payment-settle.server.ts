@@ -556,3 +556,172 @@ export async function reconcilePayments(options?: {
 
   return summary;
 }
+
+export type ManualApprovePaymentResult = {
+  paymentId: string;
+  userId: string;
+  previousStatus: string;
+  status: "successful";
+  subscriptionActivated: boolean;
+  subscriptionId: string | null;
+};
+
+/**
+ * Admin-only manual settlement for payments where funds have been confirmed off-band
+ * (e.g. received in MarzPay / Mobile Money dashboard while webhook/polling timed out).
+ * Idempotently activates the linked subscription without ever double-granting.
+ */
+export async function manuallyApprovePayment(
+  paymentId: string,
+  opts: {
+    approvedByUserId: string;
+    approvedByEmail?: string | null | undefined;
+    note?: string | null | undefined;
+  },
+): Promise<ManualApprovePaymentResult> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: rawPayment, error } = await supabaseAdmin
+    .from("payments")
+    .select("*, subscription_plans(duration_days, name, code)")
+    .eq("id", paymentId)
+    .single();
+  if (error || !rawPayment) throw new Error("Payment not found");
+
+  const payment = rawPayment as unknown as PaymentWithPlan;
+  const previousStatus = payment.status;
+  const nowIso = new Date().toISOString();
+
+  const existingObj =
+    payment.raw && typeof payment.raw === "object" && !Array.isArray(payment.raw)
+      ? (payment.raw as Record<string, unknown>)
+      : {};
+  const nextRaw = preservePromoMeta(payment.raw, {
+    ...existingObj,
+    manualApproval: {
+      approvedByUserId: opts.approvedByUserId,
+      approvedByEmail: opts.approvedByEmail ?? null,
+      approvedAt: nowIso,
+      note: opts.note?.trim() || null,
+    },
+  } as Json);
+
+  const { error: updateErr } = await supabaseAdmin
+    .from("payments")
+    .update({
+      status: "successful",
+      failure_reason: null,
+      raw: nextRaw,
+      updated_at: nowIso,
+    })
+    .eq("id", payment.id);
+
+  if (updateErr) {
+    throw new Error(`Could not update payment status: ${updateErr.message}`);
+  }
+
+  const ensured = await ensureSubscriptionForConfirmedPayment({
+    ...payment,
+    status: "successful",
+    failure_reason: null,
+    raw: nextRaw,
+  });
+
+  invalidateBillingCaches(payment.user_id);
+
+  return {
+    paymentId: payment.id,
+    userId: payment.user_id,
+    previousStatus,
+    status: "successful",
+    subscriptionActivated: ensured.created,
+    subscriptionId: ensured.subscriptionId,
+  };
+}
+
+export type ManualGrantSubscriptionResult = {
+  subscriptionId: string;
+  userId: string;
+  planName: string;
+  durationDays: number;
+  startsAt: string;
+  expiresAt: string;
+};
+
+/**
+ * Admin-only direct subscription grant for a user (e.g. manual payment recovery).
+ * Stacks cleanly onto any active non-promotional subscription and clears user/admin caches.
+ */
+export async function grantManualSubscription(opts: {
+  targetUserId: string;
+  planId: string;
+  durationDays?: number | undefined;
+  note?: string | null | undefined;
+}): Promise<ManualGrantSubscriptionResult> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+  const [{ data: profile, error: profileErr }, { data: plan, error: planErr }] = await Promise.all([
+    supabaseAdmin
+      .from("profiles")
+      .select("id, email, full_name")
+      .eq("id", opts.targetUserId)
+      .maybeSingle(),
+    supabaseAdmin
+      .from("subscription_plans")
+      .select("id, name, price_ugx, duration_days")
+      .eq("id", opts.planId)
+      .maybeSingle(),
+  ]);
+
+  if (profileErr || !profile) throw new Error("Target user not found");
+  if (planErr || !plan) throw new Error("Subscription plan not found");
+
+  const days = Math.min(Math.max(1, Math.round(opts.durationDays ?? plan.duration_days ?? 30)), 3650);
+
+  const { data: existingSubs } = await supabaseAdmin
+    .from("subscriptions")
+    .select("expires_at, payment_id")
+    .eq("user_id", opts.targetUserId)
+    .order("expires_at", { ascending: false })
+    .limit(10);
+
+  const now = new Date();
+  const latestActive = (existingSubs ?? []).find(
+    (s) => s.expires_at && new Date(s.expires_at).getTime() > now.getTime(),
+  );
+  const { startsAt, expiresAt } = computeSubscriptionPeriod(
+    latestActive ? new Date(latestActive.expires_at) : null,
+    now,
+    days,
+  );
+
+  const { data: inserted, error: insertErr } = await supabaseAdmin
+    .from("subscriptions")
+    .insert({
+      user_id: opts.targetUserId,
+      plan_id: plan.id,
+      payment_id: null,
+      plan_name: plan.name,
+      price_ugx: plan.price_ugx,
+      duration_days: days,
+      starts_at: startsAt.toISOString(),
+      expires_at: expiresAt.toISOString(),
+    })
+    .select("id")
+    .single();
+
+  if (insertErr || !inserted?.id) {
+    throw new Error(insertErr?.message || "Failed to grant subscription");
+  }
+
+  invalidateBillingCaches(opts.targetUserId);
+
+  return {
+    subscriptionId: inserted.id,
+    userId: opts.targetUserId,
+    planName: plan.name,
+    durationDays: days,
+    startsAt: startsAt.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
