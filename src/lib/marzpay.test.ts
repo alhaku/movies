@@ -192,4 +192,150 @@ describe("MarzPay server integration", () => {
     expect(sentPayloads[1]).not.toHaveProperty("callback_url");
     expect(res.uuid).toBe("33333333-3333-4333-8333-333333333333");
   });
+
+  it("verifies official MarzPay X-MarzPay-Signature t={ts},v1={hmac} format and defers cleanly when MARZPAY_WEBHOOK_SECRET is unset", async () => {
+    const crypto = await import("node:crypto");
+    const { verifyMarzPayWebhookSignature } = await import("./marzpay.server");
+    const secret = "whsec_live_test_secret_12345";
+    const ts = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify({
+      event_type: "collection.completed",
+      transaction: {
+        uuid: "4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94",
+        reference: "c97fae8b-9b7f-4192-9f72-6f0859d33e67",
+        status: "completed",
+      },
+    });
+    const sig = crypto.createHmac("sha256", secret).update(`${ts}.${rawBody}`, "utf8").digest("hex");
+
+    // Official MarzPay headers
+    const headers = new Headers({
+      "X-MarzPay-Timestamp": ts,
+      "X-MarzPay-Signature": `t=${ts},v1=${sig}`,
+    });
+    const okRes = verifyMarzPayWebhookSignature(rawBody, headers, { MARZPAY_WEBHOOK_SECRET: secret });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) expect(okRes.verified).toBe(true);
+
+    // Works even if only X-MarzPay-Signature carries t=...,v1=...
+    const sigOnlyHeaders = new Headers({ "X-MarzPay-Signature": `t=${ts},v1=${sig}` });
+    const okSigOnly = verifyMarzPayWebhookSignature(rawBody, sigOnlyHeaders, { MARZPAY_WEBHOOK_SECRET: secret });
+    expect(okSigOnly.ok).toBe(true);
+
+    // Rejects tampered v1 when MARZPAY_WEBHOOK_SECRET is configured
+    const badHeaders = new Headers({
+      "X-MarzPay-Timestamp": ts,
+      "X-MarzPay-Signature": `t=${ts},v1=${"0".repeat(64)}`,
+    });
+    expect(verifyMarzPayWebhookSignature(rawBody, badHeaders, { MARZPAY_WEBHOOK_SECRET: secret }).ok).toBe(false);
+
+    // When MARZPAY_WEBHOOK_SECRET is unset (only MARZPAY_API_SECRET set), does NOT 401 on whsec-signed webhook;
+    // returns verified: false so settlement re-verifies directly with MarzPay REST API.
+    const unconfiguredRes = verifyMarzPayWebhookSignature(rawBody, headers, {
+      MARZPAY_API_SECRET: "different-api-secret",
+    });
+    expect(unconfiguredRes.ok).toBe(true);
+    if (unconfiguredRes.ok) expect(unconfiguredRes.verified).toBe(false);
+  });
+
+  it("parses direct callback, dashboard-wrapped webhook, and guards against empty success envelopes", async () => {
+    const { parseMarzCollectionPayload } = await import("./marzpay.server");
+
+    const directCallback = {
+      event_type: "collection.completed",
+      transaction: {
+        uuid: "4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94",
+        reference: "c97fae8b-9b7f-4192-9f72-6f0859d33e67",
+        status: "completed",
+        amount: { formatted: "10,000.00", raw: 10000, currency: "UGX" },
+      },
+      collection: {
+        provider: "mtn",
+        phone_number: "+256712345678",
+        amount: { formatted: "10,000.00", raw: 10000, currency: "UGX" },
+        provider_transaction_id: "148769164724",
+      },
+    };
+    const p1 = parseMarzCollectionPayload(directCallback);
+    expect(p1.status).toBe("completed");
+    expect(p1.reference).toBe("c97fae8b-9b7f-4192-9f72-6f0859d33e67");
+    expect(p1.uuid).toBe("4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94");
+    expect(p1.amount).toBe(10000);
+    expect(p1.currency).toBe("UGX");
+    expect(p1.providerReference).toBe("148769164724");
+
+    // Dashboard-registered webhook wraps payload under `data`
+    const dashboardWebhook = {
+      event_type: "collection.completed",
+      webhook_id: 123,
+      business_id: 456,
+      data: directCallback,
+    };
+    const p2 = parseMarzCollectionPayload(dashboardWebhook);
+    expect(p2.status).toBe("completed");
+    expect(p2.reference).toBe("c97fae8b-9b7f-4192-9f72-6f0859d33e67");
+    expect(p2.amount).toBe(10000);
+    expect(p2.providerReference).toBe("148769164724");
+
+    // Empty outer envelope { status: "success", data: {} } MUST NOT be mistaken for a paid transaction
+    const emptyEnvelope = parseMarzCollectionPayload({ status: "success", data: {} });
+    expect(emptyEnvelope.status).toBeUndefined();
+    expect(Number.isNaN(emptyEnvelope.amount)).toBe(true);
+  });
+
+  it("falls back to GET /transactions/{uuid} when GET /collect-money/{uuid} is still processing or omits amount", async () => {
+    const { marzGetCollection } = await import("./marzpay.server");
+    process.env["MARZPAY_API_KEY"] = "test-key";
+    process.env["MARZPAY_API_SECRET"] = "test-secret";
+
+    const calledUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        calledUrls.push(u);
+        if (u.includes("/collect-money/")) {
+          return new Response(
+            JSON.stringify({
+              status: "success",
+              data: {
+                transaction: {
+                  uuid: "4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94",
+                  reference: "c97fae8b-9b7f-4192-9f72-6f0859d33e67",
+                  status: "processing",
+                  provider_reference: null,
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        // GET /transactions/{uuid} returns callback-shaped body per MarzPay spec
+        return new Response(
+          JSON.stringify({
+            event_type: "collection.completed",
+            transaction: {
+              uuid: "4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94",
+              reference: "c97fae8b-9b7f-4192-9f72-6f0859d33e67",
+              status: "completed",
+              amount: { formatted: "5,000.00", raw: 5000, currency: "UGX" },
+            },
+            collection: {
+              amount: { formatted: "5,000.00", raw: 5000, currency: "UGX" },
+              provider_transaction_id: "MTN-99887766",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const result = await marzGetCollection("4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94");
+    expect(calledUrls.some((u) => u.includes("/collect-money/4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94"))).toBe(true);
+    expect(calledUrls.some((u) => u.includes("/transactions/4e7fb3fa-c13a-4b05-8acd-cf60ff68cb94"))).toBe(true);
+    expect(result.status).toBe("completed");
+    expect(result.amount).toBe(5000);
+    expect(result.currency).toBe("UGX");
+    expect(result.providerReference).toBe("MTN-99887766");
+  });
 });

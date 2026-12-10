@@ -508,7 +508,16 @@ export const adminReconcilePaymentsFn = createServerFn({ method: "POST" })
       actor,
       action: "admin.payments.reconcile",
       targetType: "payment",
-      metadata: result,
+      metadata: {
+        checkedPending: result.checkedPending,
+        settledSuccessful: result.settledSuccessful,
+        markedFailed: result.markedFailed,
+        stillPending: result.stillPending,
+        subscriptionsActivated: result.subscriptionsActivated,
+        subscriptionsRepaired: result.subscriptionsRepaired,
+        failedChecks: result.errors,
+        marzpayConfigured: result.marzpayConfigured,
+      },
     });
 
     return result;
@@ -528,7 +537,7 @@ export const adminVerifyPaymentFn = createServerFn({ method: "POST" })
     const actor = await requireAdminAccess(context);
     const { settlePaymentDetailed } = await import("./payment-settle.server");
 
-    const result = await settlePaymentDetailed(data.paymentId);
+    const result = await settlePaymentDetailed(data.paymentId, { forceRecheckFailed: true });
 
     await logAdminAction({
       actor,

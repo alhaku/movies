@@ -200,8 +200,6 @@ export function logSecurityEvent(input: SecurityLogInput): StructuredSecurityEve
       console.error(serialized);
     } else if (entry.severity === "warn") {
       console.warn(serialized);
-    } else {
-      console.info(serialized);
     }
   }
 

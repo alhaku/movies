@@ -3,7 +3,11 @@
 import type { Json } from "@/integrations/supabase/types";
 import { invalidatePreviewGateCache } from "./access.server";
 import { adminStatsCache } from "./cache.server";
-import { marzGetCollection, marzpayConfigured } from "./marzpay.server";
+import {
+  marzFindTransactionByReference,
+  marzGetCollection,
+  marzpayConfigured,
+} from "./marzpay.server";
 import { logSecurityEvent } from "./security-log.server";
 import { computeSubscriptionPeriod, mapMarzPayStatus } from "./subscription-rules";
 
@@ -186,14 +190,32 @@ export async function ensureSubscriptionForConfirmedPayment(
   return { created: true, subscriptionId: insertedSub?.id ?? null };
 }
 
+export type SettlePaymentOptions = {
+  /**
+   * Optional parsed webhook payload that has ALREADY passed cryptographic HMAC-SHA256
+   * verification against `MARZPAY_WEBHOOK_SECRET`. Never pass unverified payloads here.
+   */
+  verifiedWebhook?: import("./marzpay.server").ParsedMarzCollectionStatus | null;
+  /**
+   * When true, allows re-checking a previously `"failed"` payment against MarzPay
+   * (e.g. to recover payments falsely marked failed by an earlier parsing bug).
+   */
+  forceRecheckFailed?: boolean;
+};
+
 /**
  * Settles a single payment and returns a detailed outcome.
  * - If already `"successful"` or `"completed"`, verifies & repairs any missing subscription row.
- * - If `"pending"` with a `provider_uuid`, queries MarzPay, validates reference/amount/currency,
- *   flips status atomically, and activates the user's subscription.
+ * - If `"pending"` (or `"failed"` with `forceRecheckFailed`), queries MarzPay (`GET /collect-money/{uuid}`
+ *   with `GET /transactions/{uuid}` and `GET /transactions?reference=...` fallback), validates
+ *   reference/amount/currency, flips status atomically, and activates the user's subscription.
+ * - If a cryptographically verified webhook payload is provided and MarzPay's status endpoint
+ *   briefly lags or omits amount, uses the verified webhook fields while enforcing identical
+ *   reference, exact amount, and currency checks.
  */
 export async function settlePaymentDetailed(
   paymentId: string,
+  options?: SettlePaymentOptions,
 ): Promise<SettlePaymentDetailedResult> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: rawPayment, error } = await supabaseAdmin
@@ -205,6 +227,7 @@ export async function settlePaymentDetailed(
 
   const payment = rawPayment as unknown as PaymentWithPlan;
   const previousStatus = payment.status;
+  const verifiedWebhook = options?.verifiedWebhook ?? null;
 
   // Self-heal: if a payment was already confirmed earlier but its subscription insert failed,
   // repair the missing subscription now without ever double-granting.
@@ -226,7 +249,10 @@ export async function settlePaymentDetailed(
     };
   }
 
-  if (payment.status !== "pending" || !payment.provider_uuid) {
+  const canCheckStatus =
+    payment.status === "pending" || (payment.status === "failed" && options?.forceRecheckFailed === true);
+  let effectiveUuid = payment.provider_uuid || verifiedWebhook?.uuid || null;
+  if (!canCheckStatus) {
     return {
       paymentId: payment.id,
       previousStatus,
@@ -237,8 +263,88 @@ export async function settlePaymentDetailed(
     };
   }
 
-  const remote = await marzGetCollection(payment.provider_uuid);
-  const status = mapMarzPayStatus(remote.status);
+  let remote: {
+    status: string | undefined;
+    reference: string | undefined;
+    amount: number;
+    currency: string | null;
+    providerReference: string | undefined;
+    raw: Json;
+  } | null = null;
+
+  if (effectiveUuid) {
+    try {
+      const apiRemote = await marzGetCollection(effectiveUuid);
+      remote = {
+        status: apiRemote.status,
+        reference: apiRemote.reference,
+        amount: apiRemote.amount,
+        currency: apiRemote.currency,
+        providerReference: apiRemote.providerReference,
+        raw: apiRemote.raw,
+      };
+    } catch (apiErr) {
+      if (!verifiedWebhook) {
+        throw apiErr;
+      }
+      // API temporarily failed, but we have an HMAC-verified webhook payload from MarzPay
+      remote = null;
+    }
+  } else if (payment.reference && marzpayConfigured()) {
+    const foundByRef = await marzFindTransactionByReference(payment.reference);
+    if (foundByRef) {
+      if (foundByRef.uuid) effectiveUuid = foundByRef.uuid;
+      remote = {
+        status: foundByRef.status,
+        reference: foundByRef.reference,
+        amount: foundByRef.amount,
+        currency: foundByRef.currency,
+        providerReference: foundByRef.providerReference,
+        raw: foundByRef.raw,
+      };
+    }
+  }
+
+  // Merge HMAC-verified webhook fields if API is lagging ("pending") or omitted amount/providerReference
+  const apiStatus = remote ? mapMarzPayStatus(remote.status) : "pending";
+  const webhookStatus = verifiedWebhook ? mapMarzPayStatus(verifiedWebhook.status) : "pending";
+  const effectiveRemote =
+    remote && (apiStatus !== "pending" || webhookStatus === "pending")
+      ? {
+          status: remote.status,
+          reference: remote.reference ?? verifiedWebhook?.reference,
+          amount: Number.isFinite(remote.amount)
+            ? remote.amount
+            : (verifiedWebhook?.amount ?? NaN),
+          currency: remote.currency ?? verifiedWebhook?.currency ?? null,
+          providerReference: remote.providerReference ?? verifiedWebhook?.providerReference,
+          raw: remote.raw,
+        }
+      : verifiedWebhook
+        ? {
+            status: verifiedWebhook.status,
+            reference: verifiedWebhook.reference ?? remote?.reference,
+            amount: Number.isFinite(verifiedWebhook.amount)
+              ? verifiedWebhook.amount
+              : (remote?.amount ?? NaN),
+            currency: verifiedWebhook.currency ?? remote?.currency ?? null,
+            providerReference: verifiedWebhook.providerReference ?? remote?.providerReference,
+            raw: verifiedWebhook.raw,
+          }
+        : null;
+
+  if (!effectiveRemote) {
+    return {
+      paymentId: payment.id,
+      previousStatus,
+      status: "pending",
+      subscriptionActivated: false,
+      subscriptionRepaired: false,
+      failureReason: null,
+    };
+  }
+
+  const status = mapMarzPayStatus(effectiveRemote.status);
   if (status === "pending") {
     return {
       paymentId: payment.id,
@@ -250,14 +356,14 @@ export async function settlePaymentDetailed(
     };
   }
 
-  const mergedRaw = preservePromoMeta(payment.raw, remote.raw);
+  const mergedRaw = preservePromoMeta(payment.raw, effectiveRemote.raw);
 
   if (status === "successful") {
     // 1. Validate transaction reference against our expected order record
     if (
-      remote.reference &&
+      effectiveRemote.reference &&
       payment.reference &&
-      remote.reference.trim().toLowerCase() !== payment.reference.trim().toLowerCase()
+      effectiveRemote.reference.trim().toLowerCase() !== payment.reference.trim().toLowerCase()
     ) {
       logSecurityEvent({
         event: "payment.reference_mismatch",
@@ -275,7 +381,7 @@ export async function settlePaymentDetailed(
           updated_at: new Date().toISOString(),
         })
         .eq("id", payment.id)
-        .eq("status", "pending");
+        .eq("status", previousStatus);
       return {
         paymentId: payment.id,
         previousStatus,
@@ -286,10 +392,30 @@ export async function settlePaymentDetailed(
       };
     }
 
-    // 2. Validate exact payment amount (must be finite and match expected plan/discounted amount)
+    // 2. Validate exact payment amount.
+    //    - If provider returned a finite amount that does NOT match expectedAmount -> fail closed.
+    //    - If provider omitted the amount field entirely (NaN), keep pending & retry rather than
+    //      permanently failing a real paid collection.
     const expectedAmount = Math.round(Number(payment.amount_ugx));
-    const receivedAmount = Math.round(Number(remote.amount));
-    if (!Number.isFinite(remote.amount) || receivedAmount !== expectedAmount) {
+    if (!Number.isFinite(effectiveRemote.amount)) {
+      logSecurityEvent({
+        event: "payment.verification_failed",
+        severity: "warn",
+        userId: payment.user_id,
+        reason: "Provider completed response omitted numeric amount; keeping payment pending for retry",
+        details: { paymentId: payment.id, expectedAmount },
+      });
+      return {
+        paymentId: payment.id,
+        previousStatus,
+        status: "pending",
+        subscriptionActivated: false,
+        subscriptionRepaired: false,
+        failureReason: null,
+      };
+    }
+    const receivedAmount = Math.round(Number(effectiveRemote.amount));
+    if (receivedAmount !== expectedAmount) {
       logSecurityEvent({
         event: "payment.amount_mismatch",
         severity: "critical",
@@ -298,37 +424,38 @@ export async function settlePaymentDetailed(
         details: {
           paymentId: payment.id,
           expectedAmount,
-          receivedAmount: Number.isFinite(receivedAmount) ? receivedAmount : null,
+          receivedAmount,
         },
       });
+      const mismatchReason = `Amount mismatch (expected UGX ${expectedAmount.toLocaleString("en-US")}, received UGX ${receivedAmount.toLocaleString("en-US")})`;
       await supabaseAdmin
         .from("payments")
         .update({
           status: "failed",
-          failure_reason: "Amount mismatch",
+          failure_reason: mismatchReason,
           raw: mergedRaw,
           updated_at: new Date().toISOString(),
         })
         .eq("id", payment.id)
-        .eq("status", "pending");
+        .eq("status", previousStatus);
       return {
         paymentId: payment.id,
         previousStatus,
         status: "failed",
         subscriptionActivated: false,
         subscriptionRepaired: false,
-        failureReason: "Amount mismatch",
+        failureReason: mismatchReason,
       };
     }
 
     // 3. Validate currency matches UGX whenever reported by the provider
-    if (remote.currency && remote.currency.toUpperCase() !== EXPECTED_CURRENCY) {
+    if (effectiveRemote.currency && effectiveRemote.currency.toUpperCase() !== EXPECTED_CURRENCY) {
       logSecurityEvent({
         event: "payment.currency_mismatch",
         severity: "critical",
         userId: payment.user_id,
         reason: "Provider currency does not match expected UGX currency",
-        details: { paymentId: payment.id, receivedCurrency: remote.currency },
+        details: { paymentId: payment.id, receivedCurrency: effectiveRemote.currency },
       });
       await supabaseAdmin
         .from("payments")
@@ -339,7 +466,7 @@ export async function settlePaymentDetailed(
           updated_at: new Date().toISOString(),
         })
         .eq("id", payment.id)
-        .eq("status", "pending");
+        .eq("status", previousStatus);
       return {
         paymentId: payment.id,
         previousStatus,
@@ -351,21 +478,26 @@ export async function settlePaymentDetailed(
     }
   }
 
-  const failureReason = status === "failed" ? `MarzPay status: ${remote.status}` : null;
+  const failureReason = status === "failed" ? `MarzPay status: ${effectiveRemote.status}` : null;
 
-  // Only the request that flips pending -> final proceeds (idempotent under concurrent webhooks/polls).
-  const { data: flipped } = await supabaseAdmin
+  // Only the request that flips previousStatus -> final proceeds (idempotent under concurrent webhooks/polls).
+  const { data: flipped, error: flipError } = await supabaseAdmin
     .from("payments")
     .update({
       status,
-      provider_reference: remote.providerReference ?? payment.provider_reference,
+      provider_uuid: effectiveUuid ?? payment.provider_uuid,
+      provider_reference: effectiveRemote.providerReference ?? payment.provider_reference,
       failure_reason: failureReason,
       raw: mergedRaw,
       updated_at: new Date().toISOString(),
     })
     .eq("id", payment.id)
-    .eq("status", "pending")
+    .eq("status", previousStatus)
     .select("id");
+
+  if (flipError) {
+    throw new Error(`Could not persist payment status: ${flipError.message}`);
+  }
 
   if (!flipped?.length) {
     // Another worker flipped it concurrently; if it succeeded, still ensure subscription exists
@@ -395,7 +527,7 @@ export async function settlePaymentDetailed(
       event: "payment.verification_failed",
       severity: "warn",
       userId: payment.user_id,
-      reason: `Provider reported failed status: ${String(remote.status ?? "failed")}`,
+      reason: `Provider reported failed status: ${String(effectiveRemote.status ?? "failed")}`,
       details: { paymentId: payment.id },
     });
     return {
@@ -427,8 +559,8 @@ export async function settlePaymentDetailed(
 }
 
 /** Backwards-compatible wrapper returning the resolved payment status string. */
-export async function settlePayment(paymentId: string): Promise<string> {
-  const result = await settlePaymentDetailed(paymentId);
+export async function settlePayment(paymentId: string, options?: SettlePaymentOptions): Promise<string> {
+  const result = await settlePaymentDetailed(paymentId, options);
   return result.status;
 }
 
@@ -513,7 +645,6 @@ export async function reconcilePayments(options?: {
     .from("payments")
     .select("id")
     .eq("status", "pending")
-    .not("provider_uuid", "is", null)
     .gte("created_at", cutoffIso)
     .order("created_at", { ascending: false })
     .limit(limit);
@@ -522,14 +653,38 @@ export async function reconcilePayments(options?: {
     pendingQuery = pendingQuery.eq("user_id", options.userId);
   }
 
-  const { data: pendingRows } = await pendingQuery;
-  const pendingIds = (pendingRows ?? []).map((r) => r.id);
-  summary.checkedPending = pendingIds.length;
+  // Also re-check recent failed payments caused by the earlier MarzPay amount-parsing bug
+  let recoverableFailedQuery = supabaseAdmin
+    .from("payments")
+    .select("id")
+    .eq("status", "failed")
+    .eq("failure_reason", "Amount mismatch")
+    .gte("created_at", cutoffIso)
+    .order("created_at", { ascending: false })
+    .limit(Math.min(limit, 30));
+
+  if (options?.userId) {
+    recoverableFailedQuery = recoverableFailedQuery.eq("user_id", options.userId);
+  }
+
+  const [{ data: pendingRows }, { data: recoverableRows }] = await Promise.all([
+    pendingQuery,
+    recoverableFailedQuery,
+  ]);
+  const pendingTargets: Array<{ id: string; forceRecheckFailed: boolean }> = [
+    ...(pendingRows ?? []).map((r) => ({ id: r.id, forceRecheckFailed: false })),
+    ...(recoverableRows ?? []).map((r) => ({ id: r.id, forceRecheckFailed: true })),
+  ];
+  summary.checkedPending = pendingTargets.length;
 
   const CONCURRENCY = 4;
-  for (let i = 0; i < pendingIds.length; i += CONCURRENCY) {
-    const batch = pendingIds.slice(i, i + CONCURRENCY);
-    const results = await Promise.allSettled(batch.map((id) => settlePaymentDetailed(id)));
+  for (let i = 0; i < pendingTargets.length; i += CONCURRENCY) {
+    const batch = pendingTargets.slice(i, i + CONCURRENCY);
+    const results = await Promise.allSettled(
+      batch.map((t) =>
+        settlePaymentDetailed(t.id, t.forceRecheckFailed ? { forceRecheckFailed: true } : undefined),
+      ),
+    );
     for (const settled of results) {
       if (settled.status === "rejected") {
         summary.errors += 1;

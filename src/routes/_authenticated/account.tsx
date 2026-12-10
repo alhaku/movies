@@ -1,8 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, Ticket, User } from "lucide-react";
+import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, RefreshCw, Ticket, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
@@ -16,6 +16,7 @@ import { isSubscriptionActive, normaliseUgPhone, remainingDays } from "@/lib/sub
 import { formatRemainingPromoTime, getSubscriptionStateLabel } from "@/lib/promo-rules";
 import { useServerFn } from "@tanstack/react-start";
 import { cancelSubscription } from "@/lib/subscription.functions";
+import { reconcileMyPendingPayments } from "@/lib/payments.functions";
 import { getMyPromoStatusFn } from "@/lib/promo.functions";
 import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
 import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
@@ -107,6 +108,52 @@ function Account() {
     queryKey: ["payments", userId],
     queryFn: async () => (await supabase.from("payments").select("*, subscription_plans(name)").eq("user_id", userId).order("created_at", { ascending: false })).data ?? [],
   });
+  const reconcileMyPaymentsFn = useServerFn(reconcileMyPendingPayments);
+  const autoReconciledRef = useRef(false);
+  const syncPayments = useMutation({
+    mutationFn: () => reconcileMyPaymentsFn(),
+    onSuccess: (res) => {
+      if (res.settledSuccessful > 0 || res.subscriptionsActivated > 0 || res.markedFailed > 0) {
+        void qc.invalidateQueries({ queryKey: ["payments"] });
+        void qc.invalidateQueries({ queryKey: ["subscription"] });
+        void qc.invalidateQueries({ queryKey: ["promo-status"] });
+        void qc.invalidateQueries({ queryKey: ["viewing-access"] });
+        void qc.invalidateQueries({ queryKey: ["stream"] });
+        void qc.invalidateQueries({ queryKey: ["stream-ep"] });
+      }
+      if (res.subscriptionsActivated > 0 || res.settledSuccessful > 0) {
+        toast.success("Payment confirmed! Your subscription is now active.");
+      } else if (res.checkedPending > 0) {
+        toast.info("Payment is still pending confirmation from Mobile Money.");
+      } else {
+        toast.info("All payments are up to date.");
+      }
+    },
+    onError: (e: Error) => toast.error(e.message || "Could not check payment status"),
+  });
+
+  const hasPendingPayment = (payments.data ?? []).some((p) => p.status === "pending");
+  useEffect(() => {
+    if (!hasPendingPayment || autoReconciledRef.current) return;
+    autoReconciledRef.current = true;
+    void reconcileMyPaymentsFn()
+      .then((res) => {
+        if (res.settledSuccessful > 0 || res.subscriptionsActivated > 0 || res.markedFailed > 0) {
+          void qc.invalidateQueries({ queryKey: ["payments"] });
+          void qc.invalidateQueries({ queryKey: ["subscription"] });
+          void qc.invalidateQueries({ queryKey: ["promo-status"] });
+          void qc.invalidateQueries({ queryKey: ["viewing-access"] });
+          void qc.invalidateQueries({ queryKey: ["stream"] });
+          void qc.invalidateQueries({ queryKey: ["stream-ep"] });
+        }
+        if (res.subscriptionsActivated > 0 || res.settledSuccessful > 0) {
+          toast.success("Your pending payment was confirmed and your subscription is now active!");
+        }
+      })
+      .catch(() => {
+        // Silent background check; user can still click Verify manually
+      });
+  }, [hasPendingPayment, reconcileMyPaymentsFn, qc]);
   const history = useQuery({
     queryKey: ["history", userId],
     enabled: !HIDE_ALL_PUBLIC_CATALOG,
@@ -543,22 +590,41 @@ function Account() {
 
         <TabsContent value="payments">
           {(payments.data ?? []).length === 0 ? <Empty text="No payments yet." /> : (
-            <div className="overflow-x-auto rounded-xl border border-border">
-              <table className="w-full min-w-[580px] text-sm">
-                <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Plan</th><th className="p-3">Amount</th><th className="p-3">Phone</th><th className="p-3">Reference</th><th className="p-3">Status</th></tr></thead>
-                <tbody>
-                  {payments.data!.map((p) => (
-                    <tr key={p.id} className="border-t border-border">
-                      <td className="whitespace-nowrap p-3">{formatDateTime(p.created_at)}</td>
-                      <td className="whitespace-nowrap p-3">{(p.subscription_plans as { name: string } | null)?.name}</td>
-                      <td className="whitespace-nowrap p-3">{formatUGX(p.amount_ugx)}</td>
-                      <td className="whitespace-nowrap p-3">{p.phone}</td>
-                      <td className="p-3 font-mono text-xs">{p.reference.slice(0, 8)}</td>
-                      <td className="p-3"><StatusBadge status={p.status} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="space-y-3">
+              {hasPendingPayment && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3 text-sm">
+                  <span>
+                    Have you already approved a Mobile Money prompt on your phone? Click to check status now.
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={syncPayments.isPending}
+                    onClick={() => syncPayments.mutate()}
+                  >
+                    <RefreshCw className={`size-3.5 ${syncPayments.isPending ? "animate-spin" : ""}`} />
+                    {syncPayments.isPending ? "Checking…" : "Check payment status"}
+                  </Button>
+                </div>
+              )}
+              <div className="overflow-x-auto rounded-xl border border-border">
+                <table className="w-full min-w-[580px] text-sm">
+                  <thead className="bg-surface text-left text-muted-foreground"><tr><th className="p-3">Date</th><th className="p-3">Plan</th><th className="p-3">Amount</th><th className="p-3">Phone</th><th className="p-3">Reference</th><th className="p-3">Status</th></tr></thead>
+                  <tbody>
+                    {payments.data!.map((p) => (
+                      <tr key={p.id} className="border-t border-border">
+                        <td className="whitespace-nowrap p-3">{formatDateTime(p.created_at)}</td>
+                        <td className="whitespace-nowrap p-3">{(p.subscription_plans as { name: string } | null)?.name}</td>
+                        <td className="whitespace-nowrap p-3">{formatUGX(p.amount_ugx)}</td>
+                        <td className="whitespace-nowrap p-3">{p.phone}</td>
+                        <td className="p-3 font-mono text-xs">{p.reference.slice(0, 8)}</td>
+                        <td className="p-3"><StatusBadge status={p.status} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </TabsContent>

@@ -102,17 +102,15 @@ const PaymentRow = memo(function PaymentRow({
           </Button>
         ) : (
           <div className="flex items-center gap-1.5">
-            {p.status === "pending" && p.provider_uuid && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isVerifying || isApproving}
-                onClick={() => onVerify(p.id)}
-              >
-                <RefreshCw className={`size-3.5 ${isVerifying ? "animate-spin" : ""}`} />
-                {isVerifying ? "Checking…" : "Verify"}
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isVerifying || isApproving}
+              onClick={() => onVerify(p.id)}
+            >
+              <RefreshCw className={`size-3.5 ${isVerifying ? "animate-spin" : ""}`} />
+              {isVerifying ? "Checking…" : "Verify"}
+            </Button>
             <Button
               size="sm"
               variant="secondary"

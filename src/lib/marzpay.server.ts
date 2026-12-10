@@ -3,7 +3,19 @@ import crypto from "node:crypto";
 import type { Json } from "@/integrations/supabase/types";
 import { getServerEnv } from "./env.server";
 
-const BASE = "https://wallet.wearemarz.com/api/v1";
+const DEFAULT_BASE = "https://wallet.wearemarz.com/api/v1";
+
+function marzpayBaseUrl(env: Record<string, string | undefined> = process.env): string {
+  const configured = getServerEnv("MARZPAY_API_BASE", env);
+  if (!configured) return DEFAULT_BASE;
+  try {
+    const parsed = new URL(configured);
+    if (parsed.protocol !== "https:") return DEFAULT_BASE;
+    return configured.replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_BASE;
+  }
+}
 
 export class MarzPayError extends Error {
   readonly status: number;
@@ -58,11 +70,55 @@ function safeHexOrBase64Equal(receivedRaw: string, expectedHex: string): boolean
 }
 
 /**
- * Cryptographically verifies an incoming MarzPay webhook HMAC-SHA256 signature and optional
- * replay-prevention timestamp header.
+ * Parses MarzPay's official `X-MarzPay-Signature: t={timestamp},v1={hmac_sha256_hex}`
+ * header format as well as legacy raw hex / `sha256=<hex>` values.
+ */
+function parseMarzPaySignatureHeader(headerValue: string): {
+  embeddedTimestamp: string | null;
+  v1Signatures: string[];
+  rawCandidate: string;
+} {
+  const trimmed = headerValue.trim();
+  let embeddedTimestamp: string | null = null;
+  const v1Signatures: string[] = [];
+
+  if (trimmed.includes("=")) {
+    for (const part of trimmed.split(",")) {
+      const idx = part.indexOf("=");
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim().toLowerCase();
+      const v = part.slice(idx + 1).trim();
+      if (!v) continue;
+      if (k === "t" && !embeddedTimestamp) {
+        embeddedTimestamp = v;
+      } else if (k === "v1" || k === "sha256") {
+        v1Signatures.push(v);
+      }
+    }
+  }
+
+  return {
+    embeddedTimestamp,
+    v1Signatures,
+    rawCandidate: trimmed,
+  };
+}
+
+/**
+ * Cryptographically verifies an incoming MarzPay webhook HMAC-SHA256 signature and replay
+ * timestamp window.
+ *
+ * Official MarzPay format:
+ *   - `X-MarzPay-Timestamp`: Unix seconds
+ *   - `X-MarzPay-Signature`: `t={timestamp},v1={hmac_sha256_hex}`
+ *   - Signed string: `{timestamp}.{raw_json_body}`
+ *
+ * Behavior:
  * - When `MARZPAY_WEBHOOK_SECRET` is configured, a valid signature is strictly required.
- * - When `MARZPAY_WEBHOOK_SECRET` is unset, any supplied signature is still verified against
- *   `MARZPAY_API_SECRET` if present; otherwise settlement still re-verifies authoritatively via MarzPay API.
+ * - When `MARZPAY_WEBHOOK_SECRET` is NOT configured, we never reject a webhook with 401
+ *   against the unrelated `MARZPAY_API_SECRET` (since MarzPay signs webhooks with its own
+ *   `whsec_...` dashboard secret). Instead, we return `{ ok: true, verified: false }` so the
+ *   handler authoritatively re-verifies the transaction via MarzPay's REST API before settling.
  */
 export function verifyMarzPayWebhookSignature(
   rawBody: string,
@@ -70,8 +126,6 @@ export function verifyMarzPayWebhookSignature(
   env: Record<string, string | undefined> = process.env,
 ): WebhookSignatureResult {
   const explicitSecret = getServerEnv("MARZPAY_WEBHOOK_SECRET", env);
-  const fallbackSecret = getServerEnv("MARZPAY_API_SECRET", env);
-  const signingSecret = explicitSecret || fallbackSecret;
 
   const signatureHeader =
     headers.get("x-marzpay-signature") ??
@@ -83,41 +137,49 @@ export function verifyMarzPayWebhookSignature(
   const eventIdHeader =
     headers.get("x-marzpay-event-id") ?? headers.get("x-webhook-id") ?? headers.get("idempotency-key");
 
-  if (!explicitSecret && !signatureHeader) {
-    // Allow fallback server-to-server re-verification mode only when explicit webhook secret isn't set
+  if (!explicitSecret) {
+    // No explicit MARZPAY_WEBHOOK_SECRET configured on server: defer trust to authoritative
+    // server-to-server MarzPay API re-verification during settlement.
     return { ok: true, verified: false, eventKeyHint: eventIdHeader?.trim() || null };
-  }
-
-  if (!signingSecret) {
-    return { ok: false, reason: "Webhook signing secret is not configured." };
   }
 
   if (!signatureHeader.trim()) {
     return { ok: false, reason: "Missing webhook signature header." };
   }
 
-  if (timestampHeader.trim()) {
-    const tsSec = Number.parseInt(timestampHeader.trim(), 10);
+  const parsedSig = parseMarzPaySignatureHeader(signatureHeader);
+  const effectiveTimestamp = timestampHeader.trim() || parsedSig.embeddedTimestamp || "";
+
+  if (effectiveTimestamp) {
+    const tsSec = Number.parseInt(effectiveTimestamp, 10);
     const nowSec = Math.floor(Date.now() / 1000);
     if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > WEBHOOK_TIMESTAMP_SKEW_SECONDS) {
       return { ok: false, reason: "Webhook timestamp outside allowed replay window." };
     }
   }
 
-  const directExpected = crypto.createHmac("sha256", signingSecret).update(rawBody, "utf8").digest("hex");
-  if (safeHexOrBase64Equal(signatureHeader, directExpected)) {
-    return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
-  }
+  const candidates =
+    parsedSig.v1Signatures.length > 0 ? parsedSig.v1Signatures : [parsedSig.rawCandidate];
 
-  if (timestampHeader.trim()) {
-    const signedPayload = `${timestampHeader.trim()}.${rawBody}`;
+  // 1. Official MarzPay format: HMAC-SHA256(secret, `${timestamp}.${rawBody}`)
+  if (effectiveTimestamp) {
+    const signedPayload = `${effectiveTimestamp}.${rawBody}`;
     const tsExpected = crypto
-      .createHmac("sha256", signingSecret)
+      .createHmac("sha256", explicitSecret)
       .update(signedPayload, "utf8")
       .digest("hex");
-    if (safeHexOrBase64Equal(signatureHeader, tsExpected)) {
+    if (candidates.some((cand) => safeHexOrBase64Equal(cand, tsExpected))) {
       return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
     }
+  }
+
+  // 2. Legacy direct-body HMAC-SHA256(secret, rawBody)
+  const directExpected = crypto
+    .createHmac("sha256", explicitSecret)
+    .update(rawBody, "utf8")
+    .digest("hex");
+  if (candidates.some((cand) => safeHexOrBase64Equal(cand, directExpected))) {
+    return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
   }
 
   return { ok: false, reason: "Invalid webhook signature." };
@@ -263,7 +325,7 @@ function shouldRetryWithoutCallback(
 }
 
 async function postMarzCollect(payload: Record<string, unknown>) {
-  const res = await fetch(`${BASE}/collect-money`, {
+  const res = await fetch(`${marzpayBaseUrl()}/collect-money`, {
     method: "POST",
     headers: {
       Authorization: authHeader(),
@@ -292,11 +354,12 @@ export async function marzCollect(input: {
     amount,
     phone_number: input.phone.trim(),
     reference: input.reference.trim(),
-    description: input.description.trim().slice(0, 100),
+    description: input.description.trim().slice(0, 255),
     country: "UG",
   };
 
-  const safeCallback = sanitizeMarzCallbackUrl(input.callbackUrl);
+  const configuredCallback = sanitizeMarzCallbackUrl(getServerEnv("MARZPAY_CALLBACK_URL"));
+  const safeCallback = sanitizeMarzCallbackUrl(input.callbackUrl) ?? configuredCallback;
   const initialPayload = safeCallback
     ? { ...basePayload, callback_url: safeCallback }
     : basePayload;
@@ -336,53 +399,318 @@ export async function marzCollect(input: {
 
   const dataObj = (json["data"] as Record<string, unknown> | undefined) ?? {};
   const tx = (dataObj["transaction"] as Record<string, unknown> | undefined) ?? dataObj;
+  const coll = (dataObj["collection"] as Record<string, unknown> | undefined) ?? {};
   return {
     uuid: (tx["uuid"] ?? dataObj["uuid"] ?? json["uuid"]) as string | undefined,
     status: (tx["status"] ?? dataObj["status"]) as string | undefined,
-    providerReference: (tx["provider_reference"] ?? dataObj["provider_reference"]) as
-      | string
-      | undefined,
+    providerReference: (coll["provider_transaction_id"] ??
+      tx["provider_transaction_id"] ??
+      tx["provider_reference"] ??
+      dataObj["provider_reference"]) as string | undefined,
     raw: json as Json,
   };
 }
 
-/** Fetch the authoritative status of a collection from MarzPay. */
-export async function marzGetCollection(uuid: string) {
-  const res = await fetch(`${BASE}/collect-money/${encodeURIComponent(uuid)}`, {
+function asRecord(val: unknown): Record<string, unknown> | undefined {
+  return val && typeof val === "object" && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : undefined;
+}
+
+function parseMarzNumericAmount(candidate: unknown): number {
+  if (typeof candidate === "number") return Number.isFinite(candidate) ? candidate : NaN;
+  if (typeof candidate === "string") {
+    const cleaned = candidate
+      .replace(/,/g, "")
+      .replace(/^[A-Z]{3}\s+/i, "")
+      .replace(/\s+[A-Z]{3}$/i, "")
+      .trim();
+    if (!cleaned) return NaN;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  const obj = asRecord(candidate);
+  if (!obj) return NaN;
+  for (const key of ["raw", "formatted", "value"] as const) {
+    if (obj[key] !== undefined && obj[key] !== null) {
+      const num = parseMarzNumericAmount(obj[key]);
+      if (Number.isFinite(num)) return num;
+    }
+  }
+  return NaN;
+}
+
+function parseMarzCurrency(candidate: unknown): string | null {
+  if (typeof candidate === "string" && candidate.trim()) {
+    return candidate.trim().toUpperCase();
+  }
+  const obj = asRecord(candidate);
+  if (obj && typeof obj["currency"] === "string" && obj["currency"].trim()) {
+    return obj["currency"].trim().toUpperCase();
+  }
+  return null;
+}
+
+function statusFromEventType(eventType: unknown): string | undefined {
+  if (typeof eventType !== "string") return undefined;
+  const normalized = eventType.trim().toLowerCase();
+  if (normalized === "collection.completed" || normalized === "success") return "completed";
+  if (normalized === "collection.failed" || normalized === "failure") return "failed";
+  if (normalized === "collection.cancelled" || normalized === "collection.canceled") return "cancelled";
+  return undefined;
+}
+
+export type ParsedMarzCollectionStatus = {
+  status: string | undefined;
+  reference: string | undefined;
+  uuid: string | undefined;
+  amount: number;
+  currency: string | null;
+  providerReference: string | undefined;
+  raw: Json;
+};
+
+/**
+ * Parses ALL official MarzPay collection status & callback response shapes:
+ * 1. Standard envelope: `{ status: "success", data: { transaction: {...}, collection: {...} } }`
+ * 2. Direct callback / `GET /transactions/{uuid}` shape (no `data` wrapper):
+ *    `{ event_type: "collection.completed", transaction: {...}, collection: {...} }`
+ * 3. Dashboard-registered webhook wrapper:
+ *    `{ event_type: "collection.completed", webhook_id: 123, data: { event_type, transaction, collection } }`
+ *
+ * Always maps `collection.provider_transaction_id` before `transaction.provider_reference`
+ * and parses money objects via `.raw` (with formatted-string fallback).
+ */
+export function parseMarzCollectionPayload(json: Record<string, unknown>): ParsedMarzCollectionStatus {
+  const outerData = asRecord(json["data"]);
+  const hasEnvelope = Boolean(outerData);
+  // Unwrap dashboard `{ data: { transaction, collection } }` or standard `{ status, data: { transaction, collection } }`
+  const root = outerData ?? json;
+
+  const tx = asRecord(root["transaction"]) ?? root;
+  const coll = asRecord(root["collection"]) ?? asRecord(json["collection"]);
+
+  const eventType = root["event_type"] ?? json["event_type"] ?? root["event"] ?? json["event"];
+  const rawTxStatus =
+    typeof tx["status"] === "string" && tx["status"].trim() && (tx !== json || !hasEnvelope)
+      ? tx["status"].trim()
+      : typeof coll?.["status"] === "string" && coll["status"].trim()
+        ? coll["status"].trim()
+        : typeof root["status"] === "string" && root["status"].trim() && (root !== json || !hasEnvelope)
+          ? root["status"].trim()
+          : undefined;
+  const status = rawTxStatus ?? statusFromEventType(eventType);
+
+  const amountCandidates = [
+    tx["amount"],
+    coll?.["amount"],
+    root["amount"],
+  ];
+  let amount = NaN;
+  for (const cand of amountCandidates) {
+    const parsed = parseMarzNumericAmount(cand);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      amount = parsed;
+      break;
+    }
+    if (Number.isFinite(parsed) && !Number.isFinite(amount)) {
+      amount = parsed;
+    }
+  }
+
+  const currency =
+    parseMarzCurrency(tx["amount"]) ??
+    parseMarzCurrency(coll?.["amount"]) ??
+    parseMarzCurrency(tx["currency"]) ??
+    parseMarzCurrency(coll?.["currency"]) ??
+    parseMarzCurrency(root["currency"]) ??
+    null;
+
+  const providerRefCandidates = [
+    coll?.["provider_transaction_id"],
+    tx["provider_transaction_id"],
+    tx["provider_reference"],
+    coll?.["provider_reference"],
+    root["provider_transaction_id"],
+    root["provider_reference"],
+  ];
+  const providerReference = providerRefCandidates.find(
+    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  );
+
+  const reference =
+    (typeof tx["reference"] === "string" && tx["reference"].trim()) ||
+    (typeof root["reference"] === "string" && root["reference"].trim()) ||
+    undefined;
+
+  const uuid =
+    (typeof tx["uuid"] === "string" && tx["uuid"].trim()) ||
+    (typeof root["uuid"] === "string" && root["uuid"].trim()) ||
+    undefined;
+
+  return {
+    status,
+    reference,
+    uuid,
+    amount,
+    currency,
+    providerReference,
+    raw: json as Json,
+  };
+}
+
+async function fetchMarzEndpoint(path: string): Promise<{ res: Response; json: Record<string, unknown> }> {
+  const res = await fetch(`${marzpayBaseUrl()}${path}`, {
     headers: { Authorization: authHeader(), Accept: "application/json" },
   });
   const json = ((await res.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
-  if (!res.ok) {
-    const fieldErrors = extractFieldErrors(json);
-    throw new MarzPayError(formatMarzPayMessage(json, res.status, fieldErrors), {
-      status: res.status,
-      raw: json as Json,
-      fieldErrors,
-    });
-  }
-  const dataObj = (json["data"] as Record<string, unknown> | undefined) ?? {};
-  const tx = (dataObj["transaction"] as Record<string, unknown> | undefined) ?? dataObj;
-  const txAmount = tx["amount"] as { raw?: unknown; currency?: unknown } | number | string | undefined;
-  const collAmountObj = (
-    dataObj["collection"] as { amount?: { raw?: unknown; currency?: unknown }; currency?: unknown } | undefined
-  )?.amount;
-  const rawAmount =
-    typeof txAmount === "object" && txAmount !== null ? txAmount.raw : txAmount ?? collAmountObj?.raw;
-  const rawCurrency =
-    (typeof txAmount === "object" && txAmount !== null && typeof txAmount.currency === "string"
-      ? txAmount.currency
-      : null) ??
-    (typeof tx["currency"] === "string" ? tx["currency"] : null) ??
-    (typeof collAmountObj?.currency === "string" ? collAmountObj.currency : null) ??
-    (typeof dataObj["currency"] === "string" ? dataObj["currency"] : null) ??
-    null;
+  return { res, json };
+}
 
-  return {
-    status: (tx["status"] ?? dataObj["status"]) as string | undefined,
-    reference: tx["reference"] as string | undefined,
-    amount: Number(rawAmount ?? NaN),
-    currency: rawCurrency ? rawCurrency.trim().toUpperCase() : null,
-    providerReference: tx["provider_reference"] as string | undefined,
-    raw: json as Json,
+function isFinalMarzStatus(status: string | undefined): boolean {
+  const s = (status ?? "").trim().toLowerCase();
+  return [
+    "successful",
+    "success",
+    "completed",
+    "complete",
+    "paid",
+    "failed",
+    "failure",
+    "cancelled",
+    "canceled",
+    "declined",
+    "rejected",
+    "expired",
+    "reversed",
+  ].includes(s);
+}
+
+/**
+ * Fetches the authoritative status of a collection from MarzPay.
+ * Queries `GET /collect-money/{uuid}` first, and automatically falls back to
+ * `GET /transactions/{uuid}` (callback-shaped authoritative record per MarzPay spec)
+ * whenever `/collect-money/{uuid}` errors, omits amount/status, or still reports pending/processing.
+ */
+export async function marzGetCollection(uuid: string): Promise<ParsedMarzCollectionStatus> {
+  const encodedUuid = encodeURIComponent(uuid);
+  const primary = await fetchMarzEndpoint(`/collect-money/${encodedUuid}`);
+
+  let parsedPrimary: ParsedMarzCollectionStatus | null = null;
+  if (primary.res.ok && primary.json["status"] !== "error") {
+    parsedPrimary = parseMarzCollectionPayload(primary.json);
+    if (isFinalMarzStatus(parsedPrimary.status) && Number.isFinite(parsedPrimary.amount) && parsedPrimary.amount > 0) {
+      return parsedPrimary;
+    }
+  }
+
+  // Fallback to GET /transactions/{uuid} (per MarzPay spec section 9) when primary failed,
+  // is still processing/pending, or omitted amount/provider_transaction_id.
+  try {
+    const fallback = await fetchMarzEndpoint(`/transactions/${encodedUuid}`);
+    if (fallback.res.ok && fallback.json["status"] !== "error") {
+      const parsedFallback = parseMarzCollectionPayload(fallback.json);
+      if (parsedPrimary) {
+        // Prefer whichever has a final status, and merge any missing fields (amount, currency, provider_transaction_id)
+        const primaryFinal = isFinalMarzStatus(parsedPrimary.status);
+        const fallbackFinal = isFinalMarzStatus(parsedFallback.status);
+        const chosen = fallbackFinal && !primaryFinal ? parsedFallback : parsedPrimary;
+        const other = chosen === parsedFallback ? parsedPrimary : parsedFallback;
+        const mergedAmount =
+          Number.isFinite(chosen.amount) && chosen.amount > 0
+            ? chosen.amount
+            : Number.isFinite(other.amount) && other.amount > 0
+              ? other.amount
+              : Number.isFinite(chosen.amount)
+                ? chosen.amount
+                : other.amount;
+        return {
+          status: chosen.status ?? other.status,
+          reference: chosen.reference ?? other.reference,
+          uuid: chosen.uuid ?? other.uuid,
+          amount: mergedAmount,
+          currency: chosen.currency ?? other.currency,
+          providerReference: chosen.providerReference ?? other.providerReference,
+          raw: chosen.raw,
+        };
+      }
+      return parsedFallback;
+    }
+  } catch {
+    // Keep primary result/error below if /transactions/{uuid} is temporarily unreachable
+  }
+
+  if (parsedPrimary) {
+    return parsedPrimary;
+  }
+
+  const fieldErrors = extractFieldErrors(primary.json);
+  throw new MarzPayError(formatMarzPayMessage(primary.json, primary.res.status, fieldErrors), {
+    status: primary.res.status,
+    raw: primary.json as Json,
+    fieldErrors,
+  });
+}
+
+/**
+ * Looks up a collection transaction by our UUID `reference` via MarzPay's `GET /transactions`
+ * endpoint. Used when a payment row in our database is missing `provider_uuid`.
+ */
+export async function marzFindTransactionByReference(
+  reference: string,
+): Promise<ParsedMarzCollectionStatus | null> {
+  const target = reference.trim().toLowerCase();
+  if (!target) return null;
+
+  const extractList = (json: Record<string, unknown>): Record<string, unknown>[] => {
+    const dataObj = asRecord(json["data"]);
+    const candidates = [
+      dataObj?.["transactions"],
+      dataObj?.["data"],
+      json["transactions"],
+      json["data"],
+    ];
+    for (const c of candidates) {
+      if (Array.isArray(c)) {
+        return c.filter((item): item is Record<string, unknown> => Boolean(asRecord(item)));
+      }
+    }
+    return [];
   };
+
+  for (const path of [
+    `/transactions?reference=${encodeURIComponent(reference.trim())}`,
+    `/transactions?per_page=100`,
+  ]) {
+    try {
+      const { res, json } = await fetchMarzEndpoint(path);
+      if (!res.ok || json["status"] === "error") continue;
+
+      // Single-object match
+      const direct = parseMarzCollectionPayload(json);
+      if (direct.reference?.toLowerCase() === target) {
+        return direct;
+      }
+
+      // Paginated list match
+      const list = extractList(json);
+      for (const item of list) {
+        const parsed = parseMarzCollectionPayload(item);
+        if (parsed.reference?.toLowerCase() === target) {
+          if (parsed.uuid && (!isFinalMarzStatus(parsed.status) || !Number.isFinite(parsed.amount))) {
+            try {
+              return await marzGetCollection(parsed.uuid);
+            } catch {
+              return parsed;
+            }
+          }
+          return parsed;
+        }
+      }
+    } catch {
+      // Try next lookup path
+    }
+  }
+
+  return null;
 }

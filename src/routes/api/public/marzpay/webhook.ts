@@ -1,45 +1,23 @@
 import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { sanitizeServerError } from "@/lib/env.server";
 import { apiErrorResponse } from "@/lib/http-security.server";
-import { verifyMarzPayWebhookSignature } from "@/lib/marzpay.server";
+import {
+  parseMarzCollectionPayload,
+  verifyMarzPayWebhookSignature,
+} from "@/lib/marzpay.server";
 import { logSecurityEvent } from "@/lib/security-log.server";
 import { MAX_WEBHOOK_JSON_BYTES } from "@/lib/validation.server";
 
-// MarzPay callback.
-// 1. Verifies cryptographic HMAC-SHA256 signature + replay timestamp window (when MARZPAY_WEBHOOK_SECRET is configured).
-// 2. Deduplicates webhook event deliveries via idempotency keys (in-memory + DB `payment_webhook_events`).
-// 3. Never trusts payload status alone: re-verifies transaction reference, exact amount, currency,
-//    and status directly with MarzPay's API before activating any subscription.
-
-const TxRef = z
-  .object({
-    reference: z.string().max(120).optional(),
-    uuid: z.string().max(120).optional(),
-    status: z.string().max(60).optional(),
-  })
-  .partial();
-
-const Body = z
-  .object({
-    event: z.string().max(80).optional(),
-    id: z.string().max(120).optional(),
-    transaction: TxRef.optional(),
-    data: z
-      .object({
-        transaction: TxRef.optional(),
-        reference: z.string().max(120).optional(),
-        uuid: z.string().max(120).optional(),
-        status: z.string().max(60).optional(),
-      })
-      .partial()
-      .optional(),
-    reference: z.string().max(120).optional(),
-    uuid: z.string().max(120).optional(),
-    status: z.string().max(60).optional(),
-  })
-  .passthrough();
+// MarzPay callback & dashboard webhook handler.
+// Supports both official MarzPay shapes:
+//   - Direct per-request `callback_url`: `{ event_type, transaction, collection, metadata? }`
+//   - Dashboard-registered webhook:      `{ event_type, webhook_id, business_id, data: { event_type, transaction, collection } }`
+//
+// Security & reliability guarantees:
+// 1. Verifies cryptographic HMAC-SHA256 signature (`X-MarzPay-Signature: t=...,v1=...`) when MARZPAY_WEBHOOK_SECRET is configured.
+// 2. Deduplicates finalized deliveries via in-memory + DB `payment_webhook_events`, recording keys ONLY after final settlement so retries after transient errors are never dropped.
+// 3. Re-verifies transaction reference, exact amount, currency, and status via MarzPay's API (`GET /collect-money/{uuid}` + `GET /transactions/{uuid}`) before activating any subscription.
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -48,10 +26,16 @@ const REPLAY_TTL_MS = 10 * 60_000;
 const MAX_REPLAY_KEYS = 5_000;
 const seenWebhookEvents = new Map<string, number>();
 
-function checkMemoryReplay(eventKey: string): boolean {
+function isMemoryReplay(eventKey: string): boolean {
   const now = Date.now();
   const prev = seenWebhookEvents.get(eventKey);
   if (prev && prev > now) return true;
+  if (prev && prev <= now) seenWebhookEvents.delete(eventKey);
+  return false;
+}
+
+function recordMemoryReplay(eventKey: string): void {
+  const now = Date.now();
   if (seenWebhookEvents.size >= MAX_REPLAY_KEYS) {
     for (const [k, exp] of seenWebhookEvents.entries()) {
       if (exp <= now) seenWebhookEvents.delete(k);
@@ -62,7 +46,6 @@ function checkMemoryReplay(eventKey: string): boolean {
     }
   }
   seenWebhookEvents.set(eventKey, now + REPLAY_TTL_MS);
-  return false;
 }
 
 export function _resetWebhookReplayCacheForTests(): void {
@@ -98,33 +81,28 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
           return apiErrorResponse("Invalid webhook signature.", 401, "UNAUTHORIZED", request);
         }
 
-        let parsed: z.infer<typeof Body>;
+        let jsonObj: Record<string, unknown>;
         try {
-          const json: unknown = JSON.parse(rawBody);
-          parsed = Body.parse(json);
+          const parsed: unknown = JSON.parse(rawBody);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return apiErrorResponse("Malformed webhook payload.", 400, "INVALID_JSON", request);
+          }
+          jsonObj = parsed as Record<string, unknown>;
         } catch {
           return apiErrorResponse("Malformed webhook payload.", 400, "INVALID_JSON", request);
         }
 
-        const reference =
-          parsed.transaction?.reference ??
-          parsed.data?.transaction?.reference ??
-          parsed.data?.reference ??
-          parsed.reference;
-        const providerUuid =
-          parsed.transaction?.uuid ??
-          parsed.data?.transaction?.uuid ??
-          parsed.data?.uuid ??
-          parsed.uuid;
-        const reportedStatus =
-          parsed.transaction?.status ??
-          parsed.data?.transaction?.status ??
-          parsed.data?.status ??
-          parsed.status ??
-          "";
+        const parsedPayload = parseMarzCollectionPayload(jsonObj);
+        const validRef =
+          parsedPayload.reference && UUID_RE.test(parsedPayload.reference)
+            ? parsedPayload.reference
+            : null;
+        const validUuid =
+          parsedPayload.uuid && UUID_RE.test(parsedPayload.uuid)
+            ? parsedPayload.uuid
+            : null;
+        const reportedStatus = (parsedPayload.status ?? "").toLowerCase();
 
-        const validRef = reference && UUID_RE.test(reference) ? reference : null;
-        const validUuid = providerUuid && UUID_RE.test(providerUuid) ? providerUuid : null;
         if (!validRef && !validUuid) {
           return new Response(JSON.stringify({ ok: true, ignored: true }), {
             status: 200,
@@ -132,22 +110,24 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
           });
         }
 
-        // 2. Idempotency & replay guard (unique event key per delivery)
-        const eventKey =
+        // 2. Build deterministic event key (includes event status so processing -> completed never collides)
+        const rawEventId =
           sigCheck.eventKeyHint ||
-          parsed.id ||
+          (typeof jsonObj["id"] === "string" && jsonObj["id"].trim() ? jsonObj["id"].trim() : null);
+        const eventKey =
+          rawEventId ||
           crypto
             .createHash("sha256")
-            .update(`marzpay:${validRef ?? ""}:${validUuid ?? ""}:${reportedStatus.toLowerCase()}`)
+            .update(`marzpay:${validRef ?? ""}:${validUuid ?? ""}:${reportedStatus}`)
             .digest("hex");
 
-        if (checkMemoryReplay(eventKey)) {
+        if (isMemoryReplay(eventKey)) {
           logSecurityEvent({
             event: "payment.webhook_replay",
             severity: "warn",
             request,
             statusCode: 200,
-            reason: "Duplicate webhook event ignored by replay guard",
+            reason: "Duplicate finalized webhook event ignored by replay guard",
             details: { reference: validRef, providerUuid: validUuid },
           });
           return new Response(JSON.stringify({ ok: true, duplicate: true }), {
@@ -158,39 +138,11 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-        // Durable DB idempotency check (ignores table-missing error if migration pending)
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const { error: eventErr } = await (supabaseAdmin as any)
-            .from("payment_webhook_events")
-            .insert({
-              provider: "marzpay",
-              event_key: eventKey,
-              payment_reference: validRef ?? validUuid ?? "",
-            });
-          if (eventErr && eventErr.code === "23505") {
-            logSecurityEvent({
-              event: "payment.webhook_replay",
-              severity: "warn",
-              request,
-              statusCode: 200,
-              reason: "Duplicate webhook event rejected by database unique key",
-              details: { reference: validRef, providerUuid: validUuid },
-            });
-            return new Response(JSON.stringify({ ok: true, duplicate: true }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            });
-          }
-        } catch {
-          // Proceed with atomic payments.status === 'pending' flip if table is not yet migrated
-        }
-
-        let payment: { id: string; status: string } | null = null;
+        let payment: { id: string; status: string; provider_uuid: string | null } | null = null;
         if (validRef) {
           const { data } = await supabaseAdmin
             .from("payments")
-            .select("id,status")
+            .select("id,status,provider_uuid")
             .eq("reference", validRef)
             .maybeSingle();
           payment = data;
@@ -198,22 +150,60 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
         if (!payment && validUuid) {
           const { data } = await supabaseAdmin
             .from("payments")
-            .select("id,status")
+            .select("id,status,provider_uuid")
             .eq("provider_uuid", validUuid)
             .maybeSingle();
           payment = data;
         }
 
-        if (!payment || payment.status !== "pending") {
+        if (!payment) {
+          return new Response(JSON.stringify({ ok: true, ignored: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+
+        // Backfill missing provider_uuid if the initial DB write after marzCollect was interrupted
+        if (!payment.provider_uuid && validUuid) {
+          await supabaseAdmin
+            .from("payments")
+            .update({ provider_uuid: validUuid, updated_at: new Date().toISOString() })
+            .eq("id", payment.id);
+        }
+
+        // Only skip already-failed payments; always allow pending AND confirmed payments through
+        // so confirmed payments missing a subscription row are self-healed idempotently.
+        if (payment.status === "failed") {
+          recordMemoryReplay(eventKey);
           return new Response(JSON.stringify({ ok: true }), {
             status: 200,
             headers: { "content-type": "application/json" },
           });
         }
 
-        const { settlePayment } = await import("@/lib/payment-settle.server");
+        const { settlePaymentDetailed } = await import("@/lib/payment-settle.server");
         try {
-          await settlePayment(payment.id);
+          const outcome = await settlePaymentDetailed(payment.id, {
+            verifiedWebhook: sigCheck.verified ? parsedPayload : null,
+          });
+
+          // Only record replay key once the payment reached a final state (never lock out retries
+          // if MarzPay's status endpoint briefly lagged and returned pending/processing).
+          if (outcome.status === "successful" || outcome.status === "failed") {
+            recordMemoryReplay(eventKey);
+            try {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              await (supabaseAdmin as any)
+                .from("payment_webhook_events")
+                .insert({
+                  provider: "marzpay",
+                  event_key: eventKey,
+                  payment_reference: validRef ?? validUuid ?? "",
+                });
+            } catch {
+              // Ignore duplicate key or unmigrated table
+            }
+          }
         } catch (e) {
           const safeMsg = sanitizeServerError(e);
           logSecurityEvent({
@@ -226,6 +216,7 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
           });
           return apiErrorResponse("Temporary settlement error; please retry.", 500, "INTERNAL_ERROR", request);
         }
+
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
           headers: { "content-type": "application/json" },
