@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { catalogCache } from "./cache.server";
+import { readCachedStreamRef, writeCachedStreamRef } from "./stream-link-cache.server";
 import {
   MUNOWATCH_API_DISCONNECTED,
   normalizeVjLabel,
@@ -277,6 +278,18 @@ function registerItem(entry: RegisteredItem): void {
   if (merged.playingurl && (merged.kind === "movie" || merged.kind === "episode")) {
     void seedMunowatchPlayUrlCache(merged.munowatchId, merged.playingurl).catch(() => {});
   }
+  // Persist non-sensitive UUID -> MunoWatch ID index to L2 Upstash Redis so cold Vercel instances
+  // can resolve episode/movie UUIDs across serverless containers without repeating /dashboard or /serie calls.
+  void writeCachedStreamRef(merged.uuid, {
+    kind: merged.kind,
+    munowatchId: merged.munowatchId,
+    slug: merged.slug,
+    title: merged.title,
+    seriesAnchorId: merged.seriesAnchorId ?? null,
+    seriesCode: merged.seriesCode ?? null,
+    ...(typeof merged.seasonNumber === "number" ? { seasonNumber: merged.seasonNumber } : {}),
+    ...(typeof merged.episodeNumber === "number" ? { episodeNumber: merged.episodeNumber } : {}),
+  }).catch(() => {});
 }
 
 function cleanVjForCatalog(raw?: string | null): string {
@@ -384,8 +397,8 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
     seriesCode,
   });
 
-  // Also register Episode 1 so the anchor item's playingurl is cached immediately
-  if (playingurl) {
+  // Also register Episode 1 only when the dashboard item ID itself is an episode anchor (not a separate series container ID)
+  if (playingurl && seriesCode !== id) {
     registerItem({
       kind: "episode",
       uuid: munowatchEpisodeUuid(id),
@@ -565,7 +578,16 @@ export async function loadLiveMunowatchCatalog(): Promise<{
     return result;
   } catch (err) {
     catalogCache.invalidate(LIVE_DASHBOARD_CACHE_KEY);
-    console.error("[Munowatch Live] dashboard load failed:", err instanceof Error ? err.message : err);
+    if (typeof process === "undefined" || !process.env?.["VITEST"]) {
+      console.info(
+        "[Munowatch Live]",
+        JSON.stringify({
+          level: "warn",
+          stage: "dashboard",
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
     if (lastGoodLiveCatalog) {
       return { movies: lastGoodLiveCatalog.movies, series: lastGoodLiveCatalog.series };
     }
@@ -884,7 +906,20 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
       }> = [];
 
       const anchorPlay = cleanPlayingUrl(anchorDetail?.playingurl) || existingReg?.playingurl || null;
-      if (anchorPlay || anchorDetail) {
+      const apiHasEpisodes =
+        (seriesRes?.seasons?.some((s) => (s.episodes?.length ?? 0) > 0) ?? false) ||
+        (seriesRes?.episodes?.length ?? 0) > 0;
+      const apiAlreadyContainsAnchorPlay =
+        Boolean(anchorPlay) &&
+        ((seriesRes?.episodes?.some((ep) => cleanPlayingUrl(ep.playingurl) === anchorPlay) ?? false) ||
+          (seriesRes?.seasons?.some((s) =>
+            s.episodes?.some((ep) => cleanPlayingUrl(ep.playingurl) === anchorPlay),
+          ) ??
+            false));
+      const isSeparateSeriesContainer = Boolean(
+        apiHasEpisodes && (!anchorDetail || seriesCode === anchorId),
+      );
+      if ((anchorPlay || anchorDetail) && !apiAlreadyContainsAnchorPlay && !isSeparateSeriesContainer) {
         rawEpList.push({
           id: anchorId,
           title: (anchorDetail?.title ?? `${title} 1`).trim(),
@@ -989,6 +1024,25 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
         seriesCode,
       });
 
+      // Await persisting episode UUID -> MunoWatch ID mappings to L2 Redis (bounded batch)
+      // so clicking any episode routes cleanly even if Vercel routes /watch/episode/$id to a cold instance.
+      if (episodes.length > 0) {
+        await Promise.all(
+          episodes.slice(0, 60).map((ep) =>
+            writeCachedStreamRef(ep.id, {
+              kind: "episode",
+              munowatchId: ep.munowatch_id,
+              slug,
+              title: ep.title,
+              seriesAnchorId: anchorId,
+              seriesCode,
+              seasonNumber: ep.season_number,
+              episodeNumber: ep.episode_number,
+            }).catch(() => {}),
+          ),
+        );
+      }
+
       return {
         id: seriesUuid,
         slug,
@@ -1038,16 +1092,27 @@ export async function fetchLiveMunowatchEpisodeById(episodeUuidOrId: string) {
 
   const reg = getRegistry();
   let epReg = reg.byUuid.get(key) ?? null;
+  let seriesAnchorId = epReg?.seriesAnchorId ?? null;
+  let epMunowatchId = epReg?.munowatchId ?? null;
+
   if (!epReg) {
-    await loadLiveMunowatchCatalog();
-    epReg = reg.byUuid.get(key) ?? null;
+    const cachedRef = await readCachedStreamRef(key).catch(() => null);
+    if (cachedRef?.kind === "episode") {
+      seriesAnchorId = cachedRef.seriesAnchorId ?? null;
+      epMunowatchId = cachedRef.munowatchId;
+    } else {
+      await loadLiveMunowatchCatalog();
+      epReg = reg.byUuid.get(key) ?? null;
+      seriesAnchorId = epReg?.seriesAnchorId ?? null;
+      epMunowatchId = epReg?.munowatchId ?? null;
+    }
   }
 
-  if (epReg?.kind === "episode" && epReg.seriesAnchorId) {
-    const parent = await fetchLiveMunowatchSeriesBySlugOrId(epReg.seriesAnchorId);
+  if (seriesAnchorId) {
+    const parent = await fetchLiveMunowatchSeriesBySlugOrId(seriesAnchorId);
     if (parent) {
       const ep =
-        parent.episodes.find((e) => e.id === key || e.munowatch_id === epReg?.munowatchId) ??
+        parent.episodes.find((e) => e.id === key || (epMunowatchId && e.munowatch_id === epMunowatchId)) ??
         parent.episodes[0];
       if (ep) {
         return {
@@ -1071,6 +1136,8 @@ export async function fetchLiveMunowatchEpisodeById(episodeUuidOrId: string) {
 /**
  * Resolves a Munowatch numeric ID (and cached CDN `playingurl` if available) for playback
  * given a deterministic UUID, slug (`...-mw-<id>`), or episode UUID.
+ * Checks L1 in-memory registry, then L2 Upstash Redis ref index (cross-instance Vercel safe),
+ * then dashboard hydration as a cold-start fallback.
  */
 export async function lookupLiveMunowatchStreamRef(target: {
   movieId?: string | null;
@@ -1081,10 +1148,22 @@ export async function lookupLiveMunowatchStreamRef(target: {
   const reg = getRegistry();
 
   if (target.episodeId) {
-    let hit = reg.byUuid.get(target.episodeId.trim()) ?? null;
+    const cleanEpId = target.episodeId.trim();
+    let hit = reg.byUuid.get(cleanEpId) ?? null;
     if (!hit) {
+      const redisRef = await readCachedStreamRef(cleanEpId).catch(() => null);
+      if (redisRef?.kind === "episode") {
+        return {
+          kind: "episode",
+          munowatchId: redisRef.munowatchId,
+          title: redisRef.title,
+          slug: redisRef.slug,
+          playingurl: null,
+          seriesAnchorId: redisRef.seriesAnchorId ?? null,
+        };
+      }
       await loadLiveMunowatchCatalog();
-      hit = reg.byUuid.get(target.episodeId.trim()) ?? null;
+      hit = reg.byUuid.get(cleanEpId) ?? null;
     }
     if (hit && hit.kind === "episode") {
       return {
@@ -1120,6 +1199,20 @@ export async function lookupLiveMunowatchStreamRef(target: {
         title: byNum?.title ?? `Movie ${idFromSlug}`,
         slug: byNum?.slug ?? k,
         playingurl: byNum?.playingurl ?? null,
+      };
+    }
+  }
+
+  // Cross-instance L2 Redis lookup for movie UUIDs before hydrating full dashboard
+  if (target.movieId?.trim()) {
+    const redisRef = await readCachedStreamRef(target.movieId.trim()).catch(() => null);
+    if (redisRef?.kind === "movie") {
+      return {
+        kind: "movie",
+        munowatchId: redisRef.munowatchId,
+        title: redisRef.title,
+        slug: redisRef.slug,
+        playingurl: null,
       };
     }
   }

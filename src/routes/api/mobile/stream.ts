@@ -469,6 +469,50 @@ export const Route = createFileRoute("/api/mobile/stream")({
           cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
         } else if (munowatchId || munowatchSeriesCode) {
           provider = "munowatch";
+          const { logStreamDiagnostic } = await import("@/lib/stream-link-cache.server");
+          const contentKind: "movie" | "episode" | "series" = munowatchId
+            ? body.episodeId
+              ? "episode"
+              : "movie"
+            : "series";
+          const targetContentId = munowatchId ?? munowatchSeriesCode!;
+          let directCdnUrl: string | null = null;
+          let resolvedExpiresAtMs: number | undefined;
+          let diagStatus: number | null = null;
+          let diagReason: string | null = null;
+          let diagCacheStatus = "failed";
+
+          if (munowatchId) {
+            const playRecord = await munoMod
+              .resolveMunowatchPlayRecord(munowatchId)
+              .catch(() => null);
+            directCdnUrl = playRecord?.entry?.resolvedUrl ?? null;
+            resolvedExpiresAtMs = playRecord?.entry?.expiresAtMs;
+            diagStatus = playRecord?.upstreamStatus ?? null;
+            diagReason = playRecord?.failureReason ?? null;
+            diagCacheStatus = playRecord?.cacheStatus ?? "failed";
+          } else if (munowatchSeriesCode) {
+            const seriesRes = await munoMod
+              .resolveMunowatchSeriesPlayUrl(
+                munowatchSeriesCode,
+                munowatchSeasonNum ?? 1,
+                munowatchEpisodeNum ?? 1,
+              )
+              .catch(() => null);
+            directCdnUrl = seriesRes?.cdnUrl ?? null;
+            resolvedExpiresAtMs = seriesRes?.expiresAtMs ?? undefined;
+            diagCacheStatus = directCdnUrl ? "series-cache" : "failed";
+          }
+
+          logStreamDiagnostic({
+            stage: "resolve",
+            contentId: targetContentId,
+            kind: contentKind,
+            cacheStatus: diagCacheStatus,
+            upstreamStatus: diagStatus,
+            failureReason: directCdnUrl ? null : (diagReason ?? "No playable URL returned"),
+          });
+
           const ticketTtl = premium
             ? PAID_SIGNED_URL_TTL_SECONDS
             : Math.max(
@@ -476,48 +520,31 @@ export const Route = createFileRoute("/api/mobile/stream")({
                 Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
               );
           const ticket = munoMod.signMunowatchTicket({
-            kind: munowatchId ? (body.episodeId ? "episode" : "movie") : "series",
-            munowatchId: munowatchId ?? munowatchSeriesCode!,
+            kind: contentKind,
+            munowatchId: targetContentId,
             season: munowatchSeasonNum,
             episode: munowatchEpisodeNum,
             userId: authUser.userId,
             isFreePreview: !premium,
+            ...(directCdnUrl ? { sealedUrl: munoMod.sealMunowatchUpstreamUrl(directCdnUrl) } : {}),
+            ...(resolvedExpiresAtMs ? { sealedUrlExpMs: resolvedExpiresAtMs } : {}),
             exp: Math.floor(Date.now() / 1000) + ticketTtl,
           });
           const proxyUrl = resolveMobileAssetUrl(
             `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`,
             request,
           );
-          if (premium) {
-            let directCdnUrl: string | null = null;
-            if (munowatchId) {
-              directCdnUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
-            } else if (munowatchSeriesCode) {
-              const seriesRes = await munoMod
-                .resolveMunowatchSeriesPlayUrl(
-                  munowatchSeriesCode,
-                  munowatchSeasonNum ?? 1,
-                  munowatchEpisodeNum ?? 1,
-                )
-                .catch(() => null);
-              directCdnUrl = seriesRes?.cdnUrl ?? null;
-            }
-            if (
-              directCdnUrl &&
-              munoMod.isSafeMunowatchMediaUrl(directCdnUrl) &&
-              !munoMod.isMunowatchApiOriginUrl(directCdnUrl)
-            ) {
-              url = directCdnUrl;
-              fallbackUrl = proxyUrl;
-            } else {
-              url = proxyUrl;
-              fallbackUrl = null;
-            }
+          if (
+            premium &&
+            directCdnUrl &&
+            munoMod.isSafeMunowatchMediaUrl(directCdnUrl) &&
+            !munoMod.isMunowatchApiOriginUrl(directCdnUrl)
+          ) {
+            url = directCdnUrl;
+            fallbackUrl = proxyUrl;
           } else {
             url = proxyUrl;
-            if (munowatchId) {
-              void munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => {});
-            }
+            fallbackUrl = null;
           }
         } else if (yocinemaMovieId) {
           if (HIDE_YOCINEMA_CATALOG && !isAdmin) {

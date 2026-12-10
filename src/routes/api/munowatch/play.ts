@@ -8,13 +8,17 @@ import {
   invalidateMunowatchPlayUrl,
   isSafeMunowatchMediaUrl,
   resolveMunowatchChannelPlayUrl,
-  resolveMunowatchPlayUrl,
+  resolveMunowatchPlayRecord,
   resolveMunowatchSeriesPlayUrl,
   unsealMunowatchUpstreamUrl,
-  verifyMunowatchTicket,
+  verifyMunowatchTicketDetailed,
   type MunowatchPlaybackTicketPayload,
 } from "@/lib/munowatch.server";
 import { logSecurityEvent } from "@/lib/security-log.server";
+import {
+  isStreamUrlExpiredOrExpiring,
+  logStreamDiagnostic,
+} from "@/lib/stream-link-cache.server";
 
 // Short-lived entitlement caches prevent 6–8 redundant Supabase DB round-trips during the
 // 3–5 initial MP4 byte-range probes while keeping revocation and the 2-minute cutoff strict.
@@ -85,13 +89,33 @@ function jsonError(message: string, status: number): Response {
 async function resolveTicketMediaUrl(
   payload: MunowatchPlaybackTicketPayload,
   forceRefresh = false,
-): Promise<string | null> {
+): Promise<{
+  url: string | null;
+  cacheStatus: string;
+  urlExpired: boolean;
+  upstreamStatus?: number | null;
+  failureReason?: string | null;
+}> {
+  let sealedExpired = false;
   if (!forceRefresh && payload.sealedUrl) {
     const unsealed = unsealMunowatchUpstreamUrl(payload.sealedUrl);
-    if (unsealed) return unsealed;
+    if (unsealed) {
+      const expired = isStreamUrlExpiredOrExpiring(unsealed, {
+        explicitExpiresAtMs: payload.sealedUrlExpMs,
+      });
+      if (!expired) {
+        return { url: unsealed, cacheStatus: "ticket-sealed", urlExpired: false };
+      }
+      sealedExpired = true;
+    }
   }
   if (payload.kind === "channel") {
-    return resolveMunowatchChannelPlayUrl(payload.munowatchId, { forceRefresh });
+    const url = await resolveMunowatchChannelPlayUrl(payload.munowatchId, { forceRefresh });
+    return {
+      url,
+      cacheStatus: forceRefresh ? "refreshed" : "channel-cache",
+      urlExpired: sealedExpired,
+    };
   }
   if (payload.kind === "series") {
     const res = await resolveMunowatchSeriesPlayUrl(
@@ -100,9 +124,20 @@ async function resolveTicketMediaUrl(
       payload.episode ?? 1,
       { forceRefresh },
     );
-    return res?.cdnUrl ?? null;
+    return {
+      url: res?.cdnUrl ?? null,
+      cacheStatus: forceRefresh ? "refreshed" : "series-cache",
+      urlExpired: sealedExpired,
+    };
   }
-  return resolveMunowatchPlayUrl(payload.munowatchId, { forceRefresh });
+  const record = await resolveMunowatchPlayRecord(payload.munowatchId, { forceRefresh });
+  return {
+    url: record.entry?.resolvedUrl ?? null,
+    cacheStatus: record.cacheStatus,
+    urlExpired: Boolean(sealedExpired || record.urlExpired),
+    upstreamStatus: record.upstreamStatus ?? null,
+    failureReason: record.failureReason ?? null,
+  };
 }
 
 function isMediaContentType(contentType: string | null): boolean {
@@ -124,23 +159,45 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     return DISCONNECTED_RESPONSE();
   }
 
+  const reqStartedAt = Date.now();
   const reqUrl = new URL(request.url);
   const ticket = reqUrl.searchParams.get("ticket")?.trim() ?? "";
   if (!ticket) {
+    logStreamDiagnostic({
+      stage: "ticket",
+      contentId: "unknown",
+      ticketStatus: "missing",
+      upstreamStatus: 401,
+      failureReason: "Missing playback ticket",
+    });
     return jsonError("Missing playback ticket.", 401);
   }
 
-  const payload = verifyMunowatchTicket(ticket);
-  if (!payload) {
+  const verified = verifyMunowatchTicketDetailed(ticket);
+  if (!verified.ok) {
+    const isConfigErr = verified.reason === "secret_unconfigured";
+    logStreamDiagnostic({
+      stage: "ticket",
+      contentId: "unknown",
+      ticketStatus: verified.reason,
+      upstreamStatus: isConfigErr ? 500 : 403,
+      failureReason: `ticket_${verified.reason}`,
+    });
     logSecurityEvent({
       event: "video.invalid_ticket",
-      severity: "warn",
+      severity: isConfigErr ? "critical" : "warn",
       request,
-      statusCode: 403,
-      reason: "invalid_or_expired_munowatch_ticket",
+      statusCode: isConfigErr ? 500 : 403,
+      reason: `munowatch_ticket_${verified.reason}`,
     });
-    return jsonError("Invalid or expired playback ticket.", 403);
+    return jsonError(
+      isConfigErr
+        ? "Playback ticket verification is not configured on the server."
+        : "Invalid or expired playback ticket.",
+      isConfigErr ? 500 : 403,
+    );
   }
+  const payload = verified.payload;
 
   const hasUnlimitedAccess = await verifyCachedPaidEntitlement(payload.userId);
   if (!hasUnlimitedAccess) {
@@ -169,44 +226,104 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     }
   }
 
-  let upstreamUrl = await resolveTicketMediaUrl(payload, false).catch(() => null);
+  const initialResolved = await resolveTicketMediaUrl(payload, false).catch(() => ({
+    url: null,
+    cacheStatus: "failed",
+    urlExpired: false,
+    upstreamStatus: null,
+    failureReason: "Failed to resolve media URL from ticket",
+  }));
+  let upstreamUrl = initialResolved.url;
   if (!upstreamUrl || !isSafeMunowatchMediaUrl(upstreamUrl)) {
-    return jsonError("Stream source is currently unavailable.", 404);
+    logStreamDiagnostic({
+      stage: "proxy",
+      contentId: payload.munowatchId,
+      kind: payload.kind,
+      ticketStatus: "valid",
+      cacheStatus: initialResolved.cacheStatus,
+      urlExpired: initialResolved.urlExpired,
+      upstreamStatus: initialResolved.upstreamStatus ?? 503,
+      resolutionMs: Date.now() - reqStartedAt,
+      failureReason: initialResolved.failureReason ?? "Stream source unavailable upstream",
+    });
+    const status =
+      initialResolved.upstreamStatus === 404 || initialResolved.upstreamStatus === 410 ? 404 : 503;
+    return jsonError("Stream source is currently unavailable.", status);
   }
 
-  const isHlsPlaylist = /\.m3u8($|\?)/i.test(upstreamUrl);
+  let isHlsPlaylist = /\.m3u8($|\?)/i.test(upstreamUrl);
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
-  const extraHeaders: Record<string, string> = {};
-
-  if (!isHlsPlaylist && payload.kind !== "channel") {
-    extraHeaders["Range"] = boundMunowatchProxyRange(request.headers.get("range"));
-    const ifRange = request.headers.get("if-range");
-    if (ifRange) extraHeaders["If-Range"] = ifRange;
-  }
+  const buildExtraHeaders = (hls: boolean): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (!hls && payload.kind !== "channel") {
+      h["Range"] = boundMunowatchProxyRange(request.headers.get("range"));
+      const ifRange = request.headers.get("if-range");
+      if (ifRange) h["If-Range"] = ifRange;
+    }
+    return h;
+  };
+  let extraHeaders = buildExtraHeaders(isHlsPlaylist);
 
   try {
     let upstream = await fetchMunowatchMediaSafe(upstreamUrl, extraHeaders, request.signal, reqMethod);
+    const initialCt = upstream.headers.get("content-type");
 
-    // If cached CDN URL expired or returned 401/403/404/410, refresh upstream once transparently
-    if (
+    // If cached/sealed CDN URL expired, returned an error page (e.g. 200 text/html), or hit 401/403/404/410/5xx,
+    // invalidate cache and fetch a fresh upstream playback URL once transparently.
+    const needsRefresh =
       upstream.status === 401 ||
       upstream.status === 403 ||
       upstream.status === 404 ||
-      upstream.status === 410
-    ) {
+      upstream.status === 410 ||
+      upstream.status === 502 ||
+      upstream.status === 503 ||
+      upstream.status === 504 ||
+      ((upstream.ok || upstream.status === 206) && !isMediaContentType(initialCt));
+
+    if (needsRefresh) {
+      const priorStatus = upstream.status;
       await upstream.body?.cancel().catch(() => {});
       if (payload.kind === "movie" || payload.kind === "episode") {
         await invalidateMunowatchPlayUrl(payload.munowatchId, { markExpired: true });
       }
       const refreshed = await resolveTicketMediaUrl(payload, true).catch(() => null);
-      if (refreshed && isSafeMunowatchMediaUrl(refreshed)) {
-        upstreamUrl = refreshed;
+      if (refreshed?.url && isSafeMunowatchMediaUrl(refreshed.url)) {
+        upstreamUrl = refreshed.url;
+        isHlsPlaylist = /\.m3u8($|\?)/i.test(upstreamUrl);
+        extraHeaders = buildExtraHeaders(isHlsPlaylist);
         upstream = await fetchMunowatchMediaSafe(
           upstreamUrl,
           extraHeaders,
           request.signal,
           reqMethod,
         );
+        logStreamDiagnostic({
+          stage: "proxy",
+          contentId: payload.munowatchId,
+          kind: payload.kind,
+          ticketStatus: "valid",
+          cacheStatus: "refreshed",
+          urlExpired: true,
+          upstreamStatus: upstream.status,
+          resolutionMs: Date.now() - reqStartedAt,
+          failureReason:
+            upstream.ok || upstream.status === 206
+              ? null
+              : `Refresh after HTTP ${priorStatus} returned HTTP ${upstream.status}`,
+        });
+      } else {
+        logStreamDiagnostic({
+          stage: "proxy",
+          contentId: payload.munowatchId,
+          kind: payload.kind,
+          ticketStatus: "valid",
+          cacheStatus: "failed",
+          urlExpired: true,
+          upstreamStatus: refreshed?.upstreamStatus ?? priorStatus,
+          resolutionMs: Date.now() - reqStartedAt,
+          failureReason:
+            refreshed?.failureReason ?? `Upstream refresh failed after HTTP ${priorStatus}`,
+        });
       }
     }
 
@@ -224,6 +341,19 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
 
     const upstreamCt = upstream.headers.get("content-type");
     if ((!upstream.ok && upstream.status !== 206) || !isMediaContentType(upstreamCt)) {
+      logStreamDiagnostic({
+        stage: "proxy",
+        contentId: payload.munowatchId,
+        kind: payload.kind,
+        ticketStatus: "valid",
+        cacheStatus: initialResolved.cacheStatus,
+        urlExpired: initialResolved.urlExpired,
+        upstreamStatus: upstream.status,
+        resolutionMs: Date.now() - reqStartedAt,
+        failureReason: !isMediaContentType(upstreamCt)
+          ? `Non-media content-type (${upstreamCt ?? "unknown"})`
+          : `Upstream media HTTP ${upstream.status}`,
+      });
       await upstream.body?.cancel().catch(() => {});
       return jsonError("Unable to stream video from upstream media server.", 502);
     }
@@ -259,6 +389,17 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     if (isAbortError(err, request)) {
       return new Response(null, { status: 499 });
     }
+    logStreamDiagnostic({
+      stage: "proxy",
+      contentId: payload.munowatchId,
+      kind: payload.kind,
+      ticketStatus: "valid",
+      cacheStatus: initialResolved.cacheStatus,
+      urlExpired: initialResolved.urlExpired,
+      upstreamStatus: 502,
+      resolutionMs: Date.now() - reqStartedAt,
+      failureReason: err instanceof Error ? err.name : "stream_interrupted",
+    });
     return jsonError("Upstream media stream interrupted.", 502);
   }
 }

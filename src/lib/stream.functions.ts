@@ -827,18 +827,48 @@ export const getStream = createServerFn({ method: "POST" })
       cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
+      const { logStreamDiagnostic } = await import("./stream-link-cache.server");
+      const contentKind: "movie" | "episode" | "series" = munowatchId
+        ? episodeId
+          ? "episode"
+          : "movie"
+        : "series";
+      const targetContentId = munowatchId ?? munowatchSeriesCode!;
       let resolvedUpstream: string | null = null;
+      let resolvedExpiresAtMs: number | undefined;
       let resolvedFormat: "mp4" | "hls" | "webm" | "mkv" | "unknown" | undefined;
       let resolvedQuality: string | null | undefined;
       let resolvedCacheStatus: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | undefined;
+      let diagUpstreamStatus: number | null = null;
+      let diagFailureReason: string | null = null;
+      let diagApiFetchMs: number | null = null;
+      let diagResolutionMs: number | null = null;
+      let diagUrlExpired = false;
+      let diagAttempts = 0;
 
       if (munowatchId) {
         const playRecord = await munoMod
           .resolveMunowatchPlayRecord(munowatchId, { forceRefresh })
-          .catch(() => null);
+          .catch((err) => ({
+            entry: null,
+            cacheStatus: "failed" as const,
+            resolutionMs: Math.max(0, Date.now() - streamStartedAt),
+            apiFetchMs: null,
+            upstreamStatus: 0,
+            failureReason: err instanceof Error ? err.message : "Unexpected resolver error",
+            urlExpired: false,
+            attempts: 1,
+          }));
         resolvedUpstream = playRecord?.entry?.resolvedUrl ?? null;
+        resolvedExpiresAtMs = playRecord?.entry?.expiresAtMs;
         resolvedFormat = playRecord?.entry?.format;
         resolvedQuality = playRecord?.entry?.quality ?? null;
+        diagUpstreamStatus = playRecord?.upstreamStatus ?? null;
+        diagFailureReason = playRecord?.failureReason ?? null;
+        diagApiFetchMs = playRecord?.apiFetchMs ?? null;
+        diagResolutionMs = playRecord?.resolutionMs ?? null;
+        diagUrlExpired = Boolean(playRecord?.urlExpired);
+        diagAttempts = playRecord?.attempts ?? 0;
         if (playRecord && playRecord.cacheStatus !== "failed") {
           resolvedCacheStatus = playRecord.cacheStatus;
         }
@@ -852,9 +882,34 @@ export const getStream = createServerFn({ method: "POST" })
           )
           .catch(() => null);
         resolvedUpstream = seriesRes?.cdnUrl ?? null;
+        resolvedExpiresAtMs = seriesRes?.expiresAtMs ?? undefined;
+        diagResolutionMs = Math.max(0, Date.now() - streamStartedAt);
+        if (!resolvedUpstream) {
+          diagFailureReason = "Failed to resolve series episode playback URL";
+        }
       }
 
+      logStreamDiagnostic({
+        stage: "resolve",
+        contentId: targetContentId,
+        kind: contentKind,
+        cacheStatus: resolvedCacheStatus ?? "failed",
+        upstreamStatus: diagUpstreamStatus,
+        apiFetchMs: diagApiFetchMs,
+        resolutionMs: diagResolutionMs ?? Math.max(0, Date.now() - streamStartedAt),
+        urlExpired: diagUrlExpired,
+        attempts: diagAttempts,
+        failureReason: resolvedUpstream ? null : (diagFailureReason ?? "No playable URL returned"),
+      });
+
       if (!resolvedUpstream) {
+        if (!munoMod.isMunowatchApiKeyConfigured()) {
+          return {
+            ok: false,
+            reason: "provider-error",
+            message: "MunoWatch API key is not configured on the server.",
+          };
+        }
         const authOrQuotaErr = munoMod.getRecentMunowatchAuthOrQuotaError();
         if (authOrQuotaErr) {
           return {
@@ -863,10 +918,31 @@ export const getStream = createServerFn({ method: "POST" })
             message: authOrQuotaErr.message,
           };
         }
+        if (diagUpstreamStatus === 502 || diagUpstreamStatus === 503 || diagUpstreamStatus === 504) {
+          return {
+            ok: false,
+            reason: "provider-error",
+            message: `MunoWatch streaming service is temporarily unavailable (HTTP ${diagUpstreamStatus}). Please retry shortly.`,
+          };
+        }
+        if (diagUpstreamStatus === 408) {
+          return {
+            ok: false,
+            reason: "provider-error",
+            message: "MunoWatch took too long to respond. Please tap retry to try again.",
+          };
+        }
+        if (diagUpstreamStatus === 404 || diagUpstreamStatus === 410) {
+          return {
+            ok: false,
+            reason: "provider-error",
+            message: "This title is no longer available from MunoWatch.",
+          };
+        }
         return {
           ok: false,
           reason: "provider-error",
-          message: "This Munowatch stream is currently unavailable upstream.",
+          message: "This MunoWatch stream is currently unavailable upstream. Please try again shortly.",
         };
       }
 
@@ -874,13 +950,14 @@ export const getStream = createServerFn({ method: "POST" })
         ? PAID_SIGNED_URL_TTL_SECONDS
         : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
       const ticket = munoMod.signMunowatchTicket({
-        kind: munowatchId ? (episodeId ? "episode" : "movie") : "series",
-        munowatchId: munowatchId ?? munowatchSeriesCode!,
+        kind: contentKind,
+        munowatchId: targetContentId,
         season: munowatchSeasonNum,
         episode: munowatchEpisodeNum,
         userId: context.userId,
         isFreePreview: !premium,
         sealedUrl: munoMod.sealMunowatchUpstreamUrl(resolvedUpstream),
+        ...(resolvedExpiresAtMs ? { sealedUrlExpMs: resolvedExpiresAtMs } : {}),
         exp: Math.floor(Date.now() / 1000) + ticketTtl,
       });
       const proxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;

@@ -7,6 +7,7 @@ import {
   getOrResolveCachedStreamLink,
   getStreamLinkCacheAdminMetrics,
   invalidateCachedStreamLink,
+  isStreamUrlExpiredOrExpiring,
   isValidMunowatchContentId,
   redactStreamUrlForLogs,
   resetStreamLinkCacheForTests,
@@ -292,5 +293,66 @@ describe("Backend Streaming Link Cache & Monitor", () => {
 
     await clearStreamLinkCache({ resetMetrics: true });
     expect(getStreamLinkCacheAdminMetrics().totalRequests).toBe(0);
+  });
+
+  it("detects expired and soon-to-expire signed URLs and respects 429 Retry-After vs quota exhaustion", async () => {
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const expiredSec = Math.floor((now - 10_000) / 1000);
+    const validSec = Math.floor((now + 600_000) / 1000);
+    expect(
+      isStreamUrlExpiredOrExpiring(`https://cdn.example.com/a.mp4?expires=${expiredSec}`, { nowMs: now }),
+    ).toBe(true);
+    expect(
+      isStreamUrlExpiredOrExpiring(`https://cdn.example.com/a.mp4?expires=${validSec}`, { nowMs: now }),
+    ).toBe(false);
+    expect(
+      isStreamUrlExpiredOrExpiring("https://cdn.example.com/unsigned.mp4", {
+        nowMs: now,
+        explicitExpiresAtMs: now - 1_000,
+      }),
+    ).toBe(true);
+
+    // 429 with short Retry-After retries once and succeeds
+    let rlAttempts = 0;
+    const rlRecovered = await getOrResolveCachedStreamLink({
+      movieId: "7701",
+      maxRetries: 2,
+      retryBaseDelayMs: 5,
+      validateUrl: isSafeMunowatchMediaUrl,
+      fetcher: async () => {
+        rlAttempts += 1;
+        if (rlAttempts === 1) {
+          const err = new Error("Rate limited") as UpstreamRetryableError;
+          err.status = 429;
+          err.retryAfterMs = 100;
+          throw err;
+        }
+        return { resolvedUrl: "https://video.b-cdn.net/movies/7701.mp4" };
+      },
+    });
+    expect(rlAttempts).toBe(2);
+    expect(rlRecovered.entry?.resolvedUrl).toBe("https://video.b-cdn.net/movies/7701.mp4");
+    expect(rlRecovered.attempts).toBe(2);
+
+    // 429 without short Retry-After (quota exhausted) does NOT retry and returns upstreamStatus + failureReason
+    let quotaAttempts = 0;
+    const quotaFail = await getOrResolveCachedStreamLink({
+      movieId: "7702",
+      maxRetries: 2,
+      retryBaseDelayMs: 5,
+      validateUrl: isSafeMunowatchMediaUrl,
+      fetcher: async () => {
+        quotaAttempts += 1;
+        const err = new Error("Quota exhausted") as UpstreamRetryableError;
+        err.status = 429;
+        err.retryable = false;
+        err.reason = "Upstream quota exhausted";
+        throw err;
+      },
+    });
+    expect(quotaAttempts).toBe(1);
+    expect(quotaFail.entry).toBeNull();
+    expect(quotaFail.upstreamStatus).toBe(429);
+    expect(quotaFail.failureReason).toBe("Upstream quota exhausted");
   });
 });

@@ -71,6 +71,10 @@ export type StreamLinkResolveResult = {
   cacheStatus: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | "failed";
   resolutionMs: number;
   apiFetchMs: number | null;
+  upstreamStatus?: number | null | undefined;
+  failureReason?: string | null | undefined;
+  urlExpired?: boolean | undefined;
+  attempts?: number | undefined;
 };
 
 export type UpstreamStreamFetchOutput = {
@@ -87,6 +91,34 @@ export type UpstreamStreamFetchOutput = {
 export type UpstreamRetryableError = Error & {
   status?: number | undefined;
   retryable?: boolean | undefined;
+  retryAfterMs?: number | undefined;
+  reason?: string | undefined;
+};
+
+export type StreamDiagnosticEvent = {
+  stage: "resolve" | "proxy" | "ticket" | "series-resolve";
+  contentId: string;
+  kind?: "movie" | "episode" | "series" | "channel" | undefined;
+  cacheStatus?: string | undefined;
+  upstreamStatus?: number | null | undefined;
+  apiFetchMs?: number | null | undefined;
+  resolutionMs?: number | null | undefined;
+  urlExpired?: boolean | undefined;
+  ticketStatus?: string | undefined;
+  attempts?: number | undefined;
+  failureReason?: string | null | undefined;
+  storageBackend?: "upstash" | "memory" | undefined;
+};
+
+export type CachedStreamRefRecord = {
+  kind: "movie" | "series" | "episode";
+  munowatchId: string;
+  slug: string;
+  title: string;
+  seriesAnchorId?: string | null | undefined;
+  seriesCode?: string | null | undefined;
+  seasonNumber?: number | undefined;
+  episodeNumber?: number | undefined;
 };
 
 // Bounded safety & TTL parameters
@@ -97,8 +129,12 @@ const MIN_CACHE_TTL_MS = 60_000; // Minimum 60s when valid
 const DEFAULT_UNSIGNED_TTL_MS = 15 * 60_000; // 15 minutes when upstream URL has no explicit expiry
 const MAX_CACHE_TTL_MS = 4 * 60 * 60_000; // Cap at 4h so temporary links are never permanent
 const REDIS_KEY_PREFIX = "ms:streamlink:v1:";
+const REDIS_REF_PREFIX = "ms:mwref:v1:";
 const REDIS_METRICS_KEY = "ms:streamlink:v1:metrics";
 const REDIS_TIMEOUT_MS = 1200;
+const REDIS_REF_TTL_SEC = 60 * 60 * 24; // 24h non-sensitive UUID -> MunoWatch ID index
+const MAX_RETRY_AFTER_MS = 3_000;
+const MAX_BACKOFF_DELAY_MS = 3_500;
 
 const VALID_CONTENT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -372,6 +408,173 @@ export function isCachedStreamEntryUsable(
   return nowMs < entry.expiresAtMs - effectiveBufferMs;
 }
 
+/**
+ * Checks whether a candidate or sealed playback URL is already expired (or within the
+ * safety buffer of expiring) based on an explicit timestamp or signed URL query params.
+ */
+export function isStreamUrlExpiredOrExpiring(
+  url: string | null | undefined,
+  options: {
+    nowMs?: number | undefined;
+    explicitExpiresAtMs?: number | null | undefined;
+    safetyBufferMs?: number | undefined;
+  } = {},
+): boolean {
+  if (!url || typeof url !== "string" || !url.trim()) return true;
+  const nowMs = options.nowMs ?? Date.now();
+  const safetyBufferMs = options.safetyBufferMs ?? 15_000;
+  const { expiresAtMs, hasExplicitExpiry } = extractStreamUrlExpirationMs(url, {
+    nowMs,
+    explicitExpiresAtMs: options.explicitExpiresAtMs,
+  });
+  if (!hasExplicitExpiry) return false;
+  return nowMs >= expiresAtMs - safetyBufferMs;
+}
+
+export type StreamDiagnosticRecord = {
+  level: "info" | "warn";
+  ts: string;
+  stage: StreamDiagnosticEvent["stage"];
+  contentId: string;
+  kind?: StreamDiagnosticEvent["kind"];
+  cacheStatus?: string;
+  upstreamStatus?: number | null;
+  apiFetchMs?: number | null;
+  resolutionMs?: number | null;
+  urlExpired?: boolean;
+  ticketStatus?: string;
+  attempts?: number;
+  reasonCode?: string;
+  failureReason?: string;
+  storageBackend: "upstash" | "memory";
+};
+
+const MAX_RECENT_DIAGNOSTICS = 100;
+const recentStreamDiagnostics: StreamDiagnosticRecord[] = [];
+
+export function getRecentStreamDiagnostics(): StreamDiagnosticRecord[] {
+  return [...recentStreamDiagnostics];
+}
+
+function classifyDiagnosticReasonCode(event: StreamDiagnosticEvent): string | undefined {
+  if (!event.failureReason && !(typeof event.upstreamStatus === "number" && event.upstreamStatus >= 400)) {
+    return undefined;
+  }
+  if (event.ticketStatus && event.ticketStatus !== "valid") {
+    return `ticket_${event.ticketStatus}`;
+  }
+  if (event.urlExpired) return "url_expired";
+  if (event.upstreamStatus === 502 || event.upstreamStatus === 503 || event.upstreamStatus === 504) {
+    return `upstream_unavailable_${event.upstreamStatus}`;
+  }
+  if (event.upstreamStatus === 408) return "upstream_timeout";
+  if (event.upstreamStatus === 429) return "upstream_rate_limited";
+  if (event.upstreamStatus === 401 || event.upstreamStatus === 403) return "upstream_auth_rejected";
+  if (event.upstreamStatus === 404 || event.upstreamStatus === 410) return "upstream_not_found";
+  if (typeof event.upstreamStatus === "number" && event.upstreamStatus >= 400) {
+    return `upstream_http_${event.upstreamStatus}`;
+  }
+  return "stream_resolution_unavailable";
+}
+
+/**
+ * Records a structured, secret-free diagnostic entry for streaming resolution, proxy range requests,
+ * and ticket validation. Never includes API keys, raw tickets, or signed playback URLs.
+ */
+export function logStreamDiagnostic(event: StreamDiagnosticEvent): void {
+  if (typeof process !== "undefined" && process.env?.["VITEST"]) return;
+  const cfg = resolveUpstashConfig();
+  const isFailure = Boolean(
+    event.failureReason || (typeof event.upstreamStatus === "number" && event.upstreamStatus >= 400),
+  );
+  const reasonCode = classifyDiagnosticReasonCode(event);
+  const record: StreamDiagnosticRecord = {
+    level: isFailure ? "warn" : "info",
+    ts: new Date().toISOString(),
+    stage: event.stage,
+    contentId: event.contentId.slice(0, 64),
+    ...(event.kind ? { kind: event.kind } : {}),
+    ...(event.cacheStatus ? { cacheStatus: event.cacheStatus } : {}),
+    ...(event.upstreamStatus !== undefined ? { upstreamStatus: event.upstreamStatus } : {}),
+    ...(event.apiFetchMs !== undefined ? { apiFetchMs: event.apiFetchMs } : {}),
+    ...(event.resolutionMs !== undefined ? { resolutionMs: event.resolutionMs } : {}),
+    ...(event.urlExpired !== undefined ? { urlExpired: event.urlExpired } : {}),
+    ...(event.ticketStatus ? { ticketStatus: event.ticketStatus } : {}),
+    ...(event.attempts !== undefined ? { attempts: event.attempts } : {}),
+    ...(reasonCode ? { reasonCode } : {}),
+    ...(event.failureReason ? { failureReason: event.failureReason.slice(0, 180) } : {}),
+    storageBackend: event.storageBackend ?? (cfg ? "upstash" : "memory"),
+  };
+
+  recentStreamDiagnostics.unshift(record);
+  if (recentStreamDiagnostics.length > MAX_RECENT_DIAGNOSTICS) {
+    recentStreamDiagnostics.length = MAX_RECENT_DIAGNOSTICS;
+  }
+
+  const shouldEmitConsole =
+    typeof process !== "undefined" &&
+    (Boolean(process.env?.["VERCEL"]) ||
+      process.env?.["NODE_ENV"] === "production" ||
+      process.env?.["DEBUG_STREAM_DIAG"] === "1");
+
+  if (shouldEmitConsole) {
+    const { failureReason: _omitProse, ...safeConsolePayload } = record;
+    console.info("[MovieStream:StreamDiag]", JSON.stringify(safeConsolePayload));
+  }
+}
+
+/** Persists a lightweight non-sensitive UUID -> MunoWatch ID ref to L2 Redis for cold Vercel instances. */
+export async function writeCachedStreamRef(
+  uuid: string,
+  ref: CachedStreamRefRecord,
+): Promise<void> {
+  const cleanUuid = uuid.trim();
+  if (!cleanUuid || cleanUuid.length > 80) return;
+  const cfg = resolveUpstashConfig();
+  if (!cfg) return;
+  await upstashCommand(cfg, [
+    "SET",
+    `${REDIS_REF_PREFIX}${cleanUuid}`,
+    JSON.stringify(ref),
+    "EX",
+    REDIS_REF_TTL_SEC,
+  ]);
+}
+
+/** Reads a non-sensitive UUID -> MunoWatch ID ref from L2 Redis on cold serverless instances. */
+export async function readCachedStreamRef(uuid: string): Promise<CachedStreamRefRecord | null> {
+  const cleanUuid = uuid.trim();
+  if (!cleanUuid || cleanUuid.length > 80) return null;
+  const cfg = resolveUpstashConfig();
+  if (!cfg) return null;
+  const raw = await upstashCommand<string | null>(cfg, ["GET", `${REDIS_REF_PREFIX}${cleanUuid}`]);
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CachedStreamRefRecord>;
+    if (
+      (parsed.kind === "movie" || parsed.kind === "series" || parsed.kind === "episode") &&
+      typeof parsed.munowatchId === "string" &&
+      parsed.munowatchId.trim() &&
+      typeof parsed.slug === "string" &&
+      typeof parsed.title === "string"
+    ) {
+      return {
+        kind: parsed.kind,
+        munowatchId: parsed.munowatchId.trim(),
+        slug: parsed.slug,
+        title: parsed.title,
+        ...(parsed.seriesAnchorId ? { seriesAnchorId: parsed.seriesAnchorId } : {}),
+        ...(parsed.seriesCode ? { seriesCode: parsed.seriesCode } : {}),
+        ...(typeof parsed.seasonNumber === "number" ? { seasonNumber: parsed.seasonNumber } : {}),
+        ...(typeof parsed.episodeNumber === "number" ? { episodeNumber: parsed.episodeNumber } : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 type UpstashConfig = { url: string; token: string };
 
 function resolveUpstashConfig(
@@ -548,18 +751,45 @@ function persistMetricsDeltaAsync(fields: Partial<Record<string, number>>): void
   }
 }
 
-function isRetryableFailure(err: unknown): boolean {
+function isRetryableFailure(err: unknown, attempt: number): boolean {
   if (!err || typeof err !== "object") return true;
   const e = err as UpstreamRetryableError;
   if (typeof e.retryable === "boolean") return e.retryable;
   if (typeof e.status === "number") {
-    // Never retry permanent client/auth/not-found/rate-limit errors
-    if (e.status === 400 || e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410 || e.status === 429) {
+    // Never retry permanent client/auth/not-found errors
+    if (
+      e.status === 400 ||
+      e.status === 401 ||
+      e.status === 403 ||
+      e.status === 404 ||
+      e.status === 410 ||
+      e.status === 422
+    ) {
       return false;
     }
-    return e.status >= 500 || e.status === 408;
+    // Respect upstream rate limits: only retry 429 once if a short Retry-After <= 3s was provided
+    if (e.status === 429) {
+      return (
+        attempt === 0 &&
+        typeof e.retryAfterMs === "number" &&
+        e.retryAfterMs > 0 &&
+        e.retryAfterMs <= MAX_RETRY_AFTER_MS
+      );
+    }
+    return e.status >= 500 || e.status === 408 || e.status === 0;
   }
   return true;
+}
+
+function computeRetryDelayMs(err: unknown, attempt: number, retryBaseDelayMs: number): number {
+  const e = err && typeof err === "object" ? (err as UpstreamRetryableError) : null;
+  if (e && typeof e.retryAfterMs === "number" && e.retryAfterMs > 0) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(100, Math.round(e.retryAfterMs)));
+  }
+  if (retryBaseDelayMs <= 0) return 0;
+  const exp = retryBaseDelayMs * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * Math.min(150, Math.max(25, Math.floor(exp * 0.2))));
+  return Math.min(MAX_BACKOFF_DELAY_MS, exp + jitter);
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -605,10 +835,13 @@ export async function getOrResolveCachedStreamLink(params: {
 
   const forceRefresh = Boolean(params.forceRefresh);
 
+  let observedExpiredCache = false;
+
   if (forceRefresh) {
     const prev = state.entries.get(cleanId);
     if (prev && prev.status === "valid") {
       prev.status = "expired";
+      observedExpiredCache = true;
       state.metrics.expiredEvents += 1;
       persistMetricsDeltaAsync({ expiredEvents: 1 });
     }
@@ -630,9 +863,14 @@ export async function getOrResolveCachedStreamLink(params: {
           cacheStatus: "hit-l1",
           resolutionMs,
           apiFetchMs: null,
+          upstreamStatus: null,
+          failureReason: null,
+          urlExpired: false,
+          attempts: 0,
         };
       }
       // Entry expired or unusable: record expiration event & evict immediately (NEVER reuse expired signed URL!)
+      observedExpiredCache = true;
       if (l1.status === "valid") {
         state.metrics.expiredEvents += 1;
         persistMetricsDeltaAsync({ expiredEvents: 1 });
@@ -655,8 +893,13 @@ export async function getOrResolveCachedStreamLink(params: {
           cacheStatus: "hit-redis",
           resolutionMs,
           apiFetchMs: null,
+          upstreamStatus: null,
+          failureReason: null,
+          urlExpired: false,
+          attempts: 0,
         };
       }
+      observedExpiredCache = true;
       state.metrics.expiredEvents += 1;
       persistMetricsDeltaAsync({ expiredEvents: 1 });
       void deleteRedisEntry(cleanId).catch(() => {});
@@ -677,6 +920,10 @@ export async function getOrResolveCachedStreamLink(params: {
         cacheStatus: "deduped",
         resolutionMs,
         apiFetchMs: shared.apiFetchMs,
+        upstreamStatus: shared.upstreamStatus,
+        failureReason: null,
+        urlExpired: false,
+        attempts: shared.attempts,
       };
     }
     return {
@@ -684,6 +931,10 @@ export async function getOrResolveCachedStreamLink(params: {
       cacheStatus: "failed",
       resolutionMs,
       apiFetchMs: shared.apiFetchMs,
+      upstreamStatus: shared.upstreamStatus,
+      failureReason: shared.failureReason,
+      urlExpired: shared.urlExpired,
+      attempts: shared.attempts,
     };
   }
 
@@ -696,18 +947,34 @@ export async function getOrResolveCachedStreamLink(params: {
   const flightPromise: Promise<StreamLinkResolveResult> = (async () => {
     const fetchStartedAt = nowFn();
     let lastOutput: UpstreamStreamFetchOutput | null = null;
+    let lastErrorStatus: number | null = null;
+    let lastErrorReason: string | null = null;
     let attempt = 0;
 
     while (attempt <= maxRetries) {
       try {
         lastOutput = await params.fetcher();
+        lastErrorStatus = null;
+        lastErrorReason = null;
         break;
       } catch (err) {
-        if (attempt >= maxRetries || !isRetryableFailure(err)) {
+        const errObj = err && typeof err === "object" ? (err as UpstreamRetryableError) : null;
+        if (typeof errObj?.status === "number") {
+          lastErrorStatus = errObj.status;
+        } else if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+          lastErrorStatus = 408;
+        } else {
+          lastErrorStatus = 0;
+        }
+        lastErrorReason =
+          errObj?.reason ||
+          (err instanceof Error ? err.message : "Upstream stream fetch failed");
+
+        if (attempt >= maxRetries || !isRetryableFailure(err, attempt)) {
           lastOutput = null;
           break;
         }
-        const delayMs = retryBaseDelayMs * Math.pow(2, attempt);
+        const delayMs = computeRetryDelayMs(err, attempt, retryBaseDelayMs);
         if (delayMs > 0) {
           await sleepMs(delayMs);
         }
@@ -715,6 +982,7 @@ export async function getOrResolveCachedStreamLink(params: {
       }
     }
 
+    const totalAttempts = attempt + 1;
     const apiFetchMs = Math.max(0, nowFn() - fetchStartedAt);
     pushBoundedSample(state.metrics.apiFetchDurationsMs, apiFetchMs);
 
@@ -729,6 +997,12 @@ export async function getOrResolveCachedStreamLink(params: {
         cacheStatus: "failed",
         resolutionMs,
         apiFetchMs,
+        upstreamStatus: lastErrorStatus,
+        failureReason:
+          lastErrorReason ??
+          (candidateUrl ? "Upstream returned an unsafe or invalid stream URL" : "No playable stream URL returned upstream"),
+        urlExpired: observedExpiredCache,
+        attempts: totalAttempts,
       };
     }
 
@@ -752,6 +1026,10 @@ export async function getOrResolveCachedStreamLink(params: {
         cacheStatus: "failed",
         resolutionMs,
         apiFetchMs,
+        upstreamStatus: 200,
+        failureReason: "Upstream returned an already-expired signed stream URL",
+        urlExpired: true,
+        attempts: totalAttempts,
       };
     }
 
@@ -771,7 +1049,8 @@ export async function getOrResolveCachedStreamLink(params: {
     };
 
     setL1Entry(state, entry);
-    void writeRedisEntry(entry).catch(() => {});
+    // Await L2 Redis write (bounded by 1.2s timeout) so Vercel serverless instances never freeze before persisting
+    await writeRedisEntry(entry).catch(() => {});
 
     const resolutionMs = Math.max(0, nowFn() - startMs);
     pushBoundedSample(state.metrics.urlResolutionDurationsMs, resolutionMs);
@@ -781,6 +1060,10 @@ export async function getOrResolveCachedStreamLink(params: {
       cacheStatus: forceRefresh ? "refreshed" : "miss",
       resolutionMs,
       apiFetchMs,
+      upstreamStatus: 200,
+      failureReason: null,
+      urlExpired: observedExpiredCache,
+      attempts: totalAttempts,
     };
   })();
 

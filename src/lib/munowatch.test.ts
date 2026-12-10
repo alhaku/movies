@@ -19,6 +19,7 @@ import {
   fetchMunowatchSeries,
   formatMunowatchErrorMessage,
   getMunowatchRecentErrors,
+  getMunowatchTicketSecretStatus,
   isMunowatchApiKeyConfigured,
   isMunowatchApiOriginUrl,
   isMunowatchDeadItemResponse,
@@ -39,22 +40,33 @@ import {
   parseMunowatchRefFromVideoUrl,
   parseMunowatchSizeBytes,
   parseMunowatchYearValue,
+  resolveMunowatchPlayRecord,
   resolveMunowatchPlayUrl,
   resolveMunowatchReleaseYear,
+  resolveMunowatchSeriesPlayUrl,
   scrubMunowatchSecrets,
   sealMunowatchUpstreamUrl,
   searchMunowatch,
   setMunowatchBaseUrlOverride,
+  setSoftwatchBackupEnabledForTests,
   signMunowatchTicket,
   unsealMunowatchUpstreamUrl,
   verifyMunowatchTicket,
+  verifyMunowatchTicketDetailed,
 } from "./munowatch.server";
-import { loadLiveMunowatchCatalog } from "./munowatch-live.server";
+import {
+  fetchLiveMunowatchSeriesBySlugOrId,
+  loadLiveMunowatchCatalog,
+} from "./munowatch-live.server";
 import { catalogCache } from "./cache.server";
+import { resetStreamLinkCacheForTests } from "./stream-link-cache.server";
+import { resetSoftwatchBackupForTests } from "./softwatch-backup.server";
 
 describe("munowatch parsers & validators", () => {
   afterEach(() => {
     setMunowatchBaseUrlOverride(null);
+    setSoftwatchBackupEnabledForTests(null);
+    resetSoftwatchBackupForTests();
     clearMunowatchUnavailableCache();
     clearMunowatchRecentErrors();
     clearReleaseYearLookupCache();
@@ -823,6 +835,289 @@ describe("munowatch parsers & validators", () => {
       expect(fetchMock).toHaveBeenCalledTimes(4);
     } finally {
       catalogCache.invalidate("munowatch:live:dashboard:v2");
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+  });
+
+  it("handles 200 JSON play responses, 200 direct media streams, 503->/movie/{id} fallback, and series episode play resolution", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "play-pipeline-key";
+      resetStreamLinkCacheForTests();
+
+      // 1. 200 OK JSON nested data.play_url
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: { play_url: "https://munotek-vault.b-cdn.net/videos/movie_501_1080p.mp4", quality: "1080p" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const r1 = await resolveMunowatchPlayRecord("501", { forceRefresh: true });
+      expect(r1.entry?.resolvedUrl).toBe("https://munotek-vault.b-cdn.net/videos/movie_501_1080p.mp4");
+      expect(r1.entry?.format).toBe("mp4");
+      expect(r1.entry?.quality).toBe("1080p");
+
+      // 2. 200 OK direct video/mp4 stream returned directly by /movie/{id}/play (no redirect)
+      fetchMock.mockResolvedValueOnce(
+        new Response(new Uint8Array([0, 0, 0, 24]), {
+          status: 200,
+          headers: { "content-type": "video/mp4" },
+        }),
+      );
+      const r2 = await resolveMunowatchPlayRecord("502", { forceRefresh: true });
+      expect(r2.entry?.resolvedUrl).toBe("https://mumowatch.ai.studio/movie/502/play");
+      expect(r2.entry?.format).toBe("mp4");
+
+      // 3. /movie/{id}/play returns 503, rescued by /movie/{id} fallback returning valid playingurl
+      fetchMock
+        .mockResolvedValueOnce(new Response("<html><title>503</title></html>", { status: 503, headers: { "content-type": "text/html" } }))
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              id: "503",
+              title: "Fallback Rescue",
+              playingurl: "https://munotek-vault.b-cdn.net/videos/rescue_503.m3u8",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      const r3 = await resolveMunowatchPlayRecord("503", { forceRefresh: true });
+      expect(r3.entry?.resolvedUrl).toBe("https://munotek-vault.b-cdn.net/videos/rescue_503.m3u8");
+      expect(r3.entry?.format).toBe("hls");
+
+      // 4. Series episode play resolution routes through /serie/{code} -> expiration-aware play cache
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              title: "Prison Break",
+              series_code: "9100",
+              seasons: [
+                {
+                  season: 1,
+                  episodes: [{ id: "9102", title: "Episode 2", season: 1, episode: 2 }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: "https://munotek-vault.b-cdn.net/series/pb_s1e2.mp4" },
+          }),
+        );
+      const epPlay = await resolveMunowatchSeriesPlayUrl("9100", 1, 2, { forceRefresh: true });
+      expect(epPlay?.episodeId).toBe("9102");
+      expect(epPlay?.cdnUrl).toBe("https://munotek-vault.b-cdn.net/series/pb_s1e2.mp4");
+    } finally {
+      resetStreamLinkCacheForTests();
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+  });
+
+  it("enforces deterministic MUNOWATCH_TICKET_SECRET validation, detailed ticket reasons, and never treats MUNOWATCH_TICKET_SECRET as an outbound API key", () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    const prevTicketSecret = process.env["MUNOWATCH_TICKET_SECRET"];
+    try {
+      delete process.env["MUNOWATCH_API_KEY"];
+      process.env["MUNOWATCH_TICKET_SECRET"] = "super-strong-vercel-ticket-secret-2026";
+
+      // MUNOWATCH_TICKET_SECRET must NEVER be picked up as an outbound MunoWatch API key
+      expect(munowatchApiKey()).toBeNull();
+
+      const status = getMunowatchTicketSecretStatus();
+      expect(status.configuredExplicitly).toBe(true);
+      expect(status.source).toBe("MUNOWATCH_TICKET_SECRET");
+      expect(status.deterministic).toBe(true);
+
+      const ticket = signMunowatchTicket({
+        kind: "movie",
+        munowatchId: "67906",
+        userId: "user-vercel-1",
+        isFreePreview: false,
+        sealedUrl: sealMunowatchUpstreamUrl("https://munotek-vault.b-cdn.net/movies/67906.mp4"),
+        sealedUrlExpMs: Date.now() + 300_000,
+        exp: Math.floor(Date.now() / 1000) + 600,
+      });
+
+      const validRes = verifyMunowatchTicketDetailed(ticket);
+      expect(validRes.ok).toBe(true);
+      if (validRes.ok) {
+        expect(validRes.payload.munowatchId).toBe("67906");
+        expect(unsealMunowatchUpstreamUrl(validRes.payload.sealedUrl)).toBe(
+          "https://munotek-vault.b-cdn.net/movies/67906.mp4",
+        );
+      }
+
+      // Changing secret simulates mismatched serverless containers -> explicit invalid_signature
+      process.env["MUNOWATCH_TICKET_SECRET"] = "different-secret-on-other-container";
+      expect(verifyMunowatchTicketDetailed(ticket)).toEqual({
+        ok: false,
+        reason: "invalid_signature",
+      });
+
+      // Expired ticket returns explicit expired reason
+      const expiredTicket = signMunowatchTicket({
+        kind: "episode",
+        munowatchId: "9102",
+        userId: "user-vercel-1",
+        isFreePreview: true,
+        exp: Math.floor(Date.now() / 1000) - 30,
+      });
+      expect(verifyMunowatchTicketDetailed(expiredTicket)).toEqual({
+        ok: false,
+        reason: "expired",
+      });
+      expect(verifyMunowatchTicketDetailed("")).toEqual({ ok: false, reason: "missing" });
+      expect(verifyMunowatchTicketDetailed("not-a-valid-ticket")).toEqual({
+        ok: false,
+        reason: "malformed",
+      });
+    } finally {
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+      if (prevTicketSecret === undefined) delete process.env["MUNOWATCH_TICKET_SECRET"];
+      else process.env["MUNOWATCH_TICKET_SECRET"] = prevTicketSecret;
+    }
+  });
+
+  it("automatically fails over to SoftWatch live backup and local snapshot when primary MunoWatch returns HTTP 503", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "backup-failover-key";
+      setSoftwatchBackupEnabledForTests(true);
+      resetSoftwatchBackupForTests();
+      resetStreamLinkCacheForTests();
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:series-detail:v1:12639");
+
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        // Primary MunoWatch API is down with HTTP 503
+        if (url.startsWith("https://mumowatch.ai.studio")) {
+          return new Response("<html><title>503 Server Error</title></html>", {
+            status: 503,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        if (url === "https://softwatch.ai.studio/dashboard") {
+          return new Response(
+            JSON.stringify({
+              featured: [
+                {
+                  id: "67973",
+                  title: "Craw",
+                  poster: "https://apposters.b-cdn.net/laba/yo/naki/DHUq5242.jpg",
+                  releaseYear: 2026,
+                  genres: ["Featured"],
+                  durationMinutes: 77,
+                  quality: "1080p",
+                  playingurl: "https://munotek-vault.b-cdn.net/ugmvs/ug2/CRAW FINALMOVIE 2k.mp4",
+                },
+              ],
+              popularSeries: [
+                {
+                  id: "12639",
+                  title: "Butterfly",
+                  poster: "https://apposters.b-cdn.net/laba/yo/naki/Z8og3773.jpg",
+                  releaseYear: 2026,
+                  translator: "Vj Mox",
+                  seasons: [
+                    {
+                      seasonNumber: 1,
+                      episodes: [
+                        {
+                          id: "68025",
+                          seriesId: "12639",
+                          seasonNumber: 1,
+                          episodeNumber: 1,
+                          title: "Butterfly",
+                          durationMinutes: 51,
+                          videoUrl: "https://munotech3.b-cdn.net/gugwa/gugwa42/Butterfly Episode 1.mp4",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === "https://softwatch.ai.studio/series/12639") {
+          return new Response(
+            JSON.stringify({
+              id: "12639",
+              title: "Butterfly",
+              poster: "https://apposters.b-cdn.net/laba/yo/naki/Z8og3773.jpg",
+              translator: "Vj Mox",
+              seasons: [
+                {
+                  seasonNumber: 1,
+                  episodes: [
+                    {
+                      id: "68025",
+                      seasonNumber: 1,
+                      episodeNumber: 1,
+                      title: "Butterfly Episode 1",
+                      durationMinutes: 51,
+                      videoUrl: "https://munotech3.b-cdn.net/gugwa/gugwa42/Butterfly Episode 1.mp4",
+                    },
+                    {
+                      id: "68026",
+                      seasonNumber: 1,
+                      episodeNumber: 2,
+                      title: "Butterfly Episode 2",
+                      durationMinutes: 50,
+                      videoUrl: "https://munotech3.b-cdn.net/gugwa/gugwa42/Butterfly Episode 2.mp4",
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      });
+
+      // 1. Live catalog loads movies & series via SoftWatch failover
+      const catalog = await loadLiveMunowatchCatalog();
+      expect(catalog.movies.some((m) => m.munowatch_id === "67973" && m.title === "Craw")).toBe(true);
+      expect(catalog.series.some((s) => s.title === "Butterfly")).toBe(true);
+
+      // 2. Playback resolution returns percent-encoded BunnyCDN MP4 URL immediately during primary cooldown
+      const playRes = await resolveMunowatchPlayRecord("67973", { forceRefresh: true });
+      expect(playRes.entry?.resolvedUrl).toBe(
+        "https://munotek-vault.b-cdn.net/ugmvs/ug2/CRAW%20FINALMOVIE%202k.mp4",
+      );
+      expect(playRes.entry?.format).toBe("mp4");
+
+      // 3. Series detail returns exact episodes without duplicating Episode 1 under the container ID
+      const seriesDetail = await fetchLiveMunowatchSeriesBySlugOrId("butterfly-mw-12639");
+      expect(seriesDetail?.episodes).toHaveLength(2);
+      expect(seriesDetail?.episodes.map((e) => e.munowatch_id)).toEqual(["68025", "68026"]);
+
+      // 4. Even if SoftWatch live also fails, local snapshot JSON serves movie 67973 cleanly
+      resetSoftwatchBackupForTests();
+      resetStreamLinkCacheForTests();
+      fetchMock.mockResolvedValue(new Response("503", { status: 503 }));
+      const snapshotPlay = await resolveMunowatchPlayRecord("67973", { forceRefresh: true });
+      expect(snapshotPlay.entry?.resolvedUrl).toBe(
+        "https://munotek-vault.b-cdn.net/ugmvs/ug2/CRAW%20FINALMOVIE%202k.mp4",
+      );
+    } finally {
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:series-detail:v1:12639");
+      resetStreamLinkCacheForTests();
+      resetSoftwatchBackupForTests();
+      setSoftwatchBackupEnabledForTests(null);
       if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
       else process.env["MUNOWATCH_API_KEY"] = prevKey;
     }
