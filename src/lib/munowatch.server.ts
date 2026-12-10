@@ -1707,10 +1707,14 @@ export async function fetchMunowatchDashboard(): Promise<MunowatchDashboardRespo
 export async function searchMunowatch(
   query: string,
   type: "all" | "movie" | "series" = "all",
+  options: { timeoutMs?: number; retries?: number } = {},
 ): Promise<MunowatchSearchResponse> {
+  const backupTimeout = options.timeoutMs ?? 1_500;
   if (isPrimaryInOutageCooldown()) {
     const { searchSoftwatchBackup } = await import("./softwatch-backup.server");
-    const backup = await searchSoftwatchBackup(query, type, isSafeMunowatchMediaUrl);
+    const backup = await searchSoftwatchBackup(query, type, isSafeMunowatchMediaUrl, {
+      timeoutMs: backupTimeout,
+    });
     if (backup) return backup;
   }
   const q = encodeURIComponent(query.trim());
@@ -1718,8 +1722,8 @@ export async function searchMunowatch(
     type === "all" ? `/search?q=${q}` : `/search?q=${q}&type=${encodeURIComponent(type)}`;
   try {
     const primary = await munoFetchJson<MunowatchSearchResponse>(endpoint, {
-      timeoutMs: isSoftwatchBackupEnabled() ? 2_500 : 16_000,
-      retries: isSoftwatchBackupEnabled() ? 0 : 1,
+      timeoutMs: options.timeoutMs ?? (isSoftwatchBackupEnabled() ? 1_500 : 4_000),
+      retries: options.retries ?? 0,
       suppressErrorLog: isSoftwatchBackupEnabled(),
     });
     clearPrimaryOutageCooldown();
@@ -1732,7 +1736,9 @@ export async function searchMunowatch(
     ) {
       markPrimaryOutageCooldown(err.status);
       const { searchSoftwatchBackup } = await import("./softwatch-backup.server");
-      const backup = await searchSoftwatchBackup(query, type, isSafeMunowatchMediaUrl);
+      const backup = await searchSoftwatchBackup(query, type, isSafeMunowatchMediaUrl, {
+        timeoutMs: backupTimeout,
+      });
       if (backup) return backup;
     }
     throw err;

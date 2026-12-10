@@ -57,6 +57,7 @@ import {
 import {
   fetchLiveMunowatchSeriesBySlugOrId,
   loadLiveMunowatchCatalog,
+  searchLiveMunowatch,
 } from "./munowatch-live.server";
 import { catalogCache } from "./cache.server";
 import { resetStreamLinkCacheForTests } from "./stream-link-cache.server";
@@ -1118,6 +1119,72 @@ describe("munowatch parsers & validators", () => {
       resetStreamLinkCacheForTests();
       resetSoftwatchBackupForTests();
       setSoftwatchBackupEnabledForTests(null);
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+  });
+
+  it("shares cached live search hits across media types and respects maxWaitMs without blocking", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "fast-search-key";
+      catalogCache.invalidatePrefix("munowatch:live:search:");
+
+      // 1. Single upstream fetch serves all, movie, and series filters from shared cache
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            movies: [{ id: "7001", title: "Spider-Man", vj: "VJ Junior" }],
+            series: [{ id: "7002", title: "Spider-Man TAS", vj: "VJ Emmy", is_series: true }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+
+      const allHits = await searchLiveMunowatch("spider", "all");
+      expect(allHits.movies).toHaveLength(1);
+      expect(allHits.series).toHaveLength(1);
+
+      const movieHits = await searchLiveMunowatch("spider", "movie");
+      expect(movieHits.movies).toHaveLength(1);
+      expect(movieHits.series).toHaveLength(0);
+
+      const seriesHits = await searchLiveMunowatch("spider", "series");
+      expect(seriesHits.movies).toHaveLength(0);
+      expect(seriesHits.series).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // 2. Slow upstream respects maxWaitMs immediately, then finishes warming cache in background
+      let resolveSlow!: (res: Response) => void;
+      fetchMock.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSlow = resolve;
+          }),
+      );
+
+      const startedAt = Date.now();
+      const timedOut = await searchLiveMunowatch("slowquery", "all", { maxWaitMs: 30 });
+      expect(Date.now() - startedAt).toBeLessThan(250);
+      expect(timedOut.movies).toHaveLength(0);
+      expect(timedOut.series).toHaveLength(0);
+
+      // Once upstream completes in background, subsequent search hits cache instantly
+      resolveSlow(
+        new Response(
+          JSON.stringify({
+            movies: [{ id: "7003", title: "Slow Query Hit", vj: "VJ Junior" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 25));
+
+      const warmed = await searchLiveMunowatch("slowquery", "all", { maxWaitMs: 30 });
+      expect(warmed.movies.map((m) => m.title)).toEqual(["Slow Query Hit"]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      catalogCache.invalidatePrefix("munowatch:live:search:");
       if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
       else process.env["MUNOWATCH_API_KEY"] = prevKey;
     }

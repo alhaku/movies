@@ -128,19 +128,26 @@ export function MovieBrowser({
     setQueryInput(filters.q ?? "");
   }, [filters.q]);
 
-  // 250ms debounce before updating URL & triggering server search query
+  // 150ms debounce before updating URL & triggering server search query
   useEffect(() => {
     const trimmed = queryInput.trim();
     const current = (filtersRef.current.q ?? "").trim();
     if (trimmed === current) return;
     const timer = window.setTimeout(() => {
       onChangeRef.current({ ...filtersRef.current, page: undefined, q: trimmed || undefined });
-    }, 250);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [queryInput]);
 
-  const { data, isLoading, isPlaceholderData, isFetchingNextPage, hasNextPage, fetchNextPage } =
-    useInfiniteQuery({
+  const {
+    data,
+    isLoading,
+    isFetching,
+    isPlaceholderData,
+    isFetchingNextPage,
+    hasNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
       queryKey: [
         "catalog-search-infinite",
         effectiveType,
@@ -373,12 +380,25 @@ export function MovieBrowser({
       >
         {showQuery && (
           <div className="relative col-span-2 sm:col-span-3 lg:col-span-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            {isFetching && !isFetchingNextPage && Boolean(filters.q || queryInput.trim()) ? (
+              <Loader2 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-primary" />
+            ) : (
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            )}
             <Input
               ref={queryInputRef}
               placeholder={placeholderText}
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const trimmed = queryInput.trim();
+                  if (trimmed !== (filters.q ?? "").trim()) {
+                    onChange({ ...filters, page: undefined, q: trimmed || undefined });
+                  }
+                }
+              }}
               className="h-11 bg-surface pl-9 pr-9 text-base sm:text-sm"
               aria-label="Search movies and series"
             />

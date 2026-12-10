@@ -223,6 +223,60 @@ function tokenizeSearchQuery(raw: string): string[] {
 type SearchableFields = {
   kind: "movie" | "series";
   title: string;
+  titleLower: string;
+  description: string;
+  descLower: string;
+  release_year: number;
+  yearStr: string;
+  vj_name: string;
+  vjLower: string;
+  vjWithPrefix: string;
+  director: string;
+  directorLower: string;
+  country: string;
+  countryLower: string;
+  cast_members: string[];
+  castLower: string[];
+  genreNames: string[];
+  genreNamesLower: string[];
+  genreSlugs: string[];
+  genreSlugsLower: string[];
+  genreSlugifiedNames: string[];
+  categoryNames: string[];
+  categoryNamesLower: string[];
+  categorySlugs: string[];
+  categorySlugsLower: string[];
+  categorySlugifiedNames: string[];
+  primaryGenre: string;
+  haystack: string;
+  rating: number;
+  view_count: number;
+  created_at: string;
+};
+
+type IndexedMovieEntry = {
+  movie: Movie;
+  fields: SearchableFields;
+};
+
+type IndexedSeriesEntry = {
+  series: SeriesCardItem;
+  fields: SearchableFields;
+};
+
+type CatalogFacetSet = {
+  genres: CatalogNamedFacet[];
+  categories: CatalogNamedFacet[];
+  vjs: CatalogVjFacet[];
+  years: CatalogYearFacet[];
+};
+
+const SERIES_KIND_KEYWORDS = ["series", "tv", "show", "shows", "season", "episodes"];
+const MOVIE_KIND_KEYWORDS = ["movie", "movies", "film", "films"];
+
+function buildSearchableFields(raw: {
+  kind: "movie" | "series";
+  title: string;
   description: string;
   release_year: number;
   vj_name: string;
@@ -236,10 +290,64 @@ type SearchableFields = {
   rating: number;
   view_count: number;
   created_at: string;
-};
+}): SearchableFields {
+  const titleLower = raw.title.toLowerCase();
+  const vjLower = raw.vj_name.toLowerCase();
+  const vjWithPrefix = vjLower ? `vj ${vjLower}` : "";
+  const yearStr = String(raw.release_year || "");
+  const directorLower = raw.director.toLowerCase();
+  const countryLower = raw.country.toLowerCase();
+  const descLower = raw.description.toLowerCase();
+  const castLower = raw.cast_members.map((c) => c.toLowerCase());
+  const genreNamesLower = raw.genreNames.map((g) => g.toLowerCase());
+  const genreSlugsLower = raw.genreSlugs.map((g) => g.toLowerCase());
+  const genreSlugifiedNames = raw.genreNames.map((n) => slugifyCatalogLabel(n));
+  const categoryNamesLower = raw.categoryNames.map((c) => c.toLowerCase());
+  const categorySlugsLower = raw.categorySlugs.map((c) => c.toLowerCase());
+  const categorySlugifiedNames = raw.categoryNames.map((n) => slugifyCatalogLabel(n));
+  const primaryGenre =
+    [...raw.genreNames].sort((a, b) => a.localeCompare(b))[0] ?? "Uncategorized";
+  const kindKeywords = raw.kind === "series" ? SERIES_KIND_KEYWORDS : MOVIE_KIND_KEYWORDS;
+
+  // Single precomputed lowercase haystack enables sub-microsecond rejection of non-matching items
+  const haystack = [
+    titleLower,
+    vjWithPrefix,
+    yearStr,
+    genreNamesLower.join(" "),
+    genreSlugsLower.join(" "),
+    categoryNamesLower.join(" "),
+    categorySlugsLower.join(" "),
+    castLower.join(" "),
+    directorLower,
+    countryLower,
+    kindKeywords.join(" "),
+    descLower,
+  ].join("\n");
+
+  return {
+    ...raw,
+    titleLower,
+    descLower,
+    yearStr,
+    vjLower,
+    vjWithPrefix,
+    directorLower,
+    countryLower,
+    castLower,
+    genreNamesLower,
+    genreSlugsLower,
+    genreSlugifiedNames,
+    categoryNamesLower,
+    categorySlugsLower,
+    categorySlugifiedNames,
+    primaryGenre,
+    haystack,
+  };
+}
 
 function movieToSearchable(m: Movie): SearchableFields {
-  return {
+  return buildSearchableFields({
     kind: "movie",
     title: m.title,
     description: m.description,
@@ -255,11 +363,11 @@ function movieToSearchable(m: Movie): SearchableFields {
     rating: m.rating,
     view_count: m.view_count,
     created_at: m.created_at,
-  };
+  });
 }
 
 function seriesToSearchable(s: SeriesCardItem): SearchableFields {
-  return {
+  return buildSearchableFields({
     kind: "series",
     title: s.title,
     description: s.description,
@@ -275,31 +383,109 @@ function seriesToSearchable(s: SeriesCardItem): SearchableFields {
     rating: s.rating,
     view_count: s.episode_count,
     created_at: s.created_at,
-  };
+  });
+}
+
+// WeakMap caches keyed by the cached baseMovies / baseSeries array instances so every search keystroke
+// avoids re-allocating thousands of objects, lowercasing strings, or recomputing catalog facets.
+const indexedMoviesCache = new WeakMap<
+  Movie[],
+  { entries: IndexedMovieEntry[]; slugSet: Set<string>; facets: CatalogFacetSet }
+>();
+const indexedSeriesCache = new WeakMap<
+  SeriesCardItem[],
+  { entries: IndexedSeriesEntry[]; slugSet: Set<string>; facets: CatalogFacetSet }
+>();
+const combinedFacetsCache = new WeakMap<Movie[], WeakMap<SeriesCardItem[], CatalogFacetSet>>();
+
+function getIndexedMovies(movies: Movie[]) {
+  const existing = indexedMoviesCache.get(movies);
+  if (existing) return existing;
+  const entries: IndexedMovieEntry[] = new Array(movies.length);
+  const slugSet = new Set<string>();
+  const allFields: SearchableFields[] = new Array(movies.length);
+  for (let i = 0; i < movies.length; i++) {
+    const movie = movies[i]!;
+    const fields = movieToSearchable(movie);
+    entries[i] = { movie, fields };
+    allFields[i] = fields;
+    slugSet.add(movie.slug);
+  }
+  const built = { entries, slugSet, facets: buildFacetsFromItems(allFields) };
+  indexedMoviesCache.set(movies, built);
+  return built;
+}
+
+function getIndexedSeries(seriesList: SeriesCardItem[]) {
+  const existing = indexedSeriesCache.get(seriesList);
+  if (existing) return existing;
+  const entries: IndexedSeriesEntry[] = new Array(seriesList.length);
+  const slugSet = new Set<string>();
+  const allFields: SearchableFields[] = new Array(seriesList.length);
+  for (let i = 0; i < seriesList.length; i++) {
+    const series = seriesList[i]!;
+    const fields = seriesToSearchable(series);
+    entries[i] = { series, fields };
+    allFields[i] = fields;
+    slugSet.add(series.slug);
+  }
+  const built = { entries, slugSet, facets: buildFacetsFromItems(allFields) };
+  indexedSeriesCache.set(seriesList, built);
+  return built;
+}
+
+function getCachedBaseFacets(
+  baseMovies: Movie[],
+  baseSeries: SeriesCardItem[],
+  type: CatalogMediaType,
+): CatalogFacetSet {
+  const movieIdx = getIndexedMovies(baseMovies);
+  if (type === "movie") return movieIdx.facets;
+  const seriesIdx = getIndexedSeries(baseSeries);
+  if (type === "series") return seriesIdx.facets;
+
+  let bySeries = combinedFacetsCache.get(baseMovies);
+  if (!bySeries) {
+    bySeries = new WeakMap();
+    combinedFacetsCache.set(baseMovies, bySeries);
+  }
+  const existing = bySeries.get(baseSeries);
+  if (existing) return existing;
+
+  const combinedFields: SearchableFields[] = [];
+  for (const e of movieIdx.entries) combinedFields.push(e.fields);
+  for (const e of seriesIdx.entries) combinedFields.push(e.fields);
+  const facets = buildFacetsFromItems(combinedFields);
+  bySeries.set(baseSeries, facets);
+  return facets;
 }
 
 /**
- * Multi-token relevance scorer across title, genres, categories, VJ (with or without "VJ " prefix),
- * release year, cast, director, country, media kind ("series"/"movie"), and synopsis.
+ * Multi-token relevance scorer across pre-lowercased title, genres, categories, VJ (with or without
+ * "VJ " prefix), release year, cast, director, country, media kind ("series"/"movie"), and synopsis.
  * Returns 0 when the item does not match all query tokens.
  */
 function scoreSearchFields(fields: SearchableFields, rawQuery: string, tokens: string[]): number {
   if (!rawQuery || tokens.length === 0) return 1;
 
-  const title = fields.title.toLowerCase();
-  const vj = fields.vj_name.toLowerCase();
-  const vjWithPrefix = vj ? `vj ${vj}` : "";
-  const yearStr = String(fields.release_year || "");
-  const director = fields.director.toLowerCase();
-  const country = fields.country.toLowerCase();
-  const desc = fields.description.toLowerCase();
-  const cast = fields.cast_members.map((c) => c.toLowerCase());
-  const genres = fields.genreNames.map((g) => g.toLowerCase());
-  const genreSlugs = fields.genreSlugs.map((g) => g.toLowerCase());
-  const categories = fields.categoryNames.map((c) => c.toLowerCase());
-  const categorySlugs = fields.categorySlugs.map((c) => c.toLowerCase());
-  const kindKeywords =
-    fields.kind === "series" ? ["series", "tv", "show", "shows", "season", "episodes"] : ["movie", "movies", "film", "films"];
+  // Fast reject: if any token is completely absent from the combined haystack, skip immediately
+  for (let i = 0; i < tokens.length; i++) {
+    if (!fields.haystack.includes(tokens[i]!)) return 0;
+  }
+
+  const title = fields.titleLower;
+  const vj = fields.vjLower;
+  const vjWithPrefix = fields.vjWithPrefix;
+  const yearStr = fields.yearStr;
+  const director = fields.directorLower;
+  const country = fields.countryLower;
+  const desc = fields.descLower;
+  const cast = fields.castLower;
+  const genres = fields.genreNamesLower;
+  const genreSlugs = fields.genreSlugsLower;
+  const categories = fields.categoryNamesLower;
+  const categorySlugs = fields.categorySlugsLower;
+  const kindKeywords = fields.kind === "series" ? SERIES_KIND_KEYWORDS : MOVIE_KIND_KEYWORDS;
 
   // Every query token must match at least one searchable attribute (allowing "vj junior" or "action 2024")
   let tokenScore = 0;
@@ -368,27 +554,22 @@ function matchesFacetFilters(
 ): boolean {
   if (filters.genre) {
     const gMatch =
-      fields.genreSlugs.some((s) => s === filters.genre) ||
-      fields.genreNames.some((n) => slugifyCatalogLabel(n) === filters.genre);
+      fields.genreSlugs.includes(filters.genre) ||
+      fields.genreSlugifiedNames.includes(filters.genre);
     if (!gMatch) return false;
   }
   if (filters.category) {
     const cMatch =
-      fields.categorySlugs.some((s) => s === filters.category) ||
-      fields.categoryNames.some((n) => slugifyCatalogLabel(n) === filters.category);
+      fields.categorySlugs.includes(filters.category) ||
+      fields.categorySlugifiedNames.includes(filters.category);
     if (!cMatch) return false;
   }
-  if (filters.year && String(fields.release_year) !== filters.year) return false;
-  if (filters.vj && fields.vj_name.toLowerCase() !== filters.vj) return false;
+  if (filters.year && fields.yearStr !== filters.year) return false;
+  if (filters.vj && fields.vjLower !== filters.vj) return false;
   return true;
 }
 
-function buildFacetsFromItems(items: SearchableFields[]): {
-  genres: CatalogNamedFacet[];
-  categories: CatalogNamedFacet[];
-  vjs: CatalogVjFacet[];
-  years: CatalogYearFacet[];
-} {
+function buildFacetsFromItems(items: SearchableFields[]): CatalogFacetSet {
   const genreMap = new Map<string, { name: string; slug: string; count: number }>();
   const categoryMap = new Map<string, { name: string; slug: string; count: number }>();
   const vjMap = new Map<string, { name: string; count: number }>();
@@ -410,7 +591,7 @@ function buildFacetsFromItems(items: SearchableFields[]): {
       else categoryMap.set(slug, { name, slug, count: 1 });
     }
     if (item.vj_name) {
-      const key = item.vj_name.toLowerCase();
+      const key = item.vjLower;
       const prev = vjMap.get(key);
       if (prev) prev.count++;
       else vjMap.set(key, { name: item.vj_name, count: 1 });
@@ -584,31 +765,19 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:unified:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:unified:v8:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, type, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
       async () => {
-        const { searchLiveMunowatch } = await import("./munowatch-live.server");
-        const [baseMovies, baseSeries, liveHits] = await Promise.all([
+        const [{ searchLiveMunowatch }, baseMovies, baseSeries] = await Promise.all([
+          import("./munowatch-live.server"),
           getCachedSlimMovies(),
           getCachedSlimSeries(),
-          q.length >= 2
-            ? searchLiveMunowatch(q, type).catch(() => ({ movies: [] as Movie[], series: [] as SeriesCardItem[] }))
-            : Promise.resolve({ movies: [] as Movie[], series: [] as SeriesCardItem[] }),
         ]);
 
-        const movieBySlug = new Map<string, Movie>();
-        for (const m of [...liveHits.movies, ...baseMovies]) {
-          if (!movieBySlug.has(m.slug)) movieBySlug.set(m.slug, m);
-        }
-        const seriesBySlug = new Map<string, SeriesCardItem>();
-        for (const s of [...liveHits.series, ...baseSeries]) {
-          if (!seriesBySlug.has(s.slug)) seriesBySlug.set(s.slug, s);
-        }
-        const movies = [...movieBySlug.values()];
-        const seriesList = [...seriesBySlug.values()];
-
+        const movieIdx = getIndexedMovies(baseMovies);
+        const seriesIdx = getIndexedSeries(baseSeries);
         const tokens = tokenizeSearchQuery(q);
         const filters = { genre, category, year, vj };
 
@@ -619,26 +788,65 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
         };
 
         const matchedMovies: ScoredEntry[] = [];
-        const allMovieFields: SearchableFields[] = [];
-        for (const m of movies) {
-          const fields = movieToSearchable(m);
-          allMovieFields.push(fields);
-          if (!matchesFacetFilters(fields, filters)) continue;
-          const score = scoreSearchFields(fields, q, tokens);
+        let topLocalScore = 0;
+        for (const entry of movieIdx.entries) {
+          if (!matchesFacetFilters(entry.fields, filters)) continue;
+          const score = scoreSearchFields(entry.fields, q, tokens);
           if (score > 0) {
-            matchedMovies.push({ item: { kind: "movie", movie: m }, fields, score });
+            if (score > topLocalScore) topLocalScore = score;
+            matchedMovies.push({
+              item: { kind: "movie", movie: entry.movie },
+              fields: entry.fields,
+              score,
+            });
           }
         }
 
         const matchedSeries: ScoredEntry[] = [];
-        const allSeriesFields: SearchableFields[] = [];
-        for (const s of seriesList) {
-          const fields = seriesToSearchable(s);
-          allSeriesFields.push(fields);
-          if (!matchesFacetFilters(fields, filters)) continue;
-          const score = scoreSearchFields(fields, q, tokens);
+        for (const entry of seriesIdx.entries) {
+          if (!matchesFacetFilters(entry.fields, filters)) continue;
+          const score = scoreSearchFields(entry.fields, q, tokens);
           if (score > 0) {
-            matchedSeries.push({ item: { kind: "series", series: s }, fields, score });
+            if (score > topLocalScore) topLocalScore = score;
+            matchedSeries.push({
+              item: { kind: "series", series: entry.series },
+              fields: entry.fields,
+              score,
+            });
+          }
+        }
+
+        // Bound live upstream search wait tightly so full search stays fast while still finding unimported titles
+        if (q.length >= 2) {
+          const localMatchCount = matchedMovies.length + matchedSeries.length;
+          const maxWaitMs = topLocalScore >= 85 && localMatchCount >= 8 ? 450 : 1_400;
+          const liveHits = await searchLiveMunowatch(q, type, { maxWaitMs }).catch(() => ({
+            movies: [] as Movie[],
+            series: [] as SeriesCardItem[],
+          }));
+
+          const seenLiveMovies = new Set<string>();
+          for (const m of liveHits.movies) {
+            if (movieIdx.slugSet.has(m.slug) || seenLiveMovies.has(m.slug)) continue;
+            seenLiveMovies.add(m.slug);
+            const fields = movieToSearchable(m);
+            if (!matchesFacetFilters(fields, filters)) continue;
+            const score = scoreSearchFields(fields, q, tokens);
+            if (score > 0) {
+              matchedMovies.push({ item: { kind: "movie", movie: m }, fields, score });
+            }
+          }
+
+          const seenLiveSeries = new Set<string>();
+          for (const s of liveHits.series) {
+            if (seriesIdx.slugSet.has(s.slug) || seenLiveSeries.has(s.slug)) continue;
+            seenLiveSeries.add(s.slug);
+            const fields = seriesToSearchable(s);
+            if (!matchesFacetFilters(fields, filters)) continue;
+            const score = scoreSearchFields(fields, q, tokens);
+            if (score > 0) {
+              matchedSeries.push({ item: { kind: "series", series: s }, fields, score });
+            }
           }
         }
 
@@ -648,16 +856,10 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
           all: matchedMovies.length + matchedSeries.length,
         };
 
-        // Facets only need to be built on page 1; subsequent infinite-scroll pages reuse page 1 facets
+        // Reuse precomputed O(1) catalog facets on page 1; subsequent infinite-scroll pages reuse page 1 facets
         const facets =
           requestedPage === 1
-            ? buildFacetsFromItems(
-                type === "movie"
-                  ? allMovieFields
-                  : type === "series"
-                    ? allSeriesFields
-                    : [...allMovieFields, ...allSeriesFields],
-              )
+            ? getCachedBaseFacets(baseMovies, baseSeries, type)
             : { genres: [], categories: [], vjs: [], years: [] };
 
         const combined: ScoredEntry[] =
@@ -667,13 +869,10 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
               ? matchedSeries
               : [...matchedMovies, ...matchedSeries];
 
-        const primaryGenre = (f: SearchableFields) =>
-          [...f.genreNames].sort((a, b) => a.localeCompare(b))[0] ?? "Uncategorized";
-
         combined.sort((a, b) => {
           if (sort === "category") {
             return (
-              primaryGenre(a.fields).localeCompare(primaryGenre(b.fields)) ||
+              a.fields.primaryGenre.localeCompare(b.fields.primaryGenre) ||
               b.fields.release_year - a.fields.release_year ||
               b.fields.rating - a.fields.rating
             );
@@ -736,7 +935,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
           years: facets.years,
         };
       },
-      { ttlMs: 45_000, staleTtlMs: 180_000 },
+      { ttlMs: 45_000, staleTtlMs: 180_000, allowDistributed: false },
     );
   });
 
@@ -750,37 +949,25 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
     if (!q) return { items: [], shortcuts: [], totalMatches: 0 };
 
     return catalogCache.getOrLoad(
-      `catalog:quick:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
+      `catalog:quick:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${q}`,
       async () => {
-        const { searchLiveMunowatch } = await import("./munowatch-live.server");
-        const [baseMovies, baseSeries, liveHits] = await Promise.all([
+        const [{ searchLiveMunowatch }, baseMovies, baseSeries] = await Promise.all([
+          import("./munowatch-live.server"),
           getCachedSlimMovies(),
           getCachedSlimSeries(),
-          q.length >= 2
-            ? searchLiveMunowatch(q, "all").catch(() => ({ movies: [] as Movie[], series: [] as SeriesCardItem[] }))
-            : Promise.resolve({ movies: [] as Movie[], series: [] as SeriesCardItem[] }),
         ]);
 
-        const movieBySlug = new Map<string, Movie>();
-        for (const m of [...liveHits.movies, ...baseMovies]) {
-          if (!movieBySlug.has(m.slug)) movieBySlug.set(m.slug, m);
-        }
-        const seriesBySlug = new Map<string, SeriesCardItem>();
-        for (const s of [...liveHits.series, ...baseSeries]) {
-          if (!seriesBySlug.has(s.slug)) seriesBySlug.set(s.slug, s);
-        }
-        const movies = [...movieBySlug.values()];
-        const seriesList = [...seriesBySlug.values()];
-
+        const movieIdx = getIndexedMovies(baseMovies);
+        const seriesIdx = getIndexedSeries(baseSeries);
         const tokens = tokenizeSearchQuery(q);
-        const allFields: SearchableFields[] = [];
         const scored: Array<{ score: number; item: QuickSearchItem }> = [];
+        let topLocalScore = 0;
 
-        for (const m of movies) {
-          const fields = movieToSearchable(m);
-          allFields.push(fields);
-          const score = scoreSearchFields(fields, q, tokens);
+        for (const entry of movieIdx.entries) {
+          const score = scoreSearchFields(entry.fields, q, tokens);
           if (score > 0) {
+            if (score > topLocalScore) topLocalScore = score;
+            const m = entry.movie;
             scored.push({
               score,
               item: {
@@ -800,11 +987,11 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
           }
         }
 
-        for (const s of seriesList) {
-          const fields = seriesToSearchable(s);
-          allFields.push(fields);
-          const score = scoreSearchFields(fields, q, tokens);
+        for (const entry of seriesIdx.entries) {
+          const score = scoreSearchFields(entry.fields, q, tokens);
           if (score > 0) {
+            if (score > topLocalScore) topLocalScore = score;
+            const s = entry.series;
             scored.push({
               score,
               item: {
@@ -825,6 +1012,72 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
           }
         }
 
+        // Fast-path: if the warm local catalog already has strong matches, return immediately (<5ms)
+        // and warm live upstream search in the background so pressing Enter into /search is instant.
+        // Only await bounded live upstream search when local matches are sparse (rare/unimported title).
+        if (q.length >= 2) {
+          const hasStrongLocalHits = scored.length >= 6 || topLocalScore >= 85;
+          if (hasStrongLocalHits) {
+            void searchLiveMunowatch(q, "all").catch(() => {});
+          } else {
+            const liveHits = await searchLiveMunowatch(q, "all", { maxWaitMs: 850 }).catch(() => ({
+              movies: [] as Movie[],
+              series: [] as SeriesCardItem[],
+            }));
+
+            const seenLiveMovies = new Set<string>();
+            for (const m of liveHits.movies) {
+              if (movieIdx.slugSet.has(m.slug) || seenLiveMovies.has(m.slug)) continue;
+              seenLiveMovies.add(m.slug);
+              const score = scoreSearchFields(movieToSearchable(m), q, tokens);
+              if (score > 0) {
+                scored.push({
+                  score,
+                  item: {
+                    id: m.id,
+                    slug: m.slug,
+                    title: m.title,
+                    kind: "movie",
+                    release_year: m.release_year,
+                    rating: m.rating,
+                    vj_name: m.vj_name,
+                    poster_url: m.poster_url,
+                    backdrop_url: m.backdrop_url,
+                    yocinema_id: m.yocinema_id,
+                    genre_label: m.genres[0]?.name ?? m.categories[0]?.name ?? "",
+                  },
+                });
+              }
+            }
+
+            const seenLiveSeries = new Set<string>();
+            for (const s of liveHits.series) {
+              if (seriesIdx.slugSet.has(s.slug) || seenLiveSeries.has(s.slug)) continue;
+              seenLiveSeries.add(s.slug);
+              const score = scoreSearchFields(seriesToSearchable(s), q, tokens);
+              if (score > 0) {
+                scored.push({
+                  score,
+                  item: {
+                    id: s.id,
+                    slug: s.slug,
+                    title: s.title,
+                    kind: "series",
+                    release_year: s.release_year,
+                    rating: s.rating,
+                    vj_name: s.vj_name,
+                    poster_url: s.poster_url,
+                    backdrop_url: s.backdrop_url,
+                    yocinema_id: s.yocinema_id,
+                    genre_label: s.genres[0]?.name ?? "TV Series",
+                    episode_count: s.episode_count,
+                  },
+                });
+              }
+            }
+          }
+        }
+
         scored.sort(
           (a, b) =>
             b.score - a.score ||
@@ -832,7 +1085,7 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
             b.item.release_year - a.item.release_year,
         );
 
-        const facets = buildFacetsFromItems(allFields);
+        const facets = getCachedBaseFacets(baseMovies, baseSeries, "all");
         const shortcuts: QuickSearchShortcut[] = [];
         const cleanVjQuery = q.replace(/^vj\s+/i, "").trim();
 
@@ -875,7 +1128,7 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
           totalMatches: scored.length,
         };
       },
-      { ttlMs: 45_000, staleTtlMs: 180_000 },
+      { ttlMs: 45_000, staleTtlMs: 180_000, allowDistributed: false },
     );
   });
 
@@ -905,42 +1158,46 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
     const sort = (data.sort ?? "relevance").trim().toLowerCase();
     const requestedPage = Math.max(1, data.page ?? 1);
 
-    const cacheKey = `catalog:search:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
+    const cacheKey = `catalog:search:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${JSON.stringify([q, genre, category, year, vj, sort, requestedPage, limit])}`;
 
     return catalogCache.getOrLoad(
       cacheKey,
       async () => {
-        const { searchLiveMunowatch } = await import("./munowatch-live.server");
-        const [baseMovies, liveHits] = await Promise.all([
+        const [{ searchLiveMunowatch }, baseMovies] = await Promise.all([
+          import("./munowatch-live.server"),
           getCachedSlimMovies(),
-          q.length >= 2
-            ? searchLiveMunowatch(q, "movie").catch(() => ({ movies: [] as Movie[], series: [] }))
-            : Promise.resolve({ movies: [] as Movie[], series: [] }),
         ]);
-        const movieBySlug = new Map<string, Movie>();
-        for (const m of [...liveHits.movies, ...baseMovies]) {
-          if (!movieBySlug.has(m.slug)) movieBySlug.set(m.slug, m);
-        }
-        const movies = [...movieBySlug.values()];
+
+        const movieIdx = getIndexedMovies(baseMovies);
         const tokens = tokenizeSearchQuery(q);
         const filters = { genre, category, year, vj };
-
-        const yearsSet = new Set<number>();
-        const vjCounts = new Map<string, { name: string; count: number }>();
         const matched: Array<{ movie: Movie; score: number }> = [];
+        let topLocalScore = 0;
 
-        for (const m of movies) {
-          if (isValidCatalogYear(m.release_year)) yearsSet.add(m.release_year);
-          if (m.vj_name) {
-            const k = m.vj_name.toLowerCase();
-            const prev = vjCounts.get(k);
-            if (prev) prev.count++;
-            else vjCounts.set(k, { name: m.vj_name, count: 1 });
+        for (const entry of movieIdx.entries) {
+          if (!matchesFacetFilters(entry.fields, filters)) continue;
+          const score = scoreSearchFields(entry.fields, q, tokens);
+          if (score > 0) {
+            if (score > topLocalScore) topLocalScore = score;
+            matched.push({ movie: entry.movie, score });
           }
-          const fields = movieToSearchable(m);
-          if (!matchesFacetFilters(fields, filters)) continue;
-          const score = scoreSearchFields(fields, q, tokens);
-          if (score > 0) matched.push({ movie: m, score });
+        }
+
+        if (q.length >= 2) {
+          const maxWaitMs = topLocalScore >= 85 && matched.length >= 8 ? 450 : 1_400;
+          const liveHits = await searchLiveMunowatch(q, "movie", { maxWaitMs }).catch(() => ({
+            movies: [] as Movie[],
+            series: [] as SeriesCardItem[],
+          }));
+          const seenLive = new Set<string>();
+          for (const m of liveHits.movies) {
+            if (movieIdx.slugSet.has(m.slug) || seenLive.has(m.slug)) continue;
+            seenLive.add(m.slug);
+            const fields = movieToSearchable(m);
+            if (!matchesFacetFilters(fields, filters)) continue;
+            const score = scoreSearchFields(fields, q, tokens);
+            if (score > 0) matched.push({ movie: m, score });
+          }
         }
 
         let list = matched.map((x) => x.movie);
@@ -984,13 +1241,11 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
           limit,
           totalPages,
           hasMore: page < totalPages,
-          years: [...yearsSet].sort((a, b) => b - a),
-          vjs: [...vjCounts.values()]
-            .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-            .map((v) => v.name),
+          years: movieIdx.facets.years.map((y) => y.year),
+          vjs: movieIdx.facets.vjs.map((v) => v.name),
         };
       },
-      { ttlMs: 45_000, staleTtlMs: 180_000 },
+      { ttlMs: 45_000, staleTtlMs: 180_000, allowDistributed: false },
     );
   });
 

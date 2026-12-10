@@ -22,6 +22,9 @@ const LOCAL_SNAPSHOT_REL_PATH = "public/assets/aistudio/dashboard_96787ba3.json"
 const BACKUP_DASHBOARD_CACHE_TTL_MS = 5 * 60_000; // 5m fresh cache
 const BACKUP_DASHBOARD_STALE_TTL_MS = 30 * 60_000; // 30m SWR window so playback never blocks on /dashboard
 const BACKUP_TIMEOUT_MS = 5_000;
+const BACKUP_SEARCH_TIMEOUT_MS = 1_500;
+const BACKUP_SEARCH_FAIL_COOLDOWN_MS = 25_000;
+let lastSearchLiveFailAt = 0;
 
 type SoftwatchMovieItem = {
   id: string | number;
@@ -460,52 +463,64 @@ export async function fetchSoftwatchBackupDashboard(
   };
 }
 
-/** Searches SoftWatch live `/search?q=...` (falling back to filtering the loaded backup dashboard). */
+/** Searches SoftWatch live `/search?q=...` (bounded tightly, falling back to filtering the loaded backup dashboard). */
 export async function searchSoftwatchBackup(
   query: string,
   type: "all" | "movie" | "series",
   validateUrl: (u: string) => boolean,
+  options: { timeoutMs?: number } = {},
 ): Promise<MunowatchSearchResponse | null> {
   const cleanQuery = query.trim();
   if (!cleanQuery) return { query: "", movies: [], series: [] };
 
-  try {
-    const res = await fetch(
-      `${SOFTWATCH_BACKUP_BASE_URL}/search?q=${encodeURIComponent(cleanQuery)}`,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+  const timeoutMs = Math.max(400, Math.min(options.timeoutMs ?? BACKUP_SEARCH_TIMEOUT_MS, BACKUP_TIMEOUT_MS));
+  const now = Date.now();
+  const skipLiveSearch = lastSearchLiveFailAt > 0 && now - lastSearchLiveFailAt < BACKUP_SEARCH_FAIL_COOLDOWN_MS;
+
+  if (!skipLiveSearch) {
+    try {
+      const res = await fetch(
+        `${SOFTWATCH_BACKUP_BASE_URL}/search?q=${encodeURIComponent(cleanQuery)}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+          },
+          signal: AbortSignal.timeout(timeoutMs),
         },
-        signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
-      },
-    );
-    if (res.ok && (res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
-      const data = (await res.json()) as {
-        movies?: SoftwatchMovieItem[];
-        series?: SoftwatchSeriesItem[];
-      };
-      const movies =
-        type === "series"
-          ? []
-          : (data.movies ?? []).map((m) =>
-              mapSoftwatchMovieToDashboardItem(m, m.genres?.[0] || "Movies", validateUrl),
-            );
-      const series =
-        type === "movie"
-          ? []
-          : (data.series ?? []).map((s) => mapSoftwatchSeriesToDetail(s, validateUrl));
-      return {
-        query: cleanQuery,
-        type_filter: type,
-        total: movies.length + series.length,
-        movies,
-        series,
-      };
+      );
+      if (res.ok && (res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
+        lastSearchLiveFailAt = 0;
+        const data = (await res.json()) as {
+          movies?: SoftwatchMovieItem[];
+          series?: SoftwatchSeriesItem[];
+        };
+        const movies =
+          type === "series"
+            ? []
+            : (data.movies ?? []).map((m) =>
+                mapSoftwatchMovieToDashboardItem(m, m.genres?.[0] || "Movies", validateUrl),
+              );
+        const series =
+          type === "movie"
+            ? []
+            : (data.series ?? []).map((s) => mapSoftwatchSeriesToDetail(s, validateUrl));
+        return {
+          query: cleanQuery,
+          type_filter: type,
+          total: movies.length + series.length,
+          movies,
+          series,
+        };
+      }
+      if (res.status >= 500) {
+        lastSearchLiveFailAt = Date.now();
+      }
+    } catch {
+      lastSearchLiveFailAt = Date.now();
+      // Fall back to local backup index filtering below
     }
-  } catch {
-    // Fall back to local backup index filtering below
   }
 
   const index = await loadSoftwatchIndex();
@@ -819,4 +834,5 @@ export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;
   cachedSnapshotIndex = null;
   inFlightDashboardLoad = null;
+  lastSearchLiveFailAt = 0;
 }

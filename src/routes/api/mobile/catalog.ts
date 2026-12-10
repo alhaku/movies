@@ -551,6 +551,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                 const liveSearch = await searchLiveMunowatch(
                   qp.q,
                   type === "movies" ? "movie" : type === "series" ? "series" : "all",
+                  { maxWaitMs: 1_200 },
                 ).catch(() => ({ movies: [] as Movie[], series: [] }));
 
                 if (type !== "series" && liveSearch.movies.length > 0) {

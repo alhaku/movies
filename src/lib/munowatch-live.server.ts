@@ -585,24 +585,32 @@ export async function loadLiveMunowatchCatalog(): Promise<{
 }
 
 /**
- * Live search against Munowatch `/search?q=...` (cached 60s per query) so users can discover
- * every movie and series across the full Munowatch catalog, not only the dashboard feed.
+ * Live search against Munowatch `/search?q=...` (cached 90s per query, shared across media types)
+ * so users can discover movies and series across the full catalog without duplicate upstream calls.
+ * When `options.maxWaitMs` is provided, returns immediately if upstream exceeds the budget while
+ * allowing the background request to finish warming the cache for subsequent queries.
  */
 export async function searchLiveMunowatch(
   rawQuery: string,
   type: "all" | "movie" | "series" = "all",
+  options: { maxWaitMs?: number } = {},
 ): Promise<{ movies: Movie[]; series: SeriesCardItem[] }> {
   if (MUNOWATCH_API_DISCONNECTED) return { movies: [], series: [] };
   const cleanQuery = rawQuery.trim();
   if (cleanQuery.length < 2) return { movies: [], series: [] };
 
-  const cacheKey = `munowatch:live:search:v2:${type}:${cleanQuery.toLowerCase()}`;
-  try {
-    return await catalogCache.getOrLoad(
+  const cacheKey = `munowatch:live:search:v3:${cleanQuery.toLowerCase()}`;
+  const filterByType = (res: { movies: Movie[]; series: SeriesCardItem[] }) => ({
+    movies: type === "series" ? [] : res.movies,
+    series: type === "movie" ? [] : res.series,
+  });
+
+  const loadPromise = catalogCache
+    .getOrLoad(
       cacheKey,
       async () => {
-        // Query `/search?q=<query>` without restricting upstream type so all matching movies & series return
-        const res = await searchMunowatch(cleanQuery, "all");
+        // Query `/search?q=<query>` once for all media types so tab switches and quick->full search share one hit
+        const res = await searchMunowatch(cleanQuery, "all", { timeoutMs: 1_500, retries: 0 });
         const resAny = res as Record<string, unknown>;
         const rawItems: MunowatchDashboardItem[] = [];
         if (Array.isArray(res.items)) rawItems.push(...res.items);
@@ -642,13 +650,11 @@ export async function searchLiveMunowatch(
           const itemId = String(item.id ?? "").trim();
           if (!itemId) return;
           if (isSeriesItem(item)) {
-            if (type === "movie") return;
             if (!seriesById.has(itemId)) {
               const card = dashboardItemToSeriesCard(item, idx);
               if (card) seriesById.set(itemId, card);
             }
           } else {
-            if (type === "series") return;
             if (!movieById.has(itemId)) {
               const m = dashboardItemToMovie(item, idx);
               if (m) movieById.set(itemId, m);
@@ -661,12 +667,30 @@ export async function searchLiveMunowatch(
           series: [...seriesById.values()],
         };
       },
-      { ttlMs: 60_000, staleTtlMs: 180_000, allowDistributed: false },
-    );
-  } catch {
-    catalogCache.invalidate(cacheKey);
-    return { movies: [], series: [] };
+      { ttlMs: 90_000, staleTtlMs: 300_000, allowDistributed: false },
+    )
+    .catch(() => {
+      catalogCache.invalidate(cacheKey);
+      return { movies: [] as Movie[], series: [] as SeriesCardItem[] };
+    });
+
+  const maxWaitMs = options.maxWaitMs;
+  if (typeof maxWaitMs === "number" && maxWaitMs > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const raced = await Promise.race([
+        loadPromise,
+        new Promise<{ movies: Movie[]; series: SeriesCardItem[] }>((resolve) => {
+          timer = setTimeout(() => resolve({ movies: [], series: [] }), maxWaitMs);
+        }),
+      ]);
+      return filterByType(raced);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
+
+  return filterByType(await loadPromise);
 }
 
 /**

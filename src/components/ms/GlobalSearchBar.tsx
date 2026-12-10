@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Calendar,
   Clapperboard,
@@ -83,7 +83,11 @@ export function GlobalSearchBar() {
 
   useEffect(() => {
     const trimmed = query.trim();
-    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 200);
+    if (!trimmed) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 120);
     return () => window.clearTimeout(timer);
   }, [query]);
 
@@ -136,7 +140,10 @@ export function GlobalSearchBar() {
     return () => window.clearTimeout(timer);
   }, [mobileOpen]);
 
-  const { data, isFetching } = useQuery(quickSearchQuery(debouncedQuery));
+  const { data, isFetching } = useQuery({
+    ...quickSearchQuery(debouncedQuery),
+    placeholderData: keepPreviousData,
+  });
 
   const submitSearch = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -271,7 +278,11 @@ export function GlobalSearchBar() {
         data-form-type="other"
         suppressHydrationWarning
       >
-        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        {isFetching && debouncedQuery ? (
+          <Loader2 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-primary" />
+        ) : (
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        )}
         <input
           ref={desktopInputRef}
           type="search"
@@ -338,7 +349,11 @@ export function GlobalSearchBar() {
             data-form-type="other"
             suppressHydrationWarning
           >
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            {isFetching && debouncedQuery ? (
+              <Loader2 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-primary" />
+            ) : (
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            )}
             <input
               ref={mobileInputRef}
               type="search"
