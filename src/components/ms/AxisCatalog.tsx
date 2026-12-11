@@ -74,6 +74,8 @@ export function AxisHeroCarousel({
           key={active.subjectId || active.detailPath}
           src={bgUrl}
           alt=""
+          fetchPriority="high"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="absolute inset-0 size-full object-cover object-center opacity-55 transition-opacity duration-500"
         />

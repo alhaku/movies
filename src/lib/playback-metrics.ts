@@ -66,26 +66,30 @@ export function readNetworkHint(): NetworkHint {
 
 /**
  * Selects an optimal starting MP4 quality based on available network bandwidth.
- * Caps automatic selection at 1080p so multi-GB 2160p 4K files never stall initial startup
- * (users can still manually switch to 2160p 4K in the Quality menu at any time).
+ * Caps automatic selection at maxAutoResolution (default 1080p; 720p for large Axis MP4s)
+ * so multi-GB files never stall initial startup (users can still manually switch higher in the Quality menu).
  */
 export function selectAdaptiveMp4Quality<T extends QualityCandidate>(
   qualities: T[],
   hint: NetworkHint = readNetworkHint(),
+  maxAutoResolution = 1080,
 ): T | null {
   if (!qualities.length) return null;
   const sortedDesc = [...qualities].sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
 
-  let maxRes = 1080;
+  let maxRes = Math.min(1080, Math.max(360, maxAutoResolution));
   const eff = (hint.effectiveType ?? "").toLowerCase();
   const dl = hint.downlink;
 
   if (hint.saveData || eff === "slow-2g" || eff === "2g") {
-    maxRes = 360;
-  } else if (eff === "3g" || (typeof dl === "number" && dl > 0 && dl < 1.8)) {
-    maxRes = 480;
+    maxRes = Math.min(maxRes, 360);
+  } else if (
+    eff === "3g" ||
+    (typeof dl === "number" && dl > 0 && dl < (maxAutoResolution <= 720 ? 3.0 : 1.8))
+  ) {
+    maxRes = Math.min(maxRes, 480);
   } else if (typeof dl === "number" && dl > 0 && dl < 4.5) {
-    maxRes = 720;
+    maxRes = Math.min(maxRes, 720);
   }
 
   const preferred = sortedDesc.find((q) => q.resolution > 0 && q.resolution <= maxRes);

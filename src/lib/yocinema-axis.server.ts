@@ -1,5 +1,12 @@
 // Server-only YoCinema Non-Translated, Nigerian & Sports API client (https://axis.yocinema.dpdns.org).
 // SECURITY: Never import this file in browser bundles. API key stays strictly on the server.
+import {
+  buildAxisPosterKey,
+  hydrateMirroredPosterUrls,
+  readAxisCatalogDbCache,
+  registerAndRewriteAxisPosterUrl,
+  writeAxisCatalogDbCacheAsync,
+} from "./axis-db-cache.server";
 import { ServerSwrCache } from "./cache.server";
 import { AXIS_NON_TRANSLATED_ENABLED } from "./catalog";
 import { getServerEnv } from "./env.server";
@@ -806,11 +813,140 @@ export function normalizeSportsMatch(raw: unknown): AxisSportsMatch | null {
 }
 
 // ============================================================================
+// Persistent DB SWR Wrapper + Stable Poster URL Rewriter (Edge Proxy / R2 CDN)
+// ============================================================================
+
+async function loadAxisCatalogWithDbCache<T>(
+  cacheKey: string,
+  fetcher: () => Promise<T>,
+  opts: { ttlMs: number; staleTtlMs: number },
+): Promise<T> {
+  return axisCatalogCache.getOrLoad(
+    cacheKey,
+    async () => {
+      const dbHit = await readAxisCatalogDbCache<T>(cacheKey);
+      if (dbHit.hit && dbHit.value !== undefined) {
+        if (!dbHit.fresh) {
+          // Serve stale DB snapshot immediately and refresh upstream asynchronously
+          void fetcher()
+            .then((freshVal) => {
+              writeAxisCatalogDbCacheAsync(cacheKey, freshVal, opts.ttlMs);
+              axisCatalogCache.invalidate(cacheKey);
+            })
+            .catch(() => {});
+        }
+        return dbHit.value;
+      }
+
+      const freshVal = await fetcher();
+      writeAxisCatalogDbCacheAsync(cacheKey, freshVal, opts.ttlMs);
+      return freshVal;
+    },
+    opts,
+  );
+}
+
+async function rewriteSubjectsWithStablePosters(items: AxisSubject[]): Promise<AxisSubject[]> {
+  if (items.length === 0) return items;
+  const keys: string[] = [];
+  for (const item of items) {
+    if (item.cover && !item.cover.startsWith("/api/yocinema-axis/poster")) {
+      keys.push(
+        buildAxisPosterKey({
+          subjectId: item.subjectId,
+          detailPath: item.detailPath,
+          kind: "cover",
+          stableSeed: item.detailPath || item.title,
+        }),
+      );
+    }
+    if (item.bannerImage && !item.bannerImage.startsWith("/api/yocinema-axis/poster")) {
+      keys.push(
+        buildAxisPosterKey({
+          subjectId: item.subjectId,
+          detailPath: item.detailPath,
+          kind: "banner",
+          stableSeed: item.detailPath || item.title,
+        }),
+      );
+    }
+  }
+  await hydrateMirroredPosterUrls(keys);
+
+  return items.map((item) => {
+    const stableCover = item.cover
+      ? registerAndRewriteAxisPosterUrl({
+          subjectId: item.subjectId,
+          detailPath: item.detailPath,
+          kind: "cover",
+          rawUrl: item.cover,
+          stableSeed: item.detailPath || item.title,
+        })
+      : "";
+    const stableBanner = item.bannerImage
+      ? registerAndRewriteAxisPosterUrl({
+          subjectId: item.subjectId,
+          detailPath: item.detailPath,
+          kind: "banner",
+          rawUrl: item.bannerImage,
+          stableSeed: item.detailPath || item.title,
+        })
+      : undefined;
+    return {
+      ...item,
+      cover: stableCover,
+      ...(stableBanner ? { bannerImage: stableBanner } : {}),
+    };
+  });
+}
+
+async function rewriteDetailsWithStablePosters(details: AxisTitleDetails): Promise<AxisTitleDetails> {
+  const keys: string[] = [];
+  if (details.cover && !details.cover.startsWith("/api/yocinema-axis/poster")) {
+    keys.push(
+      buildAxisPosterKey({
+        subjectId: details.subjectId,
+        detailPath: details.detailPath,
+        kind: "cover",
+        stableSeed: details.detailPath || details.title,
+      }),
+    );
+  }
+  await hydrateMirroredPosterUrls(keys);
+
+  const stableCover = details.cover
+    ? registerAndRewriteAxisPosterUrl({
+        subjectId: details.subjectId,
+        detailPath: details.detailPath,
+        kind: "cover",
+        rawUrl: details.cover,
+        stableSeed: details.detailPath || details.title,
+      })
+    : "";
+
+  return {
+    ...details,
+    cover: stableCover,
+  };
+}
+
+/** Fetches the latest raw upstream Axis cover URL for a title (used by /api/yocinema-axis/poster on cold start or expired token). */
+export async function getAxisDetailsRawPosterUrl(detailPath: string): Promise<string | null> {
+  const cleanPath = detailPath.trim();
+  if (!cleanPath) return null;
+  const raw = await axisFetchJson<Record<string, unknown>>(
+    `/api/details/${encodeURIComponent(cleanPath)}`,
+  );
+  const cover = sanitizeAxisHttpUrl(raw["cover"]);
+  return cover || null;
+}
+
+// ============================================================================
 // Public cached API methods (strictly following official YOCINEMA TTLs)
 // ============================================================================
 
 export async function getAxisHome(): Promise<AxisHomeResponse> {
-  return axisCatalogCache.getOrLoad(
+  return loadAxisCatalogWithDbCache(
     "home:v1",
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>("/api/home");
@@ -890,10 +1026,40 @@ export async function getAxisHome(): Promise<AxisHomeResponse> {
               .flatMap((s) => s.items.slice(0, 2))
               .slice(0, 8);
 
+      const stableBanners = await rewriteSubjectsWithStablePosters(resolvedBanners);
+      const stableSections = await Promise.all(
+        sections.map(async (sec) => {
+          if (sec.type === "categories" && sec.categories?.length) {
+            return {
+              ...sec,
+              categories: sec.categories.map((cat) =>
+                cat.image
+                  ? {
+                      ...cat,
+                      image: registerAndRewriteAxisPosterUrl({
+                        kind: "category",
+                        rawUrl: cat.image,
+                        stableSeed: `${cat.title}:${cat.query}`,
+                      }),
+                    }
+                  : cat,
+              ),
+            };
+          }
+          if (sec.items.length > 0) {
+            return {
+              ...sec,
+              items: await rewriteSubjectsWithStablePosters(sec.items),
+            };
+          }
+          return sec;
+        }),
+      );
+
       return {
-        bannerCount: resolvedBanners.length,
-        banners: resolvedBanners,
-        sections,
+        bannerCount: stableBanners.length,
+        banners: stableBanners,
+        sections: stableSections,
         hasSportLive,
       };
     },
@@ -902,7 +1068,7 @@ export async function getAxisHome(): Promise<AxisHomeResponse> {
 }
 
 export async function getAxisFilters(): Promise<AxisBrowseFilters> {
-  return axisCatalogCache.getOrLoad(
+  return loadAxisCatalogWithDbCache(
     "filters:v1",
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>("/api/browse?filters=true");
@@ -924,15 +1090,16 @@ export async function getAxisTrending(
   countryFilter: string | null = null,
 ): Promise<AxisSubject[]> {
   const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
-  const items = await axisCatalogCache.getOrLoad(
+  const items = await loadAxisCatalogWithDbCache(
     `trending:v1:${safeLimit}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(
         `/api/trending?limit=${safeLimit}`,
       );
-      return extractRawList(raw)
+      const normalized = extractRawList(raw)
         .map(normalizeAxisSubject)
         .filter((x): x is AxisSubject => Boolean(x));
+      return rewriteSubjectsWithStablePosters(normalized);
     },
     { ttlMs: AXIS_CACHE_TTLS.trendingMs, staleTtlMs: 30 * 60_000 },
   );
@@ -970,13 +1137,14 @@ export async function browseAxis(params: {
   qs.set("limit", String(limit));
 
   const queryStr = qs.toString();
-  const rawResult = await axisCatalogCache.getOrLoad(
+  const rawResult = await loadAxisCatalogWithDbCache(
     `browse:v1:${queryStr}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(`/api/browse?${queryStr}`);
-      const items = extractRawList(raw)
+      const normalized = extractRawList(raw)
         .map(normalizeAxisSubject)
         .filter((x): x is AxisSubject => Boolean(x));
+      const items = await rewriteSubjectsWithStablePosters(normalized);
       const rawHasMore =
         typeof raw["hasMore"] === "boolean"
           ? raw["hasMore"]
@@ -1037,9 +1205,10 @@ export async function searchAxis(params: {
     `search:v1:${qs}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
-      const items = extractRawList(raw)
+      const normalized = extractRawList(raw)
         .map(normalizeAxisSubject)
         .filter((x): x is AxisSubject => Boolean(x));
+      const items = await rewriteSubjectsWithStablePosters(normalized);
       return {
         query: asString(raw["query"]) || q,
         total: asNumber(raw["total"], items.length),
@@ -1090,7 +1259,7 @@ export async function suggestAxis(q: string, limit = 10): Promise<AxisSearchSugg
 
 export async function getAxisDetails(detailPath: string): Promise<AxisTitleDetails> {
   const cleanPath = detailPath.trim();
-  return axisCatalogCache.getOrLoad(
+  return loadAxisCatalogWithDbCache(
     `details:v1:${cleanPath}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(
@@ -1140,7 +1309,7 @@ export async function getAxisDetails(detailPath: string): Promise<AxisTitleDetai
         });
       }
 
-      return {
+      const details: AxisTitleDetails = {
         detailPath: asString(raw["detailPath"]) || cleanPath,
         ...(asString(raw["subjectId"]) ? { subjectId: asString(raw["subjectId"]) } : {}),
         type,
@@ -1159,6 +1328,7 @@ export async function getAxisDetails(detailPath: string): Promise<AxisTitleDetai
         cast,
         dubs,
       };
+      return rewriteDetailsWithStablePosters(details);
     },
     { ttlMs: AXIS_CACHE_TTLS.detailsMs, staleTtlMs: 2 * 60 * 60_000 },
   );
@@ -1166,7 +1336,7 @@ export async function getAxisDetails(detailPath: string): Promise<AxisTitleDetai
 
 export async function getAxisSeasons(detailPath: string): Promise<AxisSeasonsResponse> {
   const cleanPath = detailPath.trim();
-  return axisCatalogCache.getOrLoad(
+  return loadAxisCatalogWithDbCache(
     `seasons:v1:${cleanPath}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(

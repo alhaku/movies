@@ -27,6 +27,7 @@ import {
   fetchAxisTrendingFn,
 } from "@/lib/yocinema-axis.functions";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
+import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
 type OriginalsSearch = {
@@ -112,6 +113,10 @@ function OriginalsPage() {
   const [inputValue, setInputValue] = useState(search.q ?? "");
   const [debouncedSuggest, setDebouncedSuggest] = useState("");
   const [suggestOpen, setSuggestOpen] = useState(false);
+
+  useEffect(() => {
+    preconnectKnownAxisCdn();
+  }, []);
 
   useEffect(() => {
     setInputValue(search.q ?? "");

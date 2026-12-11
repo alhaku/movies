@@ -356,6 +356,7 @@ function WatchAxisTitlePage() {
       key={resumeKey}
       src={s.url}
       qualitySources={s.qualities}
+      maxAutoResolution={720}
       subtitleTracks={subtitleTracks}
       title={displayTitle}
       subtitle={isTv ? `Season ${season} · Episode ${episode}` : "Original Audio"}

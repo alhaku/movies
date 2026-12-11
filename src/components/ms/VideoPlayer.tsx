@@ -106,6 +106,7 @@ export function VideoPlayer({
   externalMovieId,
   alternateAudioSources,
   qualitySources,
+  maxAutoResolution,
   subtitleTracks,
   title,
   subtitle,
@@ -142,6 +143,8 @@ export function VideoPlayer({
   alternateAudioSources?: StreamAudioSource[] | undefined;
   /** Optional direct multi-quality MP4 sources (e.g. 1080p, 720p, 480p) for auto + manual quality switching. */
   qualitySources?: ExternalQualitySource[] | undefined;
+  /** Optional resolution cap for automatic MP4 startup selection (e.g. 720 for faster initial start). */
+  maxAutoResolution?: number | undefined;
   /** Optional external WebVTT subtitle tracks (e.g. from /api/yocinema-axis/subtitle). */
   subtitleTracks?: ExternalSubtitleTrack[] | undefined;
   title: string;
@@ -265,11 +268,11 @@ export function VideoPlayer({
       ? orderedFallbacks[fallbackIndex] ?? null
       : null;
 
-  // Bandwidth-aware automatic MP4 quality selection (caps Auto at <=1080p; 4K 2160p stays selectable manually)
+  // Bandwidth-aware automatic MP4 quality selection (caps Auto at maxAutoResolution; higher options stay selectable manually)
   const autoExternalQuality = useMemo(() => {
     if (!qualitySources || qualitySources.length === 0) return null;
-    return selectAdaptiveMp4Quality(qualitySources);
-  }, [qualitySources]);
+    return selectAdaptiveMp4Quality(qualitySources, readNetworkHint(), maxAutoResolution);
+  }, [qualitySources, maxAutoResolution]);
 
   const selectedAltSource = activeAltAudioId
     ? alternateAudioSources?.find((a) => a.id === activeAltAudioId) ?? null

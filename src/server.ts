@@ -158,6 +158,8 @@ const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
   "/api/yocinema/play",
   "/api/yocinema/download",
   "/api/yocinema/image",
+  "/api/yocinema-axis/poster",
+  "/api/yocinema-axis/subtitle",
   "/api/poster",
   "/api/download",
   "/api/app/download",

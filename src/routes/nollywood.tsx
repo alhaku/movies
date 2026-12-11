@@ -1,5 +1,5 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Loader2, RefreshCw, Search, X } from "lucide-react";
@@ -12,6 +12,7 @@ import {
   fetchAxisSearchFn,
 } from "@/lib/yocinema-axis.functions";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
+import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
 type NollywoodSearch = {
@@ -62,6 +63,10 @@ function NollywoodPage() {
   const fetchBrowse = useServerFn(fetchAxisBrowseFn);
   const fetchFilters = useServerFn(fetchAxisFiltersFn);
   const fetchSearch = useServerFn(fetchAxisSearchFn);
+
+  useEffect(() => {
+    preconnectKnownAxisCdn();
+  }, []);
 
   const filtersQuery = useQuery({
     queryKey: ["axis-filters"],

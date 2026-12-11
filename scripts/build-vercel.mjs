@@ -212,10 +212,10 @@ const vercelConfig = {
       continue: true,
     },
     {
-      src: "^/api/(yocinema/image|poster)$",
+      src: "^/api/(yocinema/image|yocinema-axis/poster|poster)$",
       headers: {
-        "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
-        "CDN-Cache-Control": "public, max-age=604800, stale-while-revalidate=86400, stale-if-error=604800",
+        "Cache-Control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=604800",
+        "CDN-Cache-Control": "public, max-age=2592000, stale-while-revalidate=604800, stale-if-error=2592000",
         "Access-Control-Allow-Origin": "*",
       },
       continue: true,

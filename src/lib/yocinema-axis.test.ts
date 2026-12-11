@@ -302,6 +302,9 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       // Non-Translated home hides Nollywood & appointment sections and filters out Nigerian items
       const home = await getAxisHome();
       expect(home.banners).toHaveLength(1);
+      expect(home.banners[0]!.cover).toBe(
+        "/api/yocinema-axis/poster?k=s-101-cover&dp=oppenheimer-abc",
+      );
       expect(home.sections).toHaveLength(1);
       expect(home.sections[0]!.items.map((i) => i.detailPath)).toEqual(["oppenheimer-abc"]);
 
@@ -329,6 +332,121 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
       else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
     }
+  });
+
+  it("serves stable edge-cached poster proxy responses and redirects immediately once mirrored", async () => {
+    const {
+      registerAndRewriteAxisPosterUrl,
+      resetAxisPosterMemoryForTests,
+      seedAxisPosterAssetForTests,
+    } = await import("./axis-db-cache.server");
+    const { handleAxisPosterRequest } = await import("../routes/api/yocinema-axis/poster");
+    const origFetch = globalThis.fetch;
+
+    try {
+      resetAxisPosterMemoryForTests();
+
+      // Rejects invalid/traversal poster keys
+      const badRes = await handleAxisPosterRequest(
+        new Request("https://example.com/api/yocinema-axis/poster?k=../bad"),
+        false,
+      );
+      expect(badRes.status).toBe(400);
+
+      // Rewrites rotating upstream Axis image URL to a stable key-based proxy URL
+      const stableProxyPath = registerAndRewriteAxisPosterUrl({
+        subjectId: "555",
+        detailPath: "dune-part-two",
+        kind: "cover",
+        rawUrl: "https://cdn.yocinema.dpdns.org/m/rotating-token-xyz",
+      });
+      expect(stableProxyPath).toBe("/api/yocinema-axis/poster?k=s-555-cover&dp=dune-part-two");
+
+      // Proxies upstream image bytes with 7d browser / 30d edge CDN caching
+      const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+      globalThis.fetch = (async () =>
+        new Response(fakeJpeg, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        })) as unknown as typeof fetch;
+
+      const proxyRes = await handleAxisPosterRequest(
+        new Request(`https://example.com${stableProxyPath}`),
+        false,
+      );
+      expect(proxyRes.status).toBe(200);
+      expect(proxyRes.headers.get("content-type")).toBe("image/jpeg");
+      expect(proxyRes.headers.get("cache-control")).toContain("s-maxage=2592000");
+      expect(proxyRes.headers.get("cdn-cache-control")).toContain("max-age=2592000");
+      const etag = proxyRes.headers.get("etag");
+      expect(etag).toBeTruthy();
+
+      // Conditional ETag revalidation returns 304 without upstream fetch
+      const notModifiedRes = await handleAxisPosterRequest(
+        new Request(`https://example.com${stableProxyPath}`, {
+          headers: { "if-none-match": etag! },
+        }),
+        false,
+      );
+      expect(notModifiedRes.status).toBe(304);
+
+      // Once mirrored to R2 / Storage, catalog rewrite returns permanent CDN URL directly
+      seedAxisPosterAssetForTests({
+        posterKey: "s-555-cover",
+        subjectId: "555",
+        detailPath: "dune-part-two",
+        kind: "cover",
+        mirroredUrl: "https://cdn.example.r2.dev/axis-posters/s-555-cover.jpg",
+        sourceUrl: "https://cdn.yocinema.dpdns.org/m/rotating-token-xyz",
+        contentType: "image/jpeg",
+        updatedAtMs: Date.now(),
+      });
+
+      const directMirrored = registerAndRewriteAxisPosterUrl({
+        subjectId: "555",
+        detailPath: "dune-part-two",
+        kind: "cover",
+        rawUrl: "https://cdn.yocinema.dpdns.org/m/newer-rotating-token",
+      });
+      expect(directMirrored).toBe("https://cdn.example.r2.dev/axis-posters/s-555-cover.jpg");
+
+      // And proxy endpoint redirects old bookmarks directly to the mirrored CDN URL
+      const redirectRes = await handleAxisPosterRequest(
+        new Request(`https://example.com${stableProxyPath}`),
+        false,
+      );
+      expect(redirectRes.status).toBe(302);
+      expect(redirectRes.headers.get("location")).toBe(
+        "https://cdn.example.r2.dev/axis-posters/s-555-cover.jpg",
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+      resetAxisPosterMemoryForTests();
+    }
+  });
+
+  it("caps Axis automatic MP4 startup quality at 720p while keeping 1080p manually selectable", async () => {
+    const { selectAdaptiveMp4Quality } = await import("./playback-metrics");
+    const qualities = [
+      { resolution: 1080, url: "https://stream.yocinema.dpdns.org/m/1080" },
+      { resolution: 720, url: "https://stream.yocinema.dpdns.org/m/720" },
+      { resolution: 480, url: "https://stream.yocinema.dpdns.org/m/480" },
+      { resolution: 360, url: "https://stream.yocinema.dpdns.org/m/360" },
+    ];
+
+    expect(
+      selectAdaptiveMp4Quality(qualities, { effectiveType: "4g", downlink: 12 }, 720)?.resolution,
+    ).toBe(720);
+    expect(
+      selectAdaptiveMp4Quality(qualities, { effectiveType: "4g", downlink: 2.2 }, 720)?.resolution,
+    ).toBe(480);
+    expect(
+      selectAdaptiveMp4Quality(qualities, { saveData: true, effectiveType: "4g" }, 720)?.resolution,
+    ).toBe(360);
+    // Default cap remains 1080p for non-Axis callers
+    expect(
+      selectAdaptiveMp4Quality(qualities, { effectiveType: "4g", downlink: 12 })?.resolution,
+    ).toBe(1080);
   });
 });
 
