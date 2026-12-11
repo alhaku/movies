@@ -46,6 +46,12 @@ async function handleDownload(request: Request): Promise<Response> {
       overrideFilename: payload.filename,
       ...(payload.audioType ? { preferredAudioType: payload.audioType } : {}),
       ...(payload.endpoint ? { preferredEndpoint: payload.endpoint } : {}),
+      ...(payload.munowatchId ? { hintMunowatchId: payload.munowatchId } : {}),
+      ...(payload.munowatchSeriesCode
+        ? { hintMunowatchSeriesCode: payload.munowatchSeriesCode }
+        : {}),
+      ...(payload.seasonNumber != null ? { hintSeasonNumber: payload.seasonNumber } : {}),
+      ...(payload.episodeNumber != null ? { hintEpisodeNumber: payload.episodeNumber } : {}),
     });
   }
 

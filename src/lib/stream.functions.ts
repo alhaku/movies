@@ -1301,12 +1301,18 @@ export const getDownload = createServerFn({ method: "POST" })
       filename: resolved.filename,
       ...(resolved.yocinemaAudioType ? { audioType: resolved.yocinemaAudioType } : {}),
       ...(resolved.yocinemaEndpoint ? { endpoint: resolved.yocinemaEndpoint } : {}),
-      exp: Math.floor(Date.now() / 1000) + 60 * 30,
+      ...(resolved.munowatchId ? { munowatchId: resolved.munowatchId } : {}),
+      ...(resolved.munowatchSeriesCode
+        ? { munowatchSeriesCode: resolved.munowatchSeriesCode }
+        : {}),
+      ...(resolved.seasonNumber != null ? { seasonNumber: resolved.seasonNumber } : {}),
+      ...(resolved.episodeNumber != null ? { episodeNumber: resolved.episodeNumber } : {}),
+      exp: Math.floor(Date.now() / 1000) + 60 * 60 * 6,
     });
 
     return {
       ok: true,
-      url: `/api/download?ticket=${encodeURIComponent(ticket)}`,
+      url: `/api/download?ticket=${encodeURIComponent(ticket)}&attachment=1`,
       filename: resolved.filename,
       sizeBytes: resolved.sizeBytes,
       resumable: true,

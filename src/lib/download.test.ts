@@ -395,4 +395,72 @@ describe("Premium movie download authorization & helpers", () => {
       else process.env["BUNNY_STREAM_LIBRARY_ID"] = originalBunnyLib;
     }
   });
+
+  it("streams with Content-Disposition: attachment when ?attachment=1 is passed so browsers save directly to device files", async () => {
+    const { serveDownloadRequest } = await import("./download.server");
+    const admin = createTestAdmin();
+    const movieId = "00000000-0000-4000-8000-000000003150";
+    const premiumUser = "00000000-0000-4000-8000-000000004150";
+
+    await admin.from("subscriptions").insert({
+      user_id: premiumUser,
+      plan_id: "00000000-0000-4000-8000-000000006001",
+      plan_name: "Monthly",
+      starts_at: new Date(Date.now() - 60_000).toISOString(),
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    });
+    await admin.from("movies").insert({
+      id: movieId,
+      slug: "device-file-film",
+      title: "Device File Film",
+      description: "Test",
+      release_year: 2026,
+      duration_minutes: 100,
+      age_rating: "PG-13",
+      rating: 8.3,
+      poster_url: "/poster.jpg",
+      backdrop_url: "/backdrop.jpg",
+      published: true,
+    });
+    await admin.from("media_sources").insert({
+      movie_id: movieId,
+      video_url: "https://cdn.example.com/device-file-film.mp4",
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-type": "video/mp4", "content-length": "4" },
+        });
+      }
+      return new Response(new Uint8Array([0, 1, 2, 3]), {
+        status: 200,
+        headers: {
+          "content-type": "video/mp4",
+          "content-length": "4",
+          "accept-ranges": "bytes",
+        },
+      });
+    }) as typeof fetch;
+
+    try {
+      const req = new Request("https://moviestream.local/api/download?ticket=ok&attachment=1", {
+        method: "GET",
+      });
+      const res = await serveDownloadRequest(req, admin, premiumUser, { movieId }, {
+        overrideFilename: "Device File Film.mp4",
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-disposition")).toContain(
+        'attachment; filename="Device File Film.mp4"',
+      );
+      expect(res.headers.get("content-type")).toBe("video/mp4");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("accept-ranges")).toBe("bytes");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

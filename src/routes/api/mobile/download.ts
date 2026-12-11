@@ -16,7 +16,7 @@ import {
 import { logSecurityEvent } from "@/lib/security-log.server";
 import { MobileMediaTargetSchema, parseStrictJsonBody } from "@/lib/validation.server";
 
-const DOWNLOAD_TICKET_TTL_SECONDS = 60 * 30; // 30-minute signed download ticket
+const DOWNLOAD_TICKET_TTL_SECONDS = 60 * 60 * 6; // 6-hour signed download ticket for large mobile files
 
 export const Route = createFileRoute("/api/mobile/download")({
   server: {
@@ -156,6 +156,12 @@ export const Route = createFileRoute("/api/mobile/download")({
           filename: resolved.filename,
           ...(resolved.yocinemaAudioType ? { audioType: resolved.yocinemaAudioType } : {}),
           ...(resolved.yocinemaEndpoint ? { endpoint: resolved.yocinemaEndpoint } : {}),
+          ...(resolved.munowatchId ? { munowatchId: resolved.munowatchId } : {}),
+          ...(resolved.munowatchSeriesCode
+            ? { munowatchSeriesCode: resolved.munowatchSeriesCode }
+            : {}),
+          ...(resolved.seasonNumber != null ? { seasonNumber: resolved.seasonNumber } : {}),
+          ...(resolved.episodeNumber != null ? { episodeNumber: resolved.episodeNumber } : {}),
           exp: Math.floor(Date.now() / 1000) + DOWNLOAD_TICKET_TTL_SECONDS,
         });
 

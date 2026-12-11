@@ -29,6 +29,10 @@ export type DownloadTicketPayload = {
   filename: string;
   audioType?: YocinemaAudioType;
   endpoint?: YocinemaDownloadEndpoint;
+  munowatchId?: string;
+  munowatchSeriesCode?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
   exp: number;
 };
 
@@ -42,6 +46,10 @@ export type ResolvedDownloadSource =
       upstreamUrl: string;
       yocinemaAudioType?: YocinemaAudioType;
       yocinemaEndpoint?: YocinemaDownloadEndpoint;
+      munowatchId?: string;
+      munowatchSeriesCode?: string;
+      seasonNumber?: number;
+      episodeNumber?: number;
       requiresYocinemaKey: boolean;
       contentType: string;
     }
@@ -51,21 +59,31 @@ export type ResolvedDownloadSource =
       message?: string;
     };
 
-let ephemeralDownloadSecret: string | null = null;
+const globalDownloadSecret = globalThis as unknown as {
+  __msEphemeralDownloadSecret?: string;
+};
+
+function getDownloadTicketBaseSecret(): string {
+  // Derive deterministically from server-only env secrets so tickets signed by one
+  // route/serverless worker always verify cleanly in `/api/download`.
+  const configured =
+    getServerEnv("DOWNLOAD_TICKET_SECRET") ||
+    getServerEnv("MUNOWATCH_TICKET_SECRET") ||
+    getServerEnv("PLAYBACK_TICKET_SECRET") ||
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
+    getServerEnv("YOCINEMA_API_KEY") ||
+    getServerEnv("MUNOWATCH_API_KEY");
+  if (configured) return configured;
+
+  if (!globalDownloadSecret.__msEphemeralDownloadSecret) {
+    globalDownloadSecret.__msEphemeralDownloadSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return globalDownloadSecret.__msEphemeralDownloadSecret;
+}
 
 function getDownloadTicketSecret(): Buffer {
-  const baseSecret = getServerEnv("DOWNLOAD_TICKET_SECRET");
-  if (baseSecret) {
-    return crypto
-      .createHmac("sha256", baseSecret)
-      .update("moviestream:download-ticket:v1")
-      .digest();
-  }
-  if (!ephemeralDownloadSecret) {
-    ephemeralDownloadSecret = crypto.randomBytes(32).toString("hex");
-  }
   return crypto
-    .createHmac("sha256", ephemeralDownloadSecret)
+    .createHmac("sha256", getDownloadTicketBaseSecret())
     .update("moviestream:download-ticket:v1")
     .digest();
 }
@@ -325,10 +343,23 @@ export async function resolveDownloadSource(
     probeUpstream?: boolean;
     preferredAudioType?: YocinemaAudioType;
     preferredEndpoint?: YocinemaDownloadEndpoint;
+    hintMunowatchId?: string;
+    hintMunowatchSeriesCode?: string;
+    hintSeasonNumber?: number;
+    hintEpisodeNumber?: number;
     signal?: AbortSignal;
   } = {},
 ): Promise<ResolvedDownloadSource> {
-  const { probeUpstream = true, preferredAudioType, preferredEndpoint, signal } = options;
+  const {
+    probeUpstream = true,
+    preferredAudioType,
+    preferredEndpoint,
+    hintMunowatchId,
+    hintMunowatchSeriesCode,
+    hintSeasonNumber,
+    hintEpisodeNumber,
+    signal,
+  } = options;
 
   const access = await verifyActiveSubscription(admin, userId);
   if (!access.hasUnlimitedAccess) {
@@ -342,15 +373,24 @@ export async function resolveDownloadSource(
 
   let filename = "moviestream-video.mp4";
   let yocinemaId = src?.yocinema_movie_id ?? null;
-  let yocinemaSeason = src?.yocinema_season ?? null;
-  let yocinemaEpisode = src?.yocinema_episode ?? null;
+  let yocinemaSeason = src?.yocinema_season ?? hintSeasonNumber ?? null;
+  let yocinemaEpisode = src?.yocinema_episode ?? hintEpisodeNumber ?? null;
   const munoMod = await import("./munowatch.server");
   const munoRef = munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
   let munowatchId: string | null =
-    src?.munowatch_movie_id ?? (munoRef && munoRef.kind !== "series" ? munoRef.id : null) ?? null;
+    src?.munowatch_movie_id ??
+    (munoRef && munoRef.kind !== "series" ? munoRef.id : null) ??
+    hintMunowatchId ??
+    null;
   let munowatchSeriesCode: string | null =
-    src?.munowatch_series_code ?? (munoRef && munoRef.kind === "series" ? munoRef.code : null) ?? null;
+    src?.munowatch_series_code ??
+    (munoRef && munoRef.kind === "series" ? munoRef.code : null) ??
+    hintMunowatchSeriesCode ??
+    null;
   let munowatchFallbackSizeBytes: number | null = null;
+  let rescueTitle: string | null = null;
+  let rescueVjName: string | null = null;
+  let livePlayingUrl: string | null = null;
 
   let directCdnDownloadUrl: string | null = null;
 
@@ -364,6 +404,7 @@ export async function resolveDownloadSource(
       const mAny = m as {
         title?: string | null;
         slug?: string | null;
+        vj_name?: string | null;
         yocinema_id?: string | null;
         munowatch_id?: string | null;
         munowatch_series_code?: string | null;
@@ -371,6 +412,8 @@ export async function resolveDownloadSource(
         playback_url?: string | null;
       };
       filename = sanitizeDownloadFilename(mAny.title || mAny.slug, "moviestream-movie");
+      rescueTitle = mAny.title?.trim() || null;
+      rescueVjName = mAny.vj_name?.trim() || null;
       if (!yocinemaId && mAny.yocinema_id) yocinemaId = mAny.yocinema_id;
       if (!munowatchId && mAny.munowatch_id) munowatchId = mAny.munowatch_id;
       if (!munowatchSeriesCode && mAny.munowatch_series_code) munowatchSeriesCode = mAny.munowatch_series_code;
@@ -395,7 +438,11 @@ export async function resolveDownloadSource(
         const liveHit = await lookupLiveMunowatchStreamRef({ movieId: target.movieId });
         if (liveHit) {
           filename = sanitizeDownloadFilename(liveHit.title || liveHit.slug, "moviestream-movie");
+          rescueTitle = liveHit.title || null;
           munowatchId = liveHit.munowatchId;
+          if (liveHit.playingurl && munoMod.isSafeMunowatchMediaUrl(liveHit.playingurl)) {
+            livePlayingUrl = liveHit.playingurl;
+          }
         }
       }
     }
@@ -425,12 +472,24 @@ export async function resolveDownloadSource(
       if (ep.series_id) {
         const { data: s } = await admin
           .from("series")
-          .select("title, slug, yocinema_id")
+          .select("title, slug, vj_name, yocinema_id, munowatch_series_code")
           .eq("id", ep.series_id)
           .maybeSingle();
         if (s) {
-          seriesTitle = s.title || s.slug || "";
-          if (!yocinemaId && s.yocinema_id) yocinemaId = s.yocinema_id;
+          const sAny = s as {
+            title?: string | null;
+            slug?: string | null;
+            vj_name?: string | null;
+            yocinema_id?: string | null;
+            munowatch_series_code?: string | null;
+          };
+          seriesTitle = sAny.title || sAny.slug || "";
+          rescueTitle = sAny.title?.trim() || null;
+          rescueVjName = sAny.vj_name?.trim() || null;
+          if (!yocinemaId && sAny.yocinema_id) yocinemaId = sAny.yocinema_id;
+          if (!munowatchSeriesCode && sAny.munowatch_series_code) {
+            munowatchSeriesCode = sAny.munowatch_series_code;
+          }
         }
       }
       if (yocinemaSeason == null) yocinemaSeason = sNum;
@@ -447,6 +506,9 @@ export async function resolveDownloadSource(
       if (liveEp) {
         munowatchId = liveEp.munowatchId;
         filename = sanitizeDownloadFilename(liveEp.title || liveEp.slug, "moviestream-episode");
+        if (liveEp.playingurl && munoMod.isSafeMunowatchMediaUrl(liveEp.playingurl)) {
+          livePlayingUrl = liveEp.playingurl;
+        }
       } else if (yocinemaSeason != null && yocinemaEpisode != null) {
         filename = sanitizeDownloadFilename(`episode-s${yocinemaSeason}e${yocinemaEpisode}`);
       }
@@ -604,10 +666,52 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 2b. Munowatch resolved CDN MP4 download (always fetched server-side without Referer)
-  if (munowatchId) {
-    const munoUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+  // 2b. Munowatch / SoftWatch resolved CDN MP4 download (always fetched server-side without Referer)
+  if (munowatchId || munowatchSeriesCode) {
+    if (munowatchId && livePlayingUrl) {
+      void munoMod.seedMunowatchPlayUrlCache(munowatchId, livePlayingUrl, { memoryOnly: true }).catch(() => {});
+    }
+    let munoUrl: string | null = livePlayingUrl;
+    if (!munoUrl && munowatchId) {
+      munoUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+    }
+    if (!munoUrl && munowatchSeriesCode) {
+      const seriesRes = await munoMod
+        .resolveMunowatchSeriesPlayUrl(
+          munowatchSeriesCode,
+          yocinemaSeason ?? 1,
+          yocinemaEpisode ?? 1,
+        )
+        .catch(() => null);
+      if (seriesRes?.cdnUrl) munoUrl = seriesRes.cdnUrl;
+    }
+    if (!munoUrl && rescueTitle && munoMod.isSoftwatchBackupAvailable()) {
+      const { resolveSoftwatchBackupPlayUrlByTitle } = await import("./softwatch-backup.server");
+      const titleHit = await resolveSoftwatchBackupPlayUrlByTitle({
+        title: rescueTitle,
+        vjName: rescueVjName,
+        mediaType: "movieId" in target ? "movie" : "episode",
+        seasonNumber: yocinemaSeason ?? 1,
+        episodeNumber: yocinemaEpisode ?? 1,
+        validateUrl: munoMod.isSafeMunowatchMediaUrl,
+      }).catch(() => null);
+      if (titleHit?.resolvedUrl) {
+        munoUrl = titleHit.resolvedUrl;
+        if (munowatchId) {
+          void munoMod
+            .seedMunowatchPlayUrlCache(munowatchId, titleHit.resolvedUrl, { memoryOnly: true })
+            .catch(() => {});
+        }
+      }
+    }
+
     if (munoUrl && munoMod.isSafeMunowatchMediaUrl(munoUrl)) {
+      const munoMeta = {
+        ...(munowatchId ? { munowatchId } : {}),
+        ...(munowatchSeriesCode ? { munowatchSeriesCode } : {}),
+        ...(yocinemaSeason != null ? { seasonNumber: yocinemaSeason } : {}),
+        ...(yocinemaEpisode != null ? { episodeNumber: yocinemaEpisode } : {}),
+      };
       if (!probeUpstream) {
         return {
           ok: true,
@@ -615,6 +719,7 @@ export async function resolveDownloadSource(
           filename,
           sizeBytes: munowatchFallbackSizeBytes,
           upstreamUrl: munoUrl,
+          ...munoMeta,
           requiresYocinemaKey: false,
           contentType: "video/mp4",
         };
@@ -637,6 +742,7 @@ export async function resolveDownloadSource(
             filename,
             sizeBytes,
             upstreamUrl: munoUrl,
+            ...munoMeta,
             requiresYocinemaKey: false,
             contentType: ct,
           };
@@ -649,6 +755,7 @@ export async function resolveDownloadSource(
           filename,
           sizeBytes: munowatchFallbackSizeBytes,
           upstreamUrl: munoUrl,
+          ...munoMeta,
           requiresYocinemaKey: false,
           contentType: "video/mp4",
         };
@@ -805,19 +912,37 @@ export async function serveDownloadRequest(
     overrideFilename?: string;
     preferredAudioType?: YocinemaAudioType;
     preferredEndpoint?: YocinemaDownloadEndpoint;
+    hintMunowatchId?: string;
+    hintMunowatchSeriesCode?: string;
+    hintSeasonNumber?: number;
+    hintEpisodeNumber?: number;
   } = {},
 ): Promise<Response> {
   const reqUrl = new URL(request.url);
   const forceProxy = reqUrl.searchParams.get("proxy") === "1";
+  // Web browser device downloads pass `?attachment=1` so the browser saves the file directly
+  // into the device's Files/Downloads folder via `Content-Disposition: attachment` instead of
+  // navigating to a cross-origin MP4 player page.
+  const forceAttachment = reqUrl.searchParams.get("attachment") === "1";
 
-  // When ticket already validated the winning audioType/endpoint, skip redundant upstream probing
+  // When ticket already validated the winning audioType/endpoint or Munowatch ID, skip redundant upstream probing
   // and go straight to redirecting or streaming the file!
-  const skipProbe = Boolean(options.preferredAudioType && options.preferredEndpoint);
+  const skipProbe = Boolean(
+    (options.preferredAudioType && options.preferredEndpoint) ||
+      options.hintMunowatchId ||
+      options.hintMunowatchSeriesCode,
+  );
 
   const resolved = await resolveDownloadSource(admin, userId, target, {
     probeUpstream: !skipProbe,
     ...(options.preferredAudioType ? { preferredAudioType: options.preferredAudioType } : {}),
     ...(options.preferredEndpoint ? { preferredEndpoint: options.preferredEndpoint } : {}),
+    ...(options.hintMunowatchId ? { hintMunowatchId: options.hintMunowatchId } : {}),
+    ...(options.hintMunowatchSeriesCode
+      ? { hintMunowatchSeriesCode: options.hintMunowatchSeriesCode }
+      : {}),
+    ...(options.hintSeasonNumber != null ? { hintSeasonNumber: options.hintSeasonNumber } : {}),
+    ...(options.hintEpisodeNumber != null ? { hintEpisodeNumber: options.hintEpisodeNumber } : {}),
     signal: request.signal,
   });
 
@@ -866,10 +991,16 @@ export async function serveDownloadRequest(
       directEdgeUrl = resolved.upstreamUrl;
     }
 
-    // Default fast path: forward HTTP 302 redirect directly to the Cloudflare/CDN edge!
-    // Every browser, fetch() Range downloader, and Android DownloadManager/WorkManager follows 302
-    // automatically and downloads/resumes directly from the nearest edge POP without serverless timeouts.
-    if (!forceProxy && directEdgeUrl && isSafePublicDownloadRedirectUrl(directEdgeUrl)) {
+    // Default fast path: forward HTTP 302 redirect directly to the Cloudflare/CDN edge for mobile apps
+    // and direct Range resumers. When `?attachment=1` is requested by the web browser so the file
+    // goes directly into Device Files/Downloads, only redirect for Supabase Storage (which already
+    // includes `?download=` attachment disposition); stream all other providers with `Content-Disposition: attachment`.
+    const canRedirectEdge =
+      !forceProxy &&
+      (!forceAttachment || resolved.provider === "storage") &&
+      Boolean(directEdgeUrl && isSafePublicDownloadRedirectUrl(directEdgeUrl));
+
+    if (canRedirectEdge && directEdgeUrl) {
       return new Response(null, {
         status: 302,
         headers: {
@@ -884,7 +1015,8 @@ export async function serveDownloadRequest(
       });
     }
 
-    // Proxy path (`?proxy=1`, Munowatch, or non-redirecting origin): preserve full Range & ETag resume.
+    // Proxy / attachment path: streams straight to device Files with Content-Disposition: attachment,
+    // full Range / If-Range / ETag / Last-Modified / 416 support, and transparent expired-link refresh.
     let upstream: Response;
     if (directEdgeUrl) {
       upstream = await fetchDirectDownloadWithRetry(directEdgeUrl, extraHeaders, request.signal, reqMethod);
@@ -912,6 +1044,45 @@ export async function serveDownloadRequest(
         request.signal,
         reqMethod,
       );
+      const initialCt = upstream.headers.get("content-type");
+      const needsMunoRefresh =
+        upstream.status === 401 ||
+        upstream.status === 403 ||
+        upstream.status === 404 ||
+        upstream.status === 410 ||
+        upstream.status === 502 ||
+        upstream.status === 503 ||
+        upstream.status === 504 ||
+        ((upstream.ok || upstream.status === 206) && !isVideoLikeContentType(initialCt));
+      if (needsMunoRefresh && (resolved.munowatchId || resolved.munowatchSeriesCode)) {
+        await upstream.body?.cancel().catch(() => {});
+        let refreshedMunoUrl: string | null = null;
+        if (resolved.munowatchId) {
+          await munoMod.invalidateMunowatchPlayUrl(resolved.munowatchId, { markExpired: true });
+          refreshedMunoUrl = await munoMod
+            .resolveMunowatchPlayUrl(resolved.munowatchId, { forceRefresh: true })
+            .catch(() => null);
+        }
+        if (!refreshedMunoUrl && resolved.munowatchSeriesCode) {
+          const refreshedSeries = await munoMod
+            .resolveMunowatchSeriesPlayUrl(
+              resolved.munowatchSeriesCode,
+              resolved.seasonNumber ?? 1,
+              resolved.episodeNumber ?? 1,
+              { forceRefresh: true },
+            )
+            .catch(() => null);
+          refreshedMunoUrl = refreshedSeries?.cdnUrl ?? null;
+        }
+        if (refreshedMunoUrl && munoMod.isSafeMunowatchMediaUrl(refreshedMunoUrl)) {
+          upstream = await munoMod.fetchMunowatchMediaSafe(
+            refreshedMunoUrl,
+            extraHeaders,
+            request.signal,
+            reqMethod,
+          );
+        }
+      }
     } else {
       upstream = await fetchDirectDownloadWithRetry(
         resolved.upstreamUrl,
@@ -939,7 +1110,9 @@ export async function serveDownloadRequest(
       }
       upstream = fallback.requiresYocinemaKey
         ? await fetchYocinemaAsset(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod)
-        : await fetchDirectDownloadWithRetry(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod);
+        : fallback.provider === "munowatch" || munoMod.isMunowatchApiOriginUrl(fallback.upstreamUrl)
+          ? await munoMod.fetchMunowatchMediaSafe(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod)
+          : await fetchDirectDownloadWithRetry(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod);
     }
 
     // Preserve 416 Range Not Satisfiable with Content-Range so resuming clients learn exact total size
@@ -980,6 +1153,7 @@ export async function serveDownloadRequest(
     headers.set("Content-Disposition", buildContentDisposition(filename));
     headers.set("Accept-Ranges", "bytes");
     headers.set("Cache-Control", "private, no-store");
+    headers.set("X-Content-Type-Options", "nosniff");
     for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
