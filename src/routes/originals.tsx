@@ -1,5 +1,5 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -8,7 +8,6 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  Sparkles,
   Trophy,
   X,
 } from "lucide-react";
@@ -210,6 +209,35 @@ function OriginalsPage() {
     getNextPageParam: (lastPage) =>
       lastPage.ok && lastPage.data.hasMore ? lastPage.data.nextPage ?? lastPage.data.page + 1 : undefined,
   });
+
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadedPageCount = browseQuery.data?.pages.length ?? 0;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = browseQuery;
+
+  // Automatically load the next page as the user approaches the bottom of the grid
+  useEffect(() => {
+    const el = loadMoreSentinelRef.current;
+    if (
+      !isBrowseMode ||
+      search.q ||
+      !el ||
+      !hasNextPage ||
+      isFetchingNextPage ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void fetchNextPage();
+        }
+      },
+      { rootMargin: "500px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isBrowseMode, search.q, hasNextPage, isFetchingNextPage, fetchNextPage, loadedPageCount]);
 
   const updateSearch = (patch: Partial<OriginalsSearch>, replace = true) => {
     const merged: OriginalsSearch = { ...search, ...patch };
@@ -693,23 +721,17 @@ function OriginalsPage() {
       />
 
       {!search.q && browseQuery.hasNextPage && (
-        <div className="mt-8 flex justify-center">
-          <Button
-            variant="secondary"
-            size="lg"
-            disabled={browseQuery.isFetchingNextPage}
-            onClick={() => void browseQuery.fetchNextPage()}
-          >
-            {browseQuery.isFetchingNextPage ? (
-              <>
-                <Loader2 className="mr-2 size-4 animate-spin" /> Loading more…
-              </>
-            ) : (
-              <>
-                <Sparkles className="mr-2 size-4" /> Load more titles
-              </>
-            )}
-          </Button>
+        <div
+          ref={loadMoreSentinelRef}
+          className="mt-8 flex min-h-10 items-center justify-center"
+          aria-live="polite"
+        >
+          {browseQuery.isFetchingNextPage && (
+            <div className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-primary" />
+              <span>Loading more titles…</span>
+            </div>
+          )}
         </div>
       )}
     </div>
