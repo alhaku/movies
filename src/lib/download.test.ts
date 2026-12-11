@@ -428,13 +428,16 @@ describe("Premium movie download authorization & helpers", () => {
     });
 
     const originalFetch = globalThis.fetch;
+    let capturedGetAcceptEncoding: string | null = null;
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
       if (init?.method === "HEAD") {
         return new Response(null, {
           status: 200,
           headers: { "content-type": "video/mp4", "content-length": "4" },
         });
       }
+      capturedGetAcceptEncoding = headers.get("accept-encoding");
       return new Response(new Uint8Array([0, 1, 2, 3]), {
         status: 200,
         headers: {
@@ -453,12 +456,99 @@ describe("Premium movie download authorization & helpers", () => {
         overrideFilename: "Device File Film.mp4",
       });
       expect(res.status).toBe(200);
+      expect(capturedGetAcceptEncoding).toBe("identity");
       expect(res.headers.get("content-disposition")).toContain(
         'attachment; filename="Device File Film.mp4"',
       );
       expect(res.headers.get("content-type")).toBe("video/mp4");
+      expect(res.headers.get("content-length")).toBe("4");
+      expect(res.headers.get("x-accel-buffering")).toBe("no");
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(res.headers.get("accept-ranges")).toBe("bytes");
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      expect(Array.from(bytes)).toEqual([0, 1, 2, 3]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("rejects HLS playlist responses and dead 404/HTML upstream URLs instead of serving broken MP4s", async () => {
+    const admin = createTestAdmin();
+    const hlsContentMovieId = "00000000-0000-4000-8000-000000003160";
+    const deadMovieId = "00000000-0000-4000-8000-000000003161";
+    const premiumUser = "00000000-0000-4000-8000-000000004160";
+
+    await admin.from("subscriptions").insert({
+      user_id: premiumUser,
+      plan_id: "00000000-0000-4000-8000-000000006001",
+      plan_name: "Monthly",
+      starts_at: new Date(Date.now() - 60_000).toISOString(),
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    });
+    await admin.from("movies").insert([
+      {
+        id: hlsContentMovieId,
+        slug: "unmatched-hls-mime-xyz99",
+        title: "Unmatched HLS Mime XYZ99",
+        description: "Test",
+        release_year: 2026,
+        duration_minutes: 90,
+        age_rating: "PG-13",
+        rating: 8.0,
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        published: true,
+      },
+      {
+        id: deadMovieId,
+        slug: "unmatched-dead-link-xyz99",
+        title: "Unmatched Dead Link XYZ99",
+        description: "Test",
+        release_year: 2026,
+        duration_minutes: 90,
+        age_rating: "PG-13",
+        rating: 8.0,
+        poster_url: "/poster.jpg",
+        backdrop_url: "/backdrop.jpg",
+        published: true,
+      },
+    ]);
+    await admin.from("media_sources").insert([
+      { movie_id: hlsContentMovieId, video_url: "https://cdn.example.com/disguised-stream" },
+      { movie_id: deadMovieId, video_url: "https://cdn.example.com/removed-movie.mp4" },
+    ]);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("disguised-stream")) {
+        return new Response("#EXTM3U", {
+          status: 200,
+          headers: { "content-type": "application/vnd.apple.mpegurl" },
+        });
+      }
+      return new Response("<html>404 Not Found</html>", {
+        status: 404,
+        headers: { "content-type": "text/html" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const hlsRes = await resolveDownloadSource(
+        admin,
+        premiumUser,
+        { movieId: hlsContentMovieId },
+        { probeUpstream: true },
+      );
+      expect(hlsRes.ok).toBe(false);
+
+      const deadRes = await resolveDownloadSource(
+        admin,
+        premiumUser,
+        { movieId: deadMovieId },
+        { probeUpstream: true },
+      );
+      expect(deadRes).toMatchObject({ ok: false, reason: "source-unavailable" });
     } finally {
       globalThis.fetch = originalFetch;
     }

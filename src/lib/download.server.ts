@@ -157,6 +157,11 @@ export function parseTotalBytesFromHeaders(headers: Headers): number | null {
   return null;
 }
 
+function isHlsPlaylistUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return /\.m3u8(?:$|\?)/i.test(url.trim());
+}
+
 function isVideoLikeContentType(contentType: string | null): boolean {
   if (!contentType) return true;
   const ct = contentType.toLowerCase();
@@ -165,7 +170,10 @@ function isVideoLikeContentType(contentType: string | null): boolean {
     ct.includes("application/xml") ||
     ct.includes("text/xml") ||
     ct.includes("text/html") ||
-    ct.includes("text/plain")
+    ct.includes("text/plain") ||
+    ct.includes("text/vtt") ||
+    ct.includes("mpegurl") ||
+    ct.includes("dash+xml")
   ) {
     return false;
   }
@@ -530,8 +538,8 @@ export async function resolveDownloadSource(
   );
   const bunnyVideoIdForDownload = bunnyRef?.videoId ?? src?.bunny_video_id?.trim() ?? null;
   if (bunnyVideoIdForDownload && bunnyCfg.cdnHostname) {
-    const expiresUnixSec = Math.floor(Date.now() / 1000) + 60 * 60;
-    const bunnyCandidates = ["play_720p.mp4", "play_480p.mp4", "play_360p.mp4"]
+    const expiresUnixSec = Math.floor(Date.now() / 1000) + 60 * 60 * 6;
+    const bunnyCandidates = ["play_1080p.mp4", "play_720p.mp4", "play_480p.mp4", "play_360p.mp4"]
       .map((fileName) =>
         buildBunnySignedCdnUrl({
           cdnHostname: bunnyCfg.cdnHostname!,
@@ -542,13 +550,13 @@ export async function resolveDownloadSource(
         }),
       )
       .filter((u): u is string => Boolean(u));
-    if (!probeUpstream && bunnyCandidates[0]) {
+    if (!probeUpstream && bunnyCandidates[1]) {
       return {
         ok: true,
         provider: "bunny",
         filename,
         sizeBytes: null,
-        upstreamUrl: bunnyCandidates[0],
+        upstreamUrl: bunnyCandidates[1],
         requiresYocinemaKey: false,
         contentType: "video/mp4",
       };
@@ -557,6 +565,7 @@ export async function resolveDownloadSource(
       try {
         const res = await fetch(url, {
           method: "HEAD",
+          headers: { "Accept-Encoding": "identity" },
           signal: AbortSignal.timeout(5000),
         });
         const ct = res.headers.get("content-type") || "video/mp4";
@@ -580,11 +589,11 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 2. Supabase Storage uploaded file
+  // 2. Supabase Storage uploaded file (6-hour signed attachment URL for slow mobile connections)
   if (src?.video_path) {
     const { data: signed } = await admin.storage
       .from("videos")
-      .createSignedUrl(src.video_path, 60 * 10, { download: filename });
+      .createSignedUrl(src.video_path, 60 * 60 * 6, { download: filename });
     if (signed?.signedUrl) {
       return {
         ok: true,
@@ -599,6 +608,8 @@ export async function resolveDownloadSource(
   }
 
   // 2a. Direct CDN MP4 download from movies.playback_url, media_sources.video_url, or movieslinks.txt
+  const rejectedDirectUrls = new Set<string>();
+  let directSourceUnavailable = false;
   const { classifyStreamingUrl } = await import("./direct-cdn");
   const { lookupDirectCdnRecordByExternalId } = await import("./direct-cdn.server");
   const directCandidates = [
@@ -620,7 +631,7 @@ export async function resolveDownloadSource(
       break;
     }
   }
-  if (verifiedDirectDownloadUrl) {
+  if (verifiedDirectDownloadUrl && !isHlsPlaylistUrl(verifiedDirectDownloadUrl)) {
     if (!probeUpstream) {
       return {
         ok: true,
@@ -635,6 +646,7 @@ export async function resolveDownloadSource(
     try {
       const res = await fetch(verifiedDirectDownloadUrl, {
         method: "HEAD",
+        headers: { "Accept-Encoding": "identity" },
         redirect: "follow",
         signal: AbortSignal.timeout(5000),
       });
@@ -642,50 +654,55 @@ export async function resolveDownloadSource(
       const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
       const sizeBytes = ok
         ? parseTotalBytesFromHeaders(res.headers) ?? munowatchFallbackSizeBytes
-        : munowatchFallbackSizeBytes;
+        : null;
       await res.body?.cancel().catch(() => {});
-      return {
-        ok: true,
-        provider: "direct",
-        filename,
-        sizeBytes,
-        upstreamUrl: verifiedDirectDownloadUrl,
-        requiresYocinemaKey: false,
-        contentType: ok ? ct : "video/mp4",
-      };
+      if (ok) {
+        return {
+          ok: true,
+          provider: "direct",
+          filename,
+          sizeBytes,
+          upstreamUrl: verifiedDirectDownloadUrl,
+          requiresYocinemaKey: false,
+          contentType: ct,
+        };
+      }
+      // Remember that this URL failed validation so section 4 never serves it as an MP4,
+      // while still falling through to section 2b to rescue via SoftWatch when possible.
+      rejectedDirectUrls.add(verifiedDirectDownloadUrl);
+      if (src?.video_url && src.video_url.trim() === verifiedDirectDownloadUrl) {
+        rejectedDirectUrls.add(src.video_url);
+      }
+      directSourceUnavailable = true;
+      if (!munowatchId && !munowatchSeriesCode && !rescueTitle) {
+        return {
+          ok: false,
+          reason: "source-unavailable",
+          message: "The video file for this title is currently unavailable for download.",
+        };
+      }
     } catch {
-      return {
-        ok: true,
-        provider: "direct",
-        filename,
-        sizeBytes: munowatchFallbackSizeBytes,
-        upstreamUrl: verifiedDirectDownloadUrl,
-        requiresYocinemaKey: false,
-        contentType: "video/mp4",
-      };
+      if (!munowatchId && !munowatchSeriesCode && !rescueTitle) {
+        return {
+          ok: true,
+          provider: "direct",
+          filename,
+          sizeBytes: munowatchFallbackSizeBytes,
+          upstreamUrl: verifiedDirectDownloadUrl,
+          requiresYocinemaKey: false,
+          contentType: "video/mp4",
+        };
+      }
     }
   }
 
   // 2b. Munowatch / SoftWatch resolved CDN MP4 download (always fetched server-side without Referer)
-  if (munowatchId || munowatchSeriesCode) {
-    if (munowatchId && livePlayingUrl) {
+  if (munowatchId || munowatchSeriesCode || rescueTitle) {
+    if (munowatchId && livePlayingUrl && !isHlsPlaylistUrl(livePlayingUrl)) {
       void munoMod.seedMunowatchPlayUrlCache(munowatchId, livePlayingUrl, { memoryOnly: true }).catch(() => {});
     }
-    let munoUrl: string | null = livePlayingUrl;
-    if (!munoUrl && munowatchId) {
-      munoUrl = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
-    }
-    if (!munoUrl && munowatchSeriesCode) {
-      const seriesRes = await munoMod
-        .resolveMunowatchSeriesPlayUrl(
-          munowatchSeriesCode,
-          yocinemaSeason ?? 1,
-          yocinemaEpisode ?? 1,
-        )
-        .catch(() => null);
-      if (seriesRes?.cdnUrl) munoUrl = seriesRes.cdnUrl;
-    }
-    if (!munoUrl && rescueTitle && munoMod.isSoftwatchBackupAvailable()) {
+    const trySoftwatchTitleRescue = async (): Promise<string | null> => {
+      if (!rescueTitle || !munoMod.isSoftwatchBackupAvailable()) return null;
       const { resolveSoftwatchBackupPlayUrlByTitle } = await import("./softwatch-backup.server");
       const titleHit = await resolveSoftwatchBackupPlayUrlByTitle({
         title: rescueTitle,
@@ -695,17 +712,53 @@ export async function resolveDownloadSource(
         episodeNumber: yocinemaEpisode ?? 1,
         validateUrl: munoMod.isSafeMunowatchMediaUrl,
       }).catch(() => null);
-      if (titleHit?.resolvedUrl) {
-        munoUrl = titleHit.resolvedUrl;
+      if (titleHit?.resolvedUrl && !isHlsPlaylistUrl(titleHit.resolvedUrl)) {
         if (munowatchId) {
           void munoMod
             .seedMunowatchPlayUrlCache(munowatchId, titleHit.resolvedUrl, { memoryOnly: true })
             .catch(() => {});
         }
+        return titleHit.resolvedUrl;
       }
+      return null;
+    };
+
+    const probeMunoUrl = async (
+      candidateUrl: string,
+    ): Promise<{ ok: boolean; sizeBytes: number | null; contentType: string }> => {
+      const res = await munoMod.fetchMunowatchMediaSafe(
+        candidateUrl,
+        { "Accept-Encoding": "identity" },
+        AbortSignal.timeout(7000),
+        "HEAD",
+      );
+      const ct = res.headers.get("content-type") || "video/mp4";
+      const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
+      const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) ?? munowatchFallbackSizeBytes : null;
+      await res.body?.cancel().catch(() => {});
+      return { ok, sizeBytes, contentType: ct };
+    };
+
+    let munoUrl: string | null = livePlayingUrl && !isHlsPlaylistUrl(livePlayingUrl) ? livePlayingUrl : null;
+    if (!munoUrl && munowatchId) {
+      const resolvedById = await munoMod.resolveMunowatchPlayUrl(munowatchId).catch(() => null);
+      if (resolvedById && !isHlsPlaylistUrl(resolvedById)) munoUrl = resolvedById;
+    }
+    if (!munoUrl && munowatchSeriesCode) {
+      const seriesRes = await munoMod
+        .resolveMunowatchSeriesPlayUrl(
+          munowatchSeriesCode,
+          yocinemaSeason ?? 1,
+          yocinemaEpisode ?? 1,
+        )
+        .catch(() => null);
+      if (seriesRes?.cdnUrl && !isHlsPlaylistUrl(seriesRes.cdnUrl)) munoUrl = seriesRes.cdnUrl;
+    }
+    if (!munoUrl) {
+      munoUrl = await trySoftwatchTitleRescue();
     }
 
-    if (munoUrl && munoMod.isSafeMunowatchMediaUrl(munoUrl)) {
+    if (munoUrl && munoMod.isSafeMunowatchMediaUrl(munoUrl) && !isHlsPlaylistUrl(munoUrl)) {
       const munoMeta = {
         ...(munowatchId ? { munowatchId } : {}),
         ...(munowatchSeriesCode ? { munowatchSeriesCode } : {}),
@@ -725,27 +778,35 @@ export async function resolveDownloadSource(
         };
       }
       try {
-        const res = await munoMod.fetchMunowatchMediaSafe(
-          munoUrl,
-          {},
-          AbortSignal.timeout(7000),
-          "HEAD",
-        );
-        const ct = res.headers.get("content-type") || "video/mp4";
-        const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
-        const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) ?? munowatchFallbackSizeBytes : null;
-        await res.body?.cancel().catch(() => {});
-        if (ok) {
+        const probe = await probeMunoUrl(munoUrl);
+        if (probe.ok) {
           return {
             ok: true,
             provider: "munowatch",
             filename,
-            sizeBytes,
+            sizeBytes: probe.sizeBytes,
             upstreamUrl: munoUrl,
             ...munoMeta,
             requiresYocinemaKey: false,
-            contentType: ct,
+            contentType: probe.contentType,
           };
+        }
+        // Primary URL returned 404/403/503 or non-MP4 -> try SoftWatch title rescue once!
+        const rescued = await trySoftwatchTitleRescue();
+        if (rescued && rescued !== munoUrl && munoMod.isSafeMunowatchMediaUrl(rescued)) {
+          const rescuedProbe = await probeMunoUrl(rescued);
+          if (rescuedProbe.ok) {
+            return {
+              ok: true,
+              provider: "munowatch",
+              filename,
+              sizeBytes: rescuedProbe.sizeBytes,
+              upstreamUrl: rescued,
+              ...munoMeta,
+              requiresYocinemaKey: false,
+              contentType: rescuedProbe.contentType,
+            };
+          }
         }
       } catch {
         // Still allow download with cached size metadata
@@ -849,21 +910,67 @@ export async function resolveDownloadSource(
     }
   }
 
-  // 4. Direct MP4 URL (exclude HLS playlists, munowatch:// refs, and Bunny embed HTML pages)
+  // 4. Direct MP4 URL (exclude HLS playlists, munowatch:// refs, Bunny embed HTML pages, and rejected URLs)
   if (
     src?.video_url &&
+    !rejectedDirectUrls.has(src.video_url) &&
+    !rejectedDirectUrls.has(src.video_url.trim()) &&
     !src.video_url.startsWith("munowatch://") &&
-    !/\.m3u8($|\?)/i.test(src.video_url) &&
+    !isHlsPlaylistUrl(src.video_url) &&
     !parseBunnyEmbedUrl(src.video_url)
   ) {
+    if (!probeUpstream) {
+      return {
+        ok: true,
+        provider: "direct",
+        filename,
+        sizeBytes: null,
+        upstreamUrl: src.video_url,
+        requiresYocinemaKey: false,
+        contentType: "video/mp4",
+      };
+    }
+    try {
+      const res = await fetch(src.video_url, {
+        method: "HEAD",
+        headers: { "Accept-Encoding": "identity" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(5000),
+      });
+      const ct = res.headers.get("content-type") || "video/mp4";
+      const ok = (res.ok || res.status === 206) && isVideoLikeContentType(ct);
+      const sizeBytes = ok ? parseTotalBytesFromHeaders(res.headers) : null;
+      await res.body?.cancel().catch(() => {});
+      if (ok) {
+        return {
+          ok: true,
+          provider: "direct",
+          filename,
+          sizeBytes,
+          upstreamUrl: src.video_url,
+          requiresYocinemaKey: false,
+          contentType: ct,
+        };
+      }
+      directSourceUnavailable = true;
+    } catch {
+      return {
+        ok: true,
+        provider: "direct",
+        filename,
+        sizeBytes: null,
+        upstreamUrl: src.video_url,
+        requiresYocinemaKey: false,
+        contentType: "video/mp4",
+      };
+    }
+  }
+
+  if (directSourceUnavailable) {
     return {
-      ok: true,
-      provider: "direct",
-      filename,
-      sizeBytes: null,
-      upstreamUrl: src.video_url,
-      requiresYocinemaKey: false,
-      contentType: "video/mp4",
+      ok: false,
+      reason: "source-unavailable",
+      message: "The video file for this title is currently unavailable for download.",
     };
   }
 
@@ -963,7 +1070,11 @@ export async function serveDownloadRequest(
     ? sanitizeDownloadFilename(options.overrideFilename)
     : resolved.filename;
 
-  const extraHeaders: Record<string, string> = {};
+  // Request raw uncompressed bytes from upstream so Content-Length matches the exact full MP4
+  // file size and never gets chunk-compressed or altered mid-stream.
+  const extraHeaders: Record<string, string> = {
+    "Accept-Encoding": "identity",
+  };
   const range = request.headers.get("range");
   const ifRange = request.headers.get("if-range");
   if (range) extraHeaders["Range"] = range;
@@ -1153,10 +1264,20 @@ export async function serveDownloadRequest(
     headers.set("Content-Disposition", buildContentDisposition(filename));
     headers.set("Accept-Ranges", "bytes");
     headers.set("Cache-Control", "private, no-store");
+    headers.set("X-Accel-Buffering", "no");
     headers.set("X-Content-Type-Options", "nosniff");
     for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
+    }
+    if (
+      !range &&
+      upstream.status === 200 &&
+      !headers.has("content-length") &&
+      resolved.sizeBytes &&
+      resolved.sizeBytes > 0
+    ) {
+      headers.set("Content-Length", String(resolved.sizeBytes));
     }
 
     if (request.method === "HEAD") {

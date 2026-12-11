@@ -63,7 +63,7 @@ fs.writeFileSync(
       launcherType: "Nodejs",
       shouldAddHelpers: false,
       supportsResponseStreaming: true,
-      maxDuration: 60,
+      maxDuration: 300,
       regions: ["lhr1"],
     },
     null,
