@@ -1362,8 +1362,10 @@ describe("munowatch parsers & validators", () => {
     }
   });
 
-  it("surfaces the full SoftWatch catalog index (600+ standalone movies and 150+ multi-episode series without duplicate episode cards)", async () => {
+  it("surfaces the full deep-sweep SoftWatch catalog (1,400+ movies, 400+ series) and resolves cold-start episode lookup & playback without prior series hydration", async () => {
     const { setSoftwatchBackupPrimaryModeForTests } = await import("./munowatch.server");
+    const { fetchLiveMunowatchEpisodeById, lookupLiveMunowatchStreamRef, munowatchEpisodeUuid } =
+      await import("./munowatch-live.server");
     try {
       setSoftwatchBackupEnabledForTests(true);
       setSoftwatchBackupPrimaryModeForTests(true);
@@ -1375,27 +1377,33 @@ describe("munowatch parsers & validators", () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("503", { status: 503 }));
 
       const catalog = await loadLiveMunowatchCatalog();
-      expect(catalog.movies.length).toBeGreaterThanOrEqual(550);
-      expect(catalog.series.length).toBeGreaterThanOrEqual(150);
+      expect(catalog.movies.length).toBeGreaterThanOrEqual(1400);
+      expect(catalog.series.length).toBeGreaterThanOrEqual(400);
 
       // Multi-episode series must surface at the front with real episode_count > 1
       const multiEp = catalog.series.filter((s) => s.episode_count > 1);
-      expect(multiEp.length).toBeGreaterThanOrEqual(100);
+      expect(multiEp.length).toBeGreaterThanOrEqual(300);
       const topSeries = catalog.series[0]!;
       expect(topSeries.episode_count).toBeGreaterThanOrEqual(13);
-
-      // Opening a multi-episode series resolves all episodes from the local index even when live SoftWatch is 503
-      const ehcCard = catalog.series.find((s) => s.title === "Everybody Hates Chris");
-      expect(ehcCard).toBeDefined();
-      expect(ehcCard!.episode_count).toBe(13);
 
       // Individual episode IDs (e.g. 64481) must NOT leak as standalone movies or duplicate 1-episode series
       expect(catalog.movies.some((m) => m.munowatch_id === "64481")).toBe(false);
       expect(catalog.series.filter((s) => s.title === "Everybody Hates Chris")).toHaveLength(1);
 
-      const detail = await fetchLiveMunowatchSeriesBySlugOrId(ehcCard!.slug);
-      expect(detail).not.toBeNull();
-      expect(detail!.episodes).toHaveLength(13);
+      // Cold-start episode lookup & stream resolution MUST succeed directly from an episode UUID
+      // even BEFORE the parent series detail page has ever been visited on this server instance!
+      const ep1Uuid = munowatchEpisodeUuid("64481");
+      const streamRef = await lookupLiveMunowatchStreamRef({ episodeId: ep1Uuid });
+      expect(streamRef).not.toBeNull();
+      expect(streamRef!.kind).toBe("episode");
+      expect(streamRef!.munowatchId).toBe("64481");
+      expect(streamRef!.playingurl).toMatch(/^https:\/\/.*\.mp4/i);
+
+      const epDetail = await fetchLiveMunowatchEpisodeById(ep1Uuid);
+      expect(epDetail).not.toBeNull();
+      expect(epDetail!.munowatch_id).toBe("64481");
+      expect(epDetail!.series.title).toBe("Everybody Hates Chris");
+      expect(epDetail!.series.episodes).toHaveLength(13);
     } finally {
       catalogCache.invalidate("munowatch:live:dashboard:v2");
       catalogCache.invalidatePrefix("munowatch:live:series-detail:");

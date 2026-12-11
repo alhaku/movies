@@ -1269,6 +1269,97 @@ export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
   return null;
 }
 
+export type SoftwatchResolvedEpisodeHit = {
+  episodeId: string;
+  seriesId: string;
+  seriesTitle: string;
+  title: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  playingurl: string | null;
+  vj: string | null;
+  posterUrl: string | null;
+  durationMinutes: number | null;
+};
+
+const episodeUuidLookupCache = new WeakMap<SoftwatchIndex, Map<string, string>>();
+
+function getEpisodeUuidMap(
+  index: SoftwatchIndex,
+  computeEpisodeUuid: (episodeId: string) => string,
+): Map<string, string> {
+  const existing = episodeUuidLookupCache.get(index);
+  if (existing && existing.size >= index.episodeById.size) return existing;
+  const map = new Map<string, string>();
+  for (const epId of index.episodeById.keys()) {
+    map.set(computeEpisodeUuid(epId), epId);
+  }
+  episodeUuidLookupCache.set(index, map);
+  return map;
+}
+
+/**
+ * Resolves any SoftWatch episode by its deterministic MovieStream episode UUID (or raw episode ID)
+ * directly from the warm/full SoftWatch index in O(1) — works immediately on cold starts and after restarts
+ * without requiring the parent `/series/$slug` page to have warmed this instance first.
+ */
+export async function lookupSoftwatchBackupEpisodeByUuid(
+  episodeUuidOrId: string,
+  computeEpisodeUuid: (episodeId: string) => string,
+  validateUrl: (u: string) => boolean,
+): Promise<SoftwatchResolvedEpisodeHit | null> {
+  const cleanKey = episodeUuidOrId.trim();
+  if (!cleanKey) return null;
+
+  const index = cachedIndex ?? (await loadSoftwatchIndex({ preferInstantSnapshot: true }));
+  if (!index) return null;
+
+  const resolvedEpId =
+    (index.episodeById.has(cleanKey) ? cleanKey : null) ??
+    getEpisodeUuidMap(index, computeEpisodeUuid).get(cleanKey) ??
+    null;
+
+  if (!resolvedEpId) return null;
+  const ep = index.episodeById.get(resolvedEpId);
+  if (!ep) return null;
+
+  const seriesId = String(ep.parentSeries.id ?? ep.seriesId ?? "").trim();
+  const playingurl = normalizeBackupMediaUrl(ep.playingurl ?? ep.videoUrl, validateUrl);
+  const seasonNumber = Math.max(1, Number(ep.seasonNumber ?? 1) || 1);
+  const episodeNumber = Math.max(1, Number(ep.episodeNumber ?? 1) || 1);
+  const rawDuration = Number(ep.durationMinutes ?? 0);
+
+  return {
+    episodeId: resolvedEpId,
+    seriesId,
+    seriesTitle: (ep.parentSeries.title ?? "").trim(),
+    title: (ep.title ?? ep.parentSeries.title ?? `Episode ${episodeNumber}`).trim(),
+    seasonNumber,
+    episodeNumber,
+    playingurl,
+    vj: ep.parentSeries.translator ?? null,
+    posterUrl: ep.thumbnail || ep.parentSeries.poster || ep.parentSeries.backdrop || null,
+    durationMinutes: Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null,
+  };
+}
+
+/**
+ * Returns all indexed SoftWatch series with their complete inline seasons & episode lists
+ * so background DB ingestion can upsert newly discovered multi-episode series without redundant HTTP calls.
+ */
+export async function getSoftwatchBackupAllSeriesDetails(
+  validateUrl: (u: string) => boolean,
+): Promise<MunowatchSeriesDetail[]> {
+  const index = await loadSoftwatchIndex({ preferInstantSnapshot: true });
+  if (!index) return [];
+  const all = [...index.seriesById.values()].sort(
+    (a, b) =>
+      getSeriesEpisodeCount(b) - getSeriesEpisodeCount(a) ||
+      String(a.title ?? "").localeCompare(String(b.title ?? "")),
+  );
+  return all.map((s) => mapSoftwatchSeriesToDetail(s, validateUrl));
+}
+
 /** Test-only reset helper. */
 export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;

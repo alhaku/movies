@@ -82,6 +82,10 @@ export type LiveMunowatchStreamRef = {
   slug: string;
   playingurl: string | null;
   seriesAnchorId?: string | null;
+  seriesTitle?: string | null;
+  vjName?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
 };
 
 type RegisteredItem = {
@@ -1044,7 +1048,7 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
       // so cold Vercel instances resolve /watch/episode/$id without blocking initial series/episode render.
       if (episodes.length > 0) {
         void Promise.all(
-          episodes.slice(0, 24).map((ep) =>
+          episodes.slice(0, 60).map((ep) =>
             writeCachedStreamRef(ep.id, {
               kind: "episode",
               munowatchId: ep.munowatch_id,
@@ -1117,10 +1121,22 @@ export async function fetchLiveMunowatchEpisodeById(episodeUuidOrId: string) {
       seriesAnchorId = cachedRef.seriesAnchorId ?? null;
       epMunowatchId = cachedRef.munowatchId;
     } else {
-      await loadLiveMunowatchCatalog();
-      epReg = reg.byUuid.get(key) ?? null;
-      seriesAnchorId = epReg?.seriesAnchorId ?? null;
-      epMunowatchId = epReg?.munowatchId ?? null;
+      // Fast O(1) cold-start lookup against SoftWatch full episode index (works across restarts & serverless instances)
+      const { lookupSoftwatchBackupEpisodeByUuid } = await import("./softwatch-backup.server");
+      const swHit = await lookupSoftwatchBackupEpisodeByUuid(
+        key,
+        munowatchEpisodeUuid,
+        isSafeMunowatchMediaUrl,
+      ).catch(() => null);
+      if (swHit) {
+        seriesAnchorId = swHit.seriesId || null;
+        epMunowatchId = swHit.episodeId;
+      } else {
+        await loadLiveMunowatchCatalog();
+        epReg = reg.byUuid.get(key) ?? null;
+        seriesAnchorId = epReg?.seriesAnchorId ?? null;
+        epMunowatchId = epReg?.munowatchId ?? null;
+      }
     }
   }
 
@@ -1153,7 +1169,7 @@ export async function fetchLiveMunowatchEpisodeById(episodeUuidOrId: string) {
  * Resolves a Munowatch numeric ID (and cached CDN `playingurl` if available) for playback
  * given a deterministic UUID, slug (`...-mw-<id>`), or episode UUID.
  * Checks L1 in-memory registry, then L2 Upstash Redis ref index (cross-instance Vercel safe),
- * then dashboard hydration as a cold-start fallback.
+ * then SoftWatch full episode index (O(1) cold-start safe), then dashboard hydration.
  */
 export async function lookupLiveMunowatchStreamRef(target: {
   movieId?: string | null;
@@ -1176,8 +1192,53 @@ export async function lookupLiveMunowatchStreamRef(target: {
           slug: redisRef.slug,
           playingurl: null,
           seriesAnchorId: redisRef.seriesAnchorId ?? null,
+          seasonNumber: redisRef.seasonNumber ?? null,
+          episodeNumber: redisRef.episodeNumber ?? null,
         };
       }
+
+      // Cold-start O(1) lookup against SoftWatch full episode index (includes direct BunnyCDN MP4 URL)
+      const { lookupSoftwatchBackupEpisodeByUuid } = await import("./softwatch-backup.server");
+      const swHit = await lookupSoftwatchBackupEpisodeByUuid(
+        cleanEpId,
+        munowatchEpisodeUuid,
+        isSafeMunowatchMediaUrl,
+      ).catch(() => null);
+      if (swHit) {
+        const epUuid = munowatchEpisodeUuid(swHit.episodeId);
+        const seriesSlug = buildCanonicalSlug(swHit.seriesTitle || swHit.title, swHit.seriesId || swHit.episodeId);
+        const vjName = cleanVjForCatalog(swHit.vj);
+        registerItem({
+          kind: "episode",
+          uuid: epUuid,
+          munowatchId: swHit.episodeId,
+          slug: seriesSlug,
+          title: swHit.title,
+          vjName,
+          posterUrl: sanitizeMunowatchImageUrl(swHit.posterUrl),
+          description: "",
+          durationMinutes: swHit.durationMinutes ?? 45,
+          categoryName: "TV Series",
+          playingurl: swHit.playingurl,
+          seriesAnchorId: swHit.seriesId || null,
+          seriesCode: swHit.seriesId || null,
+          seasonNumber: swHit.seasonNumber,
+          episodeNumber: swHit.episodeNumber,
+        });
+        return {
+          kind: "episode",
+          munowatchId: swHit.episodeId,
+          title: swHit.title,
+          slug: seriesSlug,
+          playingurl: swHit.playingurl,
+          seriesAnchorId: swHit.seriesId || null,
+          seriesTitle: swHit.seriesTitle || null,
+          vjName: vjName || null,
+          seasonNumber: swHit.seasonNumber,
+          episodeNumber: swHit.episodeNumber,
+        };
+      }
+
       await loadLiveMunowatchCatalog();
       hit = reg.byUuid.get(cleanEpId) ?? null;
     }
@@ -1189,6 +1250,9 @@ export async function lookupLiveMunowatchStreamRef(target: {
         slug: hit.slug,
         playingurl: hit.playingurl,
         seriesAnchorId: hit.seriesAnchorId ?? null,
+        vjName: hit.vjName || null,
+        seasonNumber: hit.seasonNumber ?? null,
+        episodeNumber: hit.episodeNumber ?? null,
       };
     }
     return null;

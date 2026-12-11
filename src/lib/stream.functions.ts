@@ -427,6 +427,8 @@ export const getStream = createServerFn({ method: "POST" })
       episode_number: number | null;
       series: {
         published?: boolean | null;
+        title?: string | null;
+        vj_name?: string | null;
         yocinema_id?: string | null;
         munowatch_series_code?: string | null;
       } | null;
@@ -576,12 +578,14 @@ export const getStream = createServerFn({ method: "POST" })
         liveDirectPlayingUrl = liveEp.playingurl ?? null;
         epMeta = {
           id: episodeId,
-          season_number: 1,
-          episode_number: 1,
+          season_number: liveEp.seasonNumber ?? 1,
+          episode_number: liveEp.episodeNumber ?? 1,
           series: {
             published: true,
+            title: liveEp.seriesTitle ?? liveEp.title,
+            vj_name: liveEp.vjName ?? null,
             yocinema_id: null,
-            munowatch_series_code: null,
+            munowatch_series_code: liveEp.seriesAnchorId ?? null,
           },
         };
       }

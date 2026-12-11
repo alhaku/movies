@@ -24,6 +24,8 @@ import {
   isMunowatchPlaceholderTitle,
   isMunowatchPlaceholderVj,
   isSafeMunowatchMediaUrl,
+  isSoftwatchBackupAvailable,
+  isSoftwatchBackupPrimaryMode,
   isValidMunowatchReleaseYear,
   MunowatchApiError,
   munowatchApiKey,
@@ -923,7 +925,11 @@ export async function syncMunowatchCatalog(
       };
     }
 
-    if ((triggerType === "scheduled" || triggerType === "boot") && !isMunowatchApiKeyConfigured()) {
+    if (
+      (triggerType === "scheduled" || triggerType === "boot") &&
+      !isMunowatchApiKeyConfigured() &&
+      !isSoftwatchBackupAvailable()
+    ) {
       return {
         logId: crypto.randomUUID(),
         status: "failed",
@@ -937,7 +943,7 @@ export async function syncMunowatchCatalog(
         newTitles: [],
         latestUpstreamTimestamp: null,
         errors: [
-          "MUNOWATCH_API_KEY is not configured in server environment secrets; automatic background sync is paused until configured.",
+          "MUNOWATCH_API_KEY is not configured and SoftWatch backup is unavailable; automatic background sync is paused.",
         ],
       };
     }
@@ -1020,12 +1026,12 @@ export async function syncMunowatchCatalog(
           .from("movies")
           .select(movieSelectCols)
           .order("created_at", { ascending: false })
-          .limit(1000),
+          .limit(5000),
         supabaseAdmin
           .from("movies")
           .select(movieSelectCols)
           .ilike("slug", "%-mw-%")
-          .limit(1000),
+          .limit(5000),
         supabaseAdmin
           .from("movies")
           .select(movieSelectCols)
@@ -1051,7 +1057,7 @@ export async function syncMunowatchCatalog(
               ? "id, slug, title, release_year, munowatch_id, munowatch_series_code, munowatch_synced_at"
               : "id, slug, title, release_year",
           )
-          .limit(1000),
+          .limit(5000),
       ]);
 
       channelsSynced = channelsRes.length;
@@ -1680,8 +1686,28 @@ export async function syncMunowatchCatalog(
         }
       }
 
-      // 5. Upsert discovered series from /search & resolve series details from dashboard seed IDs
-      for (const sr of discoveredSeriesDetails.values()) {
+      // 5. Upsert discovered series from /search & SoftWatch full index, then resolve remaining dashboard seeds
+      const hydratedSeriesCodes = new Set<string>();
+      if (includeSeriesDetails && isSoftwatchBackupPrimaryMode() && isSoftwatchBackupAvailable()) {
+        const { getSoftwatchBackupAllSeriesDetails } = await import("./softwatch-backup.server");
+        const backupSeries = await getSoftwatchBackupAllSeriesDetails(isSafeMunowatchMediaUrl).catch(
+          () => [] as MunowatchSeriesDetail[],
+        );
+        for (const sr of backupSeries) {
+          const code = sr.series_code ? String(sr.series_code).trim() : "";
+          const key = code || sr.slug || slugify(sr.title);
+          if (!key) continue;
+          const prev = discoveredSeriesDetails.get(key);
+          const prevEps = prev?.episodes?.length ?? 0;
+          const nextEps = sr.episodes?.length ?? 0;
+          if (!prev || nextEps > prevEps) {
+            discoveredSeriesDetails.set(key, sr);
+          }
+          if (code) hydratedSeriesCodes.add(code);
+        }
+      }
+
+      await runPool([...discoveredSeriesDetails.values()], 6, async (sr) => {
         try {
           const res = await upsertSeriesFromDetail({
             admin: supabaseAdmin,
@@ -1691,7 +1717,7 @@ export async function syncMunowatchCatalog(
             existingSeriesBySlug,
             knownCatalogYearByTitle,
           });
-          if (!res.seriesId) continue;
+          if (!res.seriesId) return;
           seriesSynced++;
           seasonsSynced += res.seasonsSynced;
           episodesSynced += res.episodesSynced;
@@ -1709,15 +1735,15 @@ export async function syncMunowatchCatalog(
         } catch (err) {
           errors.push(`Series ${sr.title}: ${err instanceof Error ? err.message : String(err)}`);
         }
-      }
+      });
 
       if (includeSeriesDetails && seriesSeedItems.length > 0) {
-        // Deduplicate by seriesCode or slugified title so multiple episode seeds of the same show fetch once
+        // Deduplicate by seriesCode or slugified title and skip any series already hydrated above
         const dedupedSeriesSeeds: CollectedItem[] = [];
-        const seenSeriesKeys = new Set<string>();
+        const seenSeriesKeys = new Set<string>(hydratedSeriesCodes);
         for (const seed of seriesSeedItems) {
           const key = seed.seriesCode || slugify(seed.title) || seed.id;
-          if (seenSeriesKeys.has(key)) continue;
+          if (seenSeriesKeys.has(key) || seenSeriesKeys.has(seed.id)) continue;
           seenSeriesKeys.add(key);
           dedupedSeriesSeeds.push(seed);
         }
@@ -2493,10 +2519,10 @@ export function ensureMunowatchScheduler() {
   munowatchSchedulerStartedAtMs = Date.now();
   const intervalMs = getMunowatchSyncIntervalMinutes() * 60 * 1000;
 
-  // Non-blocking boot check: auto-sync Munowatch immediately if stale or never synced (or stub rows exist)
+  // Non-blocking boot check: auto-sync Munowatch/SoftWatch immediately if stale or never synced (or stub rows exist)
   void (async () => {
     try {
-      if (!isMunowatchApiKeyConfigured()) return;
+      if (!isMunowatchApiKeyConfigured() && !isSoftwatchBackupAvailable()) return;
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
       const [lastSuccessRes, stubTitleRes, stubDescRes] = await Promise.all([
         supabaseAdmin

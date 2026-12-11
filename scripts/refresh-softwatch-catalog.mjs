@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Harvests the complete SoftWatch backup catalog (dashboard + /api/movies + /api/series + A-Z/0-9 search index)
-// into public/assets/aistudio/softwatch_catalog_index.json so the site instantly surfaces all movies
-// and multi-episode series with playable MP4 URLs.
+// Performs a fast, high-coverage deep sweep of the SoftWatch backup catalog
+// (dashboard + /api/movies + /api/series + 1-char + high-yield 2-char prefixes + VJ/year/word queries
+// + series episode hydration) to work around SoftWatch's ~8 series / ~136 movie per-query search cap.
+// Writes deduplicated standalone movies and complete multi-episode series to
+// public/assets/aistudio/softwatch_catalog_index.json.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -10,18 +12,24 @@ const BASE = "https://softwatch.ai.studio";
 const OUT_PATH = path.resolve(process.cwd(), "public/assets/aistudio/softwatch_catalog_index.json");
 const SNAPSHOT_PATH = path.resolve(process.cwd(), "public/assets/aistudio/dashboard_96787ba3.json");
 
-async function fetchJson(endpoint, timeoutMs = 12_000) {
-  const res = await fetch(`${BASE}${endpoint}`, {
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
-    },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) return null;
-  const ct = (res.headers.get("content-type") || "").toLowerCase();
-  if (!ct.includes("json")) return null;
-  return res.json();
+const CONCURRENCY = 16;
+
+async function fetchJson(endpoint, timeoutMs = 8_000) {
+  try {
+    const res = await fetch(`${BASE}${endpoint}`, {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("json")) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
 }
 
 function episodeCountOf(series) {
@@ -31,18 +39,19 @@ function episodeCountOf(series) {
 
 function mergeSeries(prev, next) {
   if (!prev) return next;
-  const prevEps = episodeCountOf(prev);
-  const nextEps = episodeCountOf(next);
-  // Keep whichever record has the richer seasons/episodes list
-  if (nextEps > prevEps) {
-    return { ...prev, ...next };
-  }
   const prevInline = (prev.seasons || []).reduce((sum, s) => sum + (s.episodes?.length || 0), 0);
   const nextInline = (next.seasons || []).reduce((sum, s) => sum + (s.episodes?.length || 0), 0);
-  if (nextInline > prevInline) {
-    return { ...prev, ...next };
+  const prevTotal = episodeCountOf(prev);
+  const nextTotal = episodeCountOf(next);
+  if (nextInline > prevInline || (nextInline === prevInline && nextTotal > prevTotal)) {
+    return { ...prev, ...next, totalEpisodesCount: Math.max(prevTotal, nextTotal) };
   }
-  return { ...next, ...prev, seasons: prev.seasons?.length ? prev.seasons : next.seasons };
+  return {
+    ...next,
+    ...prev,
+    seasons: prev.seasons?.length ? prev.seasons : next.seasons,
+    totalEpisodesCount: Math.max(prevTotal, nextTotal),
+  };
 }
 
 function mergeMovie(prev, next) {
@@ -60,118 +69,24 @@ function mergeMovie(prev, next) {
   };
 }
 
-async function main() {
-  console.log("Fetching SoftWatch dashboard, movies, and series...");
-  const [dashboard, moviesApi, seriesApi] = await Promise.all([
-    fetchJson("/api/dashboard"),
-    fetchJson("/api/movies?limit=1000"),
-    fetchJson("/api/series?limit=1000"),
-  ]);
-
-  const moviesById = new Map();
-  const seriesById = new Map();
-
-  // Seed from existing bundled snapshot first so previously indexed titles aren't lost
-  if (fs.existsSync(SNAPSHOT_PATH)) {
-    try {
-      const snap = JSON.parse(fs.readFileSync(SNAPSHOT_PATH, "utf8"));
-      for (const k of [
-        "featured",
-        "latestUploads",
-        "popularMovies",
-        "actionMovies",
-        "sciFiMovies",
-        "romanceDrama",
-        "horrorThriller",
-        "vjTranslated",
-      ]) {
-        for (const m of snap[k] || []) {
-          if (m && m.id != null) moviesById.set(String(m.id), mergeMovie(moviesById.get(String(m.id)), m));
-        }
-      }
-      for (const s of snap.popularSeries || []) {
-        if (s && s.id != null) seriesById.set(String(s.id), mergeSeries(seriesById.get(String(s.id)), s));
-      }
-    } catch {
-      // ignore invalid snapshot
+async function runBatched(items, worker, concurrency = CONCURRENCY) {
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await worker(items[idx], idx);
     }
-  }
-
-  if (dashboard && typeof dashboard === "object") {
-    for (const k of [
-      "featured",
-      "latestUploads",
-      "popularMovies",
-      "actionMovies",
-      "sciFiMovies",
-      "romanceDrama",
-      "horrorThriller",
-      "vjTranslated",
-    ]) {
-      for (const m of dashboard[k] || []) {
-        if (m && m.id != null) moviesById.set(String(m.id), mergeMovie(moviesById.get(String(m.id)), m));
-      }
-    }
-    for (const s of dashboard.popularSeries || []) {
-      if (s && s.id != null) seriesById.set(String(s.id), mergeSeries(seriesById.get(String(s.id)), s));
-    }
-  }
-
-  for (const m of moviesApi?.movies || []) {
-    if (m && m.id != null) moviesById.set(String(m.id), mergeMovie(moviesById.get(String(m.id)), m));
-  }
-  for (const s of seriesApi?.series || []) {
-    if (s && s.id != null) seriesById.set(String(s.id), mergeSeries(seriesById.get(String(s.id)), s));
-  }
-
-  // Sweep A-Z and 0-9 through /api/search in polite batches of 6
-  const queries = "abcdefghijklmnopqrstuvwxyz0123456789".split("");
-  console.log(`Sweeping ${queries.length} search buckets on SoftWatch...`);
-  for (let i = 0; i < queries.length; i += 6) {
-    const batch = queries.slice(i, i + 6);
-    const results = await Promise.all(
-      batch.map((q) => fetchJson(`/api/search?q=${encodeURIComponent(q)}`, 10_000).catch(() => null)),
-    );
-    for (const res of results) {
-      if (!res || typeof res !== "object") continue;
-      for (const m of res.movies || []) {
-        if (m && m.id != null) moviesById.set(String(m.id), mergeMovie(moviesById.get(String(m.id)), m));
-      }
-      for (const s of res.series || []) {
-        if (s && s.id != null) seriesById.set(String(s.id), mergeSeries(seriesById.get(String(s.id)), s));
-      }
-    }
-  }
-
-  // Hydrate any series whose inline episode list is shorter than its totalEpisodesCount
-  const seriesNeedingDetail = [...seriesById.values()].filter((s) => {
-    const inline = (s.seasons || []).reduce((sum, sec) => sum + (sec.episodes?.length || 0), 0);
-    const total = Number(s.totalEpisodesCount || 0);
-    return inline === 0 || (total > 0 && inline < total);
   });
-  if (seriesNeedingDetail.length > 0) {
-    console.log(`Hydrating full episode lists for ${seriesNeedingDetail.length} series...`);
-    for (let i = 0; i < seriesNeedingDetail.length; i += 6) {
-      const batch = seriesNeedingDetail.slice(i, i + 6);
-      const details = await Promise.all(
-        batch.map((s) => fetchJson(`/api/series/${encodeURIComponent(String(s.id))}`, 10_000).catch(() => null)),
-      );
-      for (const det of details) {
-        if (det && det.id != null) {
-          seriesById.set(String(det.id), mergeSeries(seriesById.get(String(det.id)), det));
-        }
-      }
-    }
-  }
+  await Promise.all(runners);
+}
 
-  // Sort series so multi-episode series appear first, then by title
+function writeIndex(moviesById, seriesById) {
   const allSeries = [...seriesById.values()].sort((a, b) => {
     const diff = episodeCountOf(b) - episodeCountOf(a);
     if (diff !== 0) return diff;
     return String(a.title || "").localeCompare(String(b.title || ""));
   });
 
-  // Collect all episode IDs belonging to indexed series so episodes are never duplicated as standalone movies
   const seriesEpisodeIds = new Set();
   for (const s of allSeries) {
     for (const sec of s.seasons || []) {
@@ -208,9 +123,151 @@ async function main() {
 
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
   fs.writeFileSync(OUT_PATH, JSON.stringify(payload), "utf8");
-  const sizeKb = Math.round(fs.statSync(OUT_PATH).size / 1024);
+  return {
+    movies: allMovies.length,
+    series: allSeries.length,
+    multiEpCount,
+    totalEpisodes,
+    sizeKb: Math.round(fs.statSync(OUT_PATH).size / 1024),
+  };
+}
+
+async function main() {
+  const startedAt = Date.now();
+  const moviesById = new Map();
+  const seriesById = new Map();
+
+  const ingestMovie = (m) => {
+    if (m && m.id != null) {
+      const id = String(m.id).trim();
+      if (id) moviesById.set(id, mergeMovie(moviesById.get(id), m));
+    }
+  };
+  const ingestSeries = (s) => {
+    if (s && s.id != null) {
+      const id = String(s.id).trim();
+      if (id) seriesById.set(id, mergeSeries(seriesById.get(id), s));
+    }
+  };
+
+  for (const seedFile of [OUT_PATH, SNAPSHOT_PATH]) {
+    if (!fs.existsSync(seedFile)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(seedFile, "utf8"));
+      if (Array.isArray(parsed.movies)) parsed.movies.forEach(ingestMovie);
+      if (Array.isArray(parsed.series)) parsed.series.forEach(ingestSeries);
+      for (const k of [
+        "featured",
+        "latestUploads",
+        "popularMovies",
+        "actionMovies",
+        "sciFiMovies",
+        "romanceDrama",
+        "horrorThriller",
+        "vjTranslated",
+      ]) {
+        for (const m of parsed[k] || []) ingestMovie(m);
+      }
+      for (const s of parsed.popularSeries || []) ingestSeries(s);
+    } catch {
+      // ignore invalid seed
+    }
+  }
+
+  const [dashboard, moviesApi, seriesApi] = await Promise.all([
+    fetchJson("/api/dashboard"),
+    fetchJson("/api/movies?limit=1000"),
+    fetchJson("/api/series?limit=1000"),
+  ]);
+
+  if (dashboard && typeof dashboard === "object") {
+    for (const k of [
+      "featured",
+      "latestUploads",
+      "popularMovies",
+      "actionMovies",
+      "sciFiMovies",
+      "romanceDrama",
+      "horrorThriller",
+      "vjTranslated",
+    ]) {
+      for (const m of dashboard[k] || []) ingestMovie(m);
+    }
+    for (const s of dashboard.popularSeries || []) ingestSeries(s);
+  }
+  for (const m of moviesApi?.movies || []) ingestMovie(m);
+  for (const s of seriesApi?.series || []) ingestSeries(s);
+
+  // High-yield prefix & keyword list designed to bypass SoftWatch's ~8 series / ~136 movie cap in ~40s
+  const highYieldQueries = Array.from(
+    new Set([
+      ..."abcdefghijklmnopqrstuvwxyz0123456789".split(""),
+      // Consonant + vowel / digraph combinations covering >95% of English, Korean, Indian, Turkish, Luganda titles
+      "ba", "be", "bi", "bl", "bo", "br", "bu",
+      "ca", "ce", "ch", "ci", "cl", "co", "cr", "cu",
+      "da", "de", "di", "do", "dr", "du",
+      "fa", "fe", "fi", "fl", "fo", "fr", "fu",
+      "ga", "ge", "gh", "gi", "go", "gr", "gu",
+      "ha", "he", "hi", "ho", "hu",
+      "ja", "je", "ji", "jo", "ju",
+      "ka", "ke", "kh", "ki", "kn", "ko", "kr", "ku",
+      "la", "le", "li", "lo", "lu",
+      "ma", "me", "mi", "mo", "mu", "my",
+      "na", "ne", "ni", "no", "nu",
+      "pa", "pe", "ph", "pi", "pl", "po", "pr", "pu",
+      "qu",
+      "ra", "re", "ri", "ro", "ru",
+      "sa", "sc", "se", "sh", "si", "sk", "sl", "sm", "sn", "so", "sp", "st", "su", "sw",
+      "ta", "te", "th", "ti", "to", "tr", "tu", "tw",
+      "va", "ve", "vi", "vo",
+      "wa", "we", "wh", "wi", "wo", "wr",
+      "ya", "ye", "yo", "yu",
+      "za", "ze", "zi", "zo",
+      // Common vowel openings
+      "ab", "ac", "ad", "af", "ag", "al", "am", "an", "ap", "ar", "as", "at", "av", "aw",
+      "ea", "ed", "el", "em", "en", "ep", "er", "es", "et", "ev", "ex",
+      "ic", "id", "if", "il", "im", "in", "ir", "is", "it",
+      "ob", "oc", "of", "ol", "om", "on", "op", "or", "os", "ou", "ov",
+      "ul", "um", "un", "up", "ur", "us",
+      // Top VJs & years & high-frequency title stems
+      "vj junior", "vj emmy", "vj jingo", "vj ice p", "vj mark", "vj muba", "vj ulio",
+      "vj ivo", "vj mox", "vj hd", "vj cabs", "vj banks", "vj tom", "vj eddy",
+      "vj dan de", "vj soul", "vj kevin", "vj sammy", "vj baros", "vj nelly",
+      "vj ghost", "vj ks", "vj kimuli", "vj jumpers", "vj shao khan", "vj uncle t",
+      "vj little t", "vj aaron",
+      "the ", "man ", "love", "kill", "dark", "king", "war ", "girl", "blood",
+      "night", "dead", "last", "fire", "house", "secret", "shadow", "dragon",
+      "black", "white", "world", "final", "heart", "dream", "legend", "story",
+      "2026", "2025", "2024", "2023", "2022", "2021", "2020",
+    ]),
+  );
+
+  console.log(`Running fast deep sweep (${highYieldQueries.length} queries @ concurrency ${CONCURRENCY})...`);
+  await runBatched(highYieldQueries, async (q) => {
+    const res = await fetchJson(`/api/search?q=${encodeURIComponent(q)}`, 8_000);
+    if (!res || typeof res !== "object") return;
+    (res.movies || []).forEach(ingestMovie);
+    (res.series || []).forEach(ingestSeries);
+  });
+
+  // Hydrate full episode lists for any series where inline episodes < totalEpisodesCount
+  const seriesNeedingDetail = [...seriesById.values()].filter((s) => {
+    const inline = (s.seasons || []).reduce((sum, sec) => sum + (sec.episodes?.length || 0), 0);
+    const total = Number(s.totalEpisodesCount || 0);
+    return inline === 0 || (total > 0 && inline < total);
+  });
+  if (seriesNeedingDetail.length > 0) {
+    console.log(`Hydrating full episode lists for ${seriesNeedingDetail.length} series...`);
+    await runBatched(seriesNeedingDetail, async (s) => {
+      const det = await fetchJson(`/api/series/${encodeURIComponent(String(s.id))}`, 8_000);
+      if (det && det.id != null) ingestSeries(det);
+    });
+  }
+
+  const summary = writeIndex(moviesById, seriesById);
+  const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log(
-    `Wrote ${OUT_PATH} (${sizeKb} KB): ${allMovies.length} movies, ${allSeries.length} series (${multiEpCount} multi-episode), ${totalEpisodes} episodes.`,
+    `Deep sweep complete in ${elapsedSec}s! Wrote ${OUT_PATH} (${summary.sizeKb} KB): ${summary.movies} movies, ${summary.series} series (${summary.multiEpCount} multi-episode), ${summary.totalEpisodes} episodes.`,
   );
 }
 

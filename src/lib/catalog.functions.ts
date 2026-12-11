@@ -1610,7 +1610,15 @@ export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
       cacheKey,
       async () => {
         const { fetchLiveMunowatchEpisodeById } = await import("./munowatch-live.server");
-        return fetchLiveMunowatchEpisodeById(data.id).catch(() => null);
+        const live = await fetchLiveMunowatchEpisodeById(data.id).catch(() => null);
+        if (live) return live;
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { data: dbEp } = await supabaseAdmin
+          .from("episodes")
+          .select("*, series(*, episodes(id, season_number, episode_number, title))")
+          .eq("id", data.id)
+          .maybeSingle();
+        return dbEp ?? null;
       },
       { ttlMs: 90_000, staleTtlMs: 300_000, allowDistributed: false },
     );
