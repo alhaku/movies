@@ -1413,4 +1413,32 @@ describe("munowatch parsers & validators", () => {
       setSoftwatchBackupEnabledForTests(null);
     }
   });
+
+  it("loads the full bundled SoftWatch series and movie catalog on serverless/edge runtimes with no local filesystem", async () => {
+    const fsMod = await import("node:fs");
+    const { setSoftwatchBackupPrimaryModeForTests } = await import("./munowatch.server");
+    const existsSpy = vi.spyOn(fsMod.default, "existsSync").mockReturnValue(false);
+    try {
+      setSoftwatchBackupEnabledForTests(true);
+      setSoftwatchBackupPrimaryModeForTests(true);
+      resetSoftwatchBackupForTests();
+      resetStreamLinkCacheForTests();
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("503", { status: 503 }));
+
+      const catalog = await loadLiveMunowatchCatalog();
+      expect(catalog.movies.length).toBeGreaterThanOrEqual(1400);
+      expect(catalog.series.length).toBeGreaterThanOrEqual(400);
+      expect(catalog.series.filter((s) => s.episode_count > 1).length).toBeGreaterThanOrEqual(300);
+    } finally {
+      existsSpy.mockRestore();
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      resetStreamLinkCacheForTests();
+      resetSoftwatchBackupForTests();
+      setSoftwatchBackupPrimaryModeForTests(null);
+      setSoftwatchBackupEnabledForTests(null);
+    }
+  });
 });
+

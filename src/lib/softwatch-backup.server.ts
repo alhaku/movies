@@ -6,6 +6,11 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  BUNDLED_SOFTWATCH_CATALOG_INDEX,
+  BUNDLED_SOFTWATCH_DASHBOARD_SNAPSHOT,
+} from "./data/softwatch-bundled";
 import type {
   MunowatchDashboardItem,
   MunowatchDashboardResponse,
@@ -131,14 +136,43 @@ export function normalizeBackupMediaUrl(
   }
 }
 
+function resolveSoftwatchAssetCandidates(relPath: string, fileName: string): string[] {
+  const candidates: string[] = [];
+  try {
+    const cwd = typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "";
+    if (cwd) {
+      candidates.push(
+        path.resolve(cwd, relPath),
+        path.resolve(cwd, "dist/client/assets/aistudio", fileName),
+        path.resolve(cwd, ".vercel/output/static/assets/aistudio", fileName),
+      );
+    }
+  } catch {
+    // Edge runtimes (e.g. Cloudflare Workers) may not expose process.cwd()
+  }
+  try {
+    if (typeof import.meta?.url === "string" && import.meta.url.startsWith("file:")) {
+      const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+      candidates.push(
+        path.resolve(moduleDir, "../public/assets/aistudio", fileName),
+        path.resolve(moduleDir, "../../public/assets/aistudio", fileName),
+        path.resolve(moduleDir, "../../../public/assets/aistudio", fileName),
+      );
+    }
+  } catch {
+    // Ignore when import.meta.url is non-file in edge bundles
+  }
+  return Array.from(new Set(candidates));
+}
+
 function readLocalSnapshotPayload(): SoftwatchDashboardPayload | null {
-  const candidates = [
-    path.resolve(process.cwd(), LOCAL_SNAPSHOT_REL_PATH),
-    path.resolve(process.cwd(), ".vercel/output/static/assets/aistudio/dashboard_96787ba3.json"),
-  ];
+  const candidates = resolveSoftwatchAssetCandidates(
+    LOCAL_SNAPSHOT_REL_PATH,
+    "dashboard_96787ba3.json",
+  );
   for (const filePath of candidates) {
     try {
-      if (!fs.existsSync(filePath)) continue;
+      if (typeof fs?.existsSync !== "function" || !fs.existsSync(filePath)) continue;
       const text = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(text) as SoftwatchDashboardPayload;
       if (parsed && typeof parsed === "object") {
@@ -147,6 +181,9 @@ function readLocalSnapshotPayload(): SoftwatchDashboardPayload | null {
     } catch {
       // try next path
     }
+  }
+  if (BUNDLED_SOFTWATCH_DASHBOARD_SNAPSHOT && typeof BUNDLED_SOFTWATCH_DASHBOARD_SNAPSHOT === "object") {
+    return BUNDLED_SOFTWATCH_DASHBOARD_SNAPSHOT as unknown as SoftwatchDashboardPayload;
   }
   return null;
 }
@@ -161,13 +198,13 @@ let cachedFullIndexPayload: SoftwatchFullIndexPayload | null | undefined = undef
 
 function readFullCatalogIndexPayload(): SoftwatchFullIndexPayload | null {
   if (cachedFullIndexPayload !== undefined) return cachedFullIndexPayload;
-  const candidates = [
-    path.resolve(process.cwd(), FULL_INDEX_REL_PATH),
-    path.resolve(process.cwd(), ".vercel/output/static/assets/aistudio/softwatch_catalog_index.json"),
-  ];
+  const candidates = resolveSoftwatchAssetCandidates(
+    FULL_INDEX_REL_PATH,
+    "softwatch_catalog_index.json",
+  );
   for (const filePath of candidates) {
     try {
-      if (!fs.existsSync(filePath)) continue;
+      if (typeof fs?.existsSync !== "function" || !fs.existsSync(filePath)) continue;
       const text = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(text) as SoftwatchFullIndexPayload;
       if (parsed && typeof parsed === "object" && (Array.isArray(parsed.movies) || Array.isArray(parsed.series))) {
@@ -177,6 +214,11 @@ function readFullCatalogIndexPayload(): SoftwatchFullIndexPayload | null {
     } catch {
       // try next path
     }
+  }
+  const bundled = BUNDLED_SOFTWATCH_CATALOG_INDEX as unknown as SoftwatchFullIndexPayload | null;
+  if (bundled && typeof bundled === "object" && (Array.isArray(bundled.movies) || Array.isArray(bundled.series))) {
+    cachedFullIndexPayload = bundled;
+    return cachedFullIndexPayload;
   }
   cachedFullIndexPayload = null;
   return null;

@@ -48,6 +48,16 @@ for (const cfOnly of ["_headers", ".assetsignore"]) {
 fs.mkdirSync(funcServerDir, { recursive: true });
 fs.cpSync(serverDir, funcServerDir, { recursive: true });
 
+// 3b. Copy SoftWatch catalog JSON snapshots into the SSR function package so disk reads also succeed on Vercel
+const funcSoftwatchDir = path.join(funcDir, "public", "assets", "aistudio");
+for (const jsonName of ["softwatch_catalog_index.json", "dashboard_96787ba3.json"]) {
+  const srcJson = path.join(repoRoot, "public", "assets", "aistudio", jsonName);
+  if (fs.existsSync(srcJson)) {
+    fs.mkdirSync(funcSoftwatchDir, { recursive: true });
+    fs.copyFileSync(srcJson, path.join(funcSoftwatchDir, jsonName));
+  }
+}
+
 // 4. Write ESM package marker + Vercel Function config + Node HTTP <-> Web Fetch adapter
 fs.writeFileSync(
   path.join(funcDir, "package.json"),

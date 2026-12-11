@@ -10,6 +10,7 @@ import path from "node:path";
 
 const BASE = "https://softwatch.ai.studio";
 const OUT_PATH = path.resolve(process.cwd(), "public/assets/aistudio/softwatch_catalog_index.json");
+const BUNDLED_OUT_PATH = path.resolve(process.cwd(), "src/lib/data/softwatch-catalog-index.json");
 const SNAPSHOT_PATH = path.resolve(process.cwd(), "public/assets/aistudio/dashboard_96787ba3.json");
 
 const CONCURRENCY = 16;
@@ -121,8 +122,11 @@ function writeIndex(moviesById, seriesById) {
     series: allSeries,
   };
 
+  const serialized = JSON.stringify(payload);
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
-  fs.writeFileSync(OUT_PATH, JSON.stringify(payload), "utf8");
+  fs.writeFileSync(OUT_PATH, serialized, "utf8");
+  fs.mkdirSync(path.dirname(BUNDLED_OUT_PATH), { recursive: true });
+  fs.writeFileSync(BUNDLED_OUT_PATH, serialized, "utf8");
   return {
     movies: allMovies.length,
     series: allSeries.length,
