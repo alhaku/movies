@@ -1361,4 +1361,48 @@ describe("munowatch parsers & validators", () => {
       clearMunowatchUnavailableCache();
     }
   });
+
+  it("surfaces the full SoftWatch catalog index (600+ standalone movies and 150+ multi-episode series without duplicate episode cards)", async () => {
+    const { setSoftwatchBackupPrimaryModeForTests } = await import("./munowatch.server");
+    try {
+      setSoftwatchBackupEnabledForTests(true);
+      setSoftwatchBackupPrimaryModeForTests(true);
+      resetSoftwatchBackupForTests();
+      resetStreamLinkCacheForTests();
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+
+      // Simulate offline live SoftWatch so the bundled full catalog index + snapshot serves everything
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("503", { status: 503 }));
+
+      const catalog = await loadLiveMunowatchCatalog();
+      expect(catalog.movies.length).toBeGreaterThanOrEqual(550);
+      expect(catalog.series.length).toBeGreaterThanOrEqual(150);
+
+      // Multi-episode series must surface at the front with real episode_count > 1
+      const multiEp = catalog.series.filter((s) => s.episode_count > 1);
+      expect(multiEp.length).toBeGreaterThanOrEqual(100);
+      const topSeries = catalog.series[0]!;
+      expect(topSeries.episode_count).toBeGreaterThanOrEqual(13);
+
+      // Opening a multi-episode series resolves all episodes from the local index even when live SoftWatch is 503
+      const ehcCard = catalog.series.find((s) => s.title === "Everybody Hates Chris");
+      expect(ehcCard).toBeDefined();
+      expect(ehcCard!.episode_count).toBe(13);
+
+      // Individual episode IDs (e.g. 64481) must NOT leak as standalone movies or duplicate 1-episode series
+      expect(catalog.movies.some((m) => m.munowatch_id === "64481")).toBe(false);
+      expect(catalog.series.filter((s) => s.title === "Everybody Hates Chris")).toHaveLength(1);
+
+      const detail = await fetchLiveMunowatchSeriesBySlugOrId(ehcCard!.slug);
+      expect(detail).not.toBeNull();
+      expect(detail!.episodes).toHaveLength(13);
+    } finally {
+      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidatePrefix("munowatch:live:series-detail:");
+      resetStreamLinkCacheForTests();
+      resetSoftwatchBackupForTests();
+      setSoftwatchBackupPrimaryModeForTests(null);
+      setSoftwatchBackupEnabledForTests(null);
+    }
+  });
 });

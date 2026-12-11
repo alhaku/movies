@@ -328,7 +328,7 @@ function dashboardItemToMovie(item: MunowatchDashboardItem, indexOrder = 0): Mov
     release_year: releaseYear,
     duration_minutes: durationMinutes,
     age_rating: "PG-13",
-    rating: 7.5,
+    rating: typeof item.rating === "number" && item.rating > 0 ? item.rating : 7.5,
     imdb_rating_count: 0,
     country: "",
     vj_name: vjName,
@@ -414,7 +414,7 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
     description: (item.description ?? "").trim() || `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`,
     release_year: releaseYear,
     age_rating: "TV-14",
-    rating: 7.8,
+    rating: typeof item.rating === "number" && item.rating > 0 ? item.rating : 7.8,
     genre: genreLabel,
     genres: parseSeriesGenres(genreLabel),
     country: "",
@@ -427,7 +427,7 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
     published: true,
     yocinema_id: null,
     created_at: createdAt,
-    episode_count: 1,
+    episode_count: Math.max(1, Number(item.episode_count ?? 1) || 1),
   };
 }
 

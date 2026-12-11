@@ -33,6 +33,9 @@ export type MunowatchDashboardItem = {
   released?: string | null;
   aired?: string | null;
   rating?: number;
+  episode_count?: number;
+  season_count?: number;
+  language?: string;
 };
 
 export type MunowatchDashboardSection = {

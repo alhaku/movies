@@ -1567,7 +1567,7 @@ export const fetchCatalogSeriesList = createServerFn({ method: "GET" }).handler(
           published: s.published,
           yocinema_id: s.yocinema_id,
           created_at: s.created_at,
-          episodes: [{ id: s.id }],
+          episode_count: s.episode_count,
         });
       }
       return rows;

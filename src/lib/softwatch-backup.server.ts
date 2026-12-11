@@ -19,12 +19,16 @@ import type {
 
 export const SOFTWATCH_BACKUP_BASE_URL = "https://softwatch.ai.studio";
 const LOCAL_SNAPSHOT_REL_PATH = "public/assets/aistudio/dashboard_96787ba3.json";
+const FULL_INDEX_REL_PATH = "public/assets/aistudio/softwatch_catalog_index.json";
 const BACKUP_DASHBOARD_CACHE_TTL_MS = 5 * 60_000; // 5m fresh cache
 const BACKUP_DASHBOARD_STALE_TTL_MS = 30 * 60_000; // 30m SWR window so playback never blocks on /dashboard
+const FULL_CATALOG_LIVE_REFRESH_TTL_MS = 30 * 60_000; // 30m polite background refresh for newly added SoftWatch titles
 const BACKUP_TIMEOUT_MS = 5_000;
 const BACKUP_SEARCH_TIMEOUT_MS = 1_500;
 const BACKUP_SEARCH_FAIL_COOLDOWN_MS = 25_000;
 let lastSearchLiveFailAt = 0;
+let lastFullCatalogLiveRefreshAt = 0;
+let inFlightFullCatalogRefresh: Promise<void> | null = null;
 
 type SoftwatchMovieItem = {
   id: string | number;
@@ -147,6 +151,100 @@ function readLocalSnapshotPayload(): SoftwatchDashboardPayload | null {
   return null;
 }
 
+type SoftwatchFullIndexPayload = {
+  harvestedAt?: string;
+  movies?: SoftwatchMovieItem[];
+  series?: SoftwatchSeriesItem[];
+};
+
+let cachedFullIndexPayload: SoftwatchFullIndexPayload | null | undefined = undefined;
+
+function readFullCatalogIndexPayload(): SoftwatchFullIndexPayload | null {
+  if (cachedFullIndexPayload !== undefined) return cachedFullIndexPayload;
+  const candidates = [
+    path.resolve(process.cwd(), FULL_INDEX_REL_PATH),
+    path.resolve(process.cwd(), ".vercel/output/static/assets/aistudio/softwatch_catalog_index.json"),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const text = fs.readFileSync(filePath, "utf8");
+      const parsed = JSON.parse(text) as SoftwatchFullIndexPayload;
+      if (parsed && typeof parsed === "object" && (Array.isArray(parsed.movies) || Array.isArray(parsed.series))) {
+        cachedFullIndexPayload = parsed;
+        return cachedFullIndexPayload;
+      }
+    } catch {
+      // try next path
+    }
+  }
+  cachedFullIndexPayload = null;
+  return null;
+}
+
+function getSeriesEpisodeCount(series: SoftwatchSeriesItem): number {
+  const inlineCount = (series.seasons ?? []).reduce((sum, s) => sum + (s.episodes?.length ?? 0), 0);
+  return Math.max(inlineCount, Number(series.totalEpisodesCount ?? 0) || 0);
+}
+
+function mergeSoftwatchMovie(prev: SoftwatchMovieItem | undefined, next: SoftwatchMovieItem): SoftwatchMovieItem {
+  if (!prev) return next;
+  const genres = Array.from(new Set([...(prev.genres ?? []), ...(next.genres ?? [])]));
+  return {
+    ...prev,
+    ...next,
+    playingurl: next.playingurl ?? prev.playingurl ?? next.videoUrl ?? prev.videoUrl ?? null,
+    videoUrl: next.videoUrl ?? prev.videoUrl ?? next.playingurl ?? prev.playingurl ?? null,
+    ...(next.poster || prev.poster ? { poster: next.poster || prev.poster } : {}),
+    ...(next.backdrop || prev.backdrop ? { backdrop: next.backdrop || prev.backdrop } : {}),
+    ...(next.translator || prev.translator ? { translator: next.translator || prev.translator } : {}),
+    ...(next.description || prev.description ? { description: next.description || prev.description } : {}),
+    ...(genres.length > 0 ? { genres } : {}),
+  };
+}
+
+function mergeSoftwatchSeries(prev: SoftwatchSeriesItem | undefined, next: SoftwatchSeriesItem): SoftwatchSeriesItem {
+  if (!prev) return next;
+  const prevInline = (prev.seasons ?? []).reduce((sum, s) => sum + (s.episodes?.length ?? 0), 0);
+  const nextInline = (next.seasons ?? []).reduce((sum, s) => sum + (s.episodes?.length ?? 0), 0);
+  const prevTotal = getSeriesEpisodeCount(prev);
+  const nextTotal = getSeriesEpisodeCount(next);
+  const useNextSeasons = nextInline > prevInline || (nextInline === prevInline && nextTotal > prevTotal);
+  return {
+    ...prev,
+    ...next,
+    ...(useNextSeasons
+      ? {
+          ...(next.seasons ? { seasons: next.seasons } : {}),
+          totalEpisodesCount: Math.max(prevTotal, nextTotal),
+        }
+      : {
+          ...(prev.seasons ? { seasons: prev.seasons } : {}),
+          totalEpisodesCount: Math.max(prevTotal, nextTotal),
+        }),
+  };
+}
+
+function registerSeriesIntoIndex(
+  series: SoftwatchSeriesItem,
+  seriesById: Map<string, SoftwatchSeriesItem>,
+  episodeToSeriesId: Map<string, string>,
+  episodeById: Map<string, SoftwatchEpisodeItem & { parentSeries: SoftwatchSeriesItem }>,
+): void {
+  const sid = String(series.id ?? "").trim();
+  if (!sid) return;
+  const merged = mergeSoftwatchSeries(seriesById.get(sid), series);
+  seriesById.set(sid, merged);
+  for (const season of merged.seasons ?? []) {
+    for (const ep of season.episodes ?? []) {
+      const eid = String(ep.id ?? "").trim();
+      if (!eid) continue;
+      episodeToSeriesId.set(eid, sid);
+      episodeById.set(eid, { ...ep, parentSeries: merged });
+    }
+  }
+}
+
 function getLocalSnapshotIndex(): SoftwatchIndex | null {
   if (cachedSnapshotIndex) return cachedSnapshotIndex;
   const snapshot = readLocalSnapshotPayload();
@@ -161,6 +259,7 @@ function buildIndex(raw: SoftwatchDashboardPayload, source: "live" | "snapshot")
   const episodeToSeriesId = new Map<string, string>();
   const episodeById = new Map<string, SoftwatchEpisodeItem & { parentSeries: SoftwatchSeriesItem }>();
 
+  // 1. Live/snapshot dashboard items first so fresh top-of-page dashboard metadata takes priority
   const movieLists: Array<SoftwatchMovieItem[] | undefined> = [
     raw.featured,
     raw.latestUploads,
@@ -177,26 +276,32 @@ function buildIndex(raw: SoftwatchDashboardPayload, source: "live" | "snapshot")
       if (!item || typeof item !== "object") continue;
       const id = String(item.id ?? "").trim();
       if (!id) continue;
-      if (!moviesById.has(id)) {
-        moviesById.set(id, item);
-      }
+      moviesById.set(id, mergeSoftwatchMovie(moviesById.get(id), item));
     }
   }
 
   if (Array.isArray(raw.popularSeries)) {
     for (const series of raw.popularSeries) {
       if (!series || typeof series !== "object") continue;
-      const sid = String(series.id ?? "").trim();
-      if (!sid) continue;
-      seriesById.set(sid, series);
-      for (const season of series.seasons ?? []) {
-        for (const ep of season.episodes ?? []) {
-          const eid = String(ep.id ?? "").trim();
-          if (!eid) continue;
-          episodeToSeriesId.set(eid, sid);
-          episodeById.set(eid, { ...ep, parentSeries: series });
-        }
-      }
+      registerSeriesIntoIndex(series, seriesById, episodeToSeriesId, episodeById);
+    }
+  }
+
+  // 2. Merge the full harvested SoftWatch catalog index (all movies & multi-episode series)
+  //    so browse/series/watch/download immediately surface the complete catalog.
+  const fullIndex = readFullCatalogIndexPayload();
+  if (fullIndex) {
+    for (const item of fullIndex.movies ?? []) {
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id ?? "").trim();
+      if (!id) continue;
+      // Preserve live dashboard item fields while enriching missing metadata
+      const existing = moviesById.get(id);
+      moviesById.set(id, existing ? mergeSoftwatchMovie(item, existing) : item);
+    }
+    for (const series of fullIndex.series ?? []) {
+      if (!series || typeof series !== "object") continue;
+      registerSeriesIntoIndex(series, seriesById, episodeToSeriesId, episodeById);
     }
   }
 
@@ -209,6 +314,86 @@ function buildIndex(raw: SoftwatchDashboardPayload, source: "live" | "snapshot")
     loadedAt: Date.now(),
     source,
   };
+}
+
+/**
+ * Politely refreshes newly added movies & multi-episode series from live SoftWatch `/api/movies`,
+ * `/api/series`, and vowel search buckets in the background at most once every 30 minutes.
+ * Never blocks user requests and is skipped in unit tests so test mocks stay deterministic.
+ */
+function triggerLiveFullCatalogRefresh(targetIndex: SoftwatchIndex): void {
+  if (typeof process !== "undefined" && process.env?.["VITEST"]) return;
+  const now = Date.now();
+  if (inFlightFullCatalogRefresh) return;
+  if (lastFullCatalogLiveRefreshAt > 0 && now - lastFullCatalogLiveRefreshAt < FULL_CATALOG_LIVE_REFRESH_TTL_MS) {
+    return;
+  }
+
+  lastFullCatalogLiveRefreshAt = now;
+  inFlightFullCatalogRefresh = (async () => {
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+    };
+    const fetchJsonSafe = async <T,>(endpoint: string): Promise<T | null> => {
+      try {
+        const res = await fetch(`${SOFTWATCH_BACKUP_BASE_URL}${endpoint}`, {
+          method: "GET",
+          headers,
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!res.ok || !(res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
+          return null;
+        }
+        return (await res.json()) as T;
+      } catch {
+        return null;
+      }
+    };
+
+    const [moviesRes, seriesRes] = await Promise.all([
+      fetchJsonSafe<{ movies?: SoftwatchMovieItem[] }>("/api/movies?limit=1000"),
+      fetchJsonSafe<{ series?: SoftwatchSeriesItem[] }>("/api/series?limit=1000"),
+    ]);
+
+    for (const m of moviesRes?.movies ?? []) {
+      if (!m || typeof m !== "object") continue;
+      const id = String(m.id ?? "").trim();
+      if (!id) continue;
+      targetIndex.moviesById.set(id, mergeSoftwatchMovie(targetIndex.moviesById.get(id), m));
+    }
+    for (const s of seriesRes?.series ?? []) {
+      if (!s || typeof s !== "object") continue;
+      registerSeriesIntoIndex(s, targetIndex.seriesById, targetIndex.episodeToSeriesId, targetIndex.episodeById);
+    }
+
+    // Refresh recent titles across common vowel/consonant buckets in small batches of 4
+    const buckets = ["a", "e", "i", "o", "u", "s", "t", "r"];
+    for (let i = 0; i < buckets.length; i += 4) {
+      const chunk = buckets.slice(i, i + 4);
+      const hits = await Promise.all(
+        chunk.map((q) =>
+          fetchJsonSafe<{ movies?: SoftwatchMovieItem[]; series?: SoftwatchSeriesItem[] }>(
+            `/api/search?q=${encodeURIComponent(q)}`,
+          ),
+        ),
+      );
+      for (const hit of hits) {
+        for (const m of hit?.movies ?? []) {
+          if (!m || typeof m !== "object") continue;
+          const id = String(m.id ?? "").trim();
+          if (!id) continue;
+          targetIndex.moviesById.set(id, mergeSoftwatchMovie(targetIndex.moviesById.get(id), m));
+        }
+        for (const s of hit?.series ?? []) {
+          if (!s || typeof s !== "object") continue;
+          registerSeriesIntoIndex(s, targetIndex.seriesById, targetIndex.episodeToSeriesId, targetIndex.episodeById);
+        }
+      }
+    }
+  })().finally(() => {
+    inFlightFullCatalogRefresh = null;
+  });
 }
 
 function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
@@ -229,7 +414,9 @@ function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
         if (ct.includes("json")) {
           const payload = (await res.json()) as SoftwatchDashboardPayload;
           if (payload && typeof payload === "object") {
-            cachedIndex = buildIndex(payload, "live");
+            const nextIndex = buildIndex(payload, "live");
+            cachedIndex = nextIndex;
+            triggerLiveFullCatalogRefresh(nextIndex);
             return cachedIndex;
           }
         }
@@ -321,6 +508,7 @@ function mapSoftwatchMovieToDashboardItem(
     playingurl: normalizedUrl,
     release_year: item.releaseYear ?? null,
     ...(typeof item.rating === "number" ? { rating: item.rating } : {}),
+    ...(item.language ? { language: item.language } : {}),
   };
 }
 
@@ -336,6 +524,13 @@ function mapSoftwatchSeriesToDashboardItem(
   const vj = series.translator;
   const durationStr =
     typeof durationMin === "number" && durationMin > 0 ? `${durationMin} min` : undefined;
+  const episodeCount = Math.max(1, getSeriesEpisodeCount(series));
+  const seasonCount = Math.max(1, Number(series.seasonsCount ?? series.seasons?.length ?? 1) || 1);
+  const genreLabel =
+    Array.isArray(series.genres) &&
+    series.genres.find((g) => g && g.toLowerCase() !== "series" && g.toLowerCase() !== "featured")
+      ? series.genres.find((g) => g && g.toLowerCase() !== "series" && g.toLowerCase() !== "featured")!
+      : "TV Series";
 
   return {
     id: String(series.id),
@@ -349,11 +544,14 @@ function mapSoftwatchSeriesToDashboardItem(
     is_series: true,
     series_code: String(series.id),
     section: "TV Series",
-    category_name: "TV Series",
+    category_name: genreLabel,
     ...(series.description ? { description: series.description } : {}),
     playingurl: normalizedUrl,
     release_year: series.releaseYear ?? null,
     ...(typeof series.rating === "number" ? { rating: series.rating } : {}),
+    episode_count: episodeCount,
+    season_count: seasonCount,
+    ...(series.language ? { language: series.language } : {}),
   };
 }
 
@@ -417,7 +615,7 @@ function mapSoftwatchSeriesToDetail(
   };
 }
 
-/** Fetches dashboard catalog from SoftWatch live backup (falling back to local snapshot JSON). */
+/** Fetches dashboard + full indexed catalog from SoftWatch live backup (falling back to local snapshots). */
 export async function fetchSoftwatchBackupDashboard(
   validateUrl: (u: string) => boolean,
 ): Promise<MunowatchDashboardResponse | null> {
@@ -426,17 +624,30 @@ export async function fetchSoftwatchBackupDashboard(
 
   const { raw } = index;
   const sections: MunowatchDashboardSection[] = [];
+  const emittedMovieIds = new Set<string>();
+  const isEpisodeDuplicate = (it: SoftwatchMovieItem | undefined): boolean => {
+    if (!it || it.id == null) return true;
+    const id = String(it.id).trim();
+    if (!id || index.episodeById.has(id)) return true;
+    return (it.genres ?? []).some((g) => /^series$/i.test(g.trim()));
+  };
   const pushSection = (title: string, items: SoftwatchMovieItem[] | undefined) => {
     if (!Array.isArray(items) || items.length === 0) return;
+    const filtered = items.filter((it) => !isEpisodeDuplicate(it));
+    if (filtered.length === 0) return;
+    for (const it of filtered) {
+      emittedMovieIds.add(String(it.id).trim());
+    }
     sections.push({
       title,
       name: title,
       category: title,
-      count: items.length,
-      items: items.map((it) => mapSoftwatchMovieToDashboardItem(it, title, validateUrl)),
+      count: filtered.length,
+      items: filtered.map((it) => mapSoftwatchMovieToDashboardItem(it, title, validateUrl)),
     });
   };
 
+  // 1. Primary curated dashboard rows first so Home & Latest stay fresh
   pushSection("Latest on Munowatch", raw.featured);
   pushSection("Latest Uploads", raw.latestUploads);
   pushSection("Most Liked", raw.popularMovies);
@@ -446,13 +657,53 @@ export async function fetchSoftwatchBackupDashboard(
   pushSection("Horror", raw.horrorThriller);
   pushSection("VJ Translated", raw.vjTranslated);
 
-  if (Array.isArray(raw.popularSeries) && raw.popularSeries.length > 0) {
+  // 2. Bucket all additional movies from the full SoftWatch catalog index into their real genres/categories
+  const extraBuckets = new Map<string, SoftwatchMovieItem[]>();
+  const addToBucket = (bucketName: string, movie: SoftwatchMovieItem) => {
+    let list = extraBuckets.get(bucketName);
+    if (!list) {
+      list = [];
+      extraBuckets.set(bucketName, list);
+    }
+    list.push(movie);
+  };
+
+  for (const [id, movie] of index.moviesById.entries()) {
+    if (emittedMovieIds.has(id) || isEpisodeDuplicate(movie)) continue;
+    const rawGenres = (movie.genres ?? []).map((g) => g.trim()).filter(Boolean);
+    const primaryGenre =
+      rawGenres.find((g) => !/^featured$/i.test(g) && !/^series$/i.test(g)) ??
+      (movie.translator ? "VJ Translated" : "Movies");
+    addToBucket(primaryGenre, movie);
+  }
+
+  for (const [bucketTitle, bucketItems] of extraBuckets.entries()) {
+    pushSection(bucketTitle, bucketItems);
+  }
+
+  // 3. Surface ALL indexed series (prioritizing multi-episode series first, then live dashboard order)
+  const livePopularOrder = new Map<string, number>();
+  (raw.popularSeries ?? []).forEach((s, idx) => {
+    const sid = String(s?.id ?? "").trim();
+    if (sid) livePopularOrder.set(sid, idx);
+  });
+
+  const allSeries = [...index.seriesById.values()].sort((a, b) => {
+    const epDiff = getSeriesEpisodeCount(b) - getSeriesEpisodeCount(a);
+    if (epDiff !== 0) return epDiff;
+    const aLive = livePopularOrder.get(String(a.id)) ?? Number.MAX_SAFE_INTEGER;
+    const bLive = livePopularOrder.get(String(b.id)) ?? Number.MAX_SAFE_INTEGER;
+    if (aLive !== bLive) return aLive - bLive;
+    return String(a.title ?? "").localeCompare(String(b.title ?? ""));
+  });
+
+  if (allSeries.length > 0) {
     sections.push({
       title: "TV Series",
       name: "TV Series",
       category: "TV Series",
-      count: raw.popularSeries.length,
-      items: raw.popularSeries.map((s) => mapSoftwatchSeriesToDashboardItem(s, validateUrl)),
+      count: allSeries.length,
+      items: allSeries.map((s) => mapSoftwatchSeriesToDashboardItem(s, validateUrl)),
     });
   }
 
@@ -674,19 +925,13 @@ export async function fetchSoftwatchBackupSeries(
   const mappedSeriesId = index?.episodeToSeriesId.get(cleanId) ?? cleanId;
   const cachedSeries = index?.seriesById.get(mappedSeriesId) ?? null;
 
-  // If the loaded index already contains the full episode list (all episodes present with playable URLs),
-  // return immediately in <1ms without blocking on an extra `/series/:id` network call.
-  if (cachedSeries) {
-    const cachedEpCount = (cachedSeries.seasons ?? []).reduce(
-      (sum, s) => sum + (s.episodes?.length ?? 0),
-      0,
-    );
-    const expectedCount = cachedSeries.totalEpisodesCount ?? 0;
-    if (cachedEpCount > 1 && (expectedCount === 0 || cachedEpCount >= expectedCount)) {
-      return mapSoftwatchSeriesToDetail(cachedSeries, validateUrl);
-    }
-  }
+  const hasCompleteCachedEpisodes = Boolean(
+    cachedSeries &&
+      (cachedSeries.seasons ?? []).reduce((sum, s) => sum + (s.episodes?.length ?? 0), 0) > 1,
+  );
 
+  // Prefer live `/series/:id` so newly uploaded episodes surface immediately (short 2.5s budget when
+  // a complete multi-episode fallback is already cached in our local index).
   try {
     const res = await fetch(
       `${SOFTWATCH_BACKUP_BASE_URL}/series/${encodeURIComponent(mappedSeriesId)}`,
@@ -696,7 +941,7 @@ export async function fetchSoftwatchBackupSeries(
           Accept: "application/json",
           "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
         },
-        signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
+        signal: AbortSignal.timeout(hasCompleteCachedEpisodes ? 2_500 : BACKUP_TIMEOUT_MS),
       },
     );
     if (res.ok && (res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
@@ -706,7 +951,7 @@ export async function fetchSoftwatchBackupSeries(
       }
     }
   } catch {
-    // Fall back to dashboard index / snapshot
+    // Fall back to dashboard index / full catalog snapshot
   }
 
   if (!cachedSeries) return null;
@@ -1028,6 +1273,9 @@ export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
 export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;
   cachedSnapshotIndex = null;
+  cachedFullIndexPayload = undefined;
   inFlightDashboardLoad = null;
+  inFlightFullCatalogRefresh = null;
   lastSearchLiveFailAt = 0;
+  lastFullCatalogLiveRefreshAt = 0;
 }

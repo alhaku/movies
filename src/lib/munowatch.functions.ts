@@ -124,7 +124,7 @@ export const getMunowatchPublicShowcase = createServerFn({ method: "GET" }).hand
             totalMovies: movies.length,
             totalSeries: seriesList.length,
             totalEpisodes: seriesList.reduce(
-              (acc, s) => acc + (Array.isArray(s.episodes) ? s.episodes.length : 0),
+              (acc, s) => acc + Math.max(0, Number(s.episode_count ?? 0) || 0),
               0,
             ),
             totalCatalogItems: movies.length + seriesList.length,
