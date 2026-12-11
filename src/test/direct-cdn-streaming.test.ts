@@ -294,10 +294,10 @@ describe("Direct CDN Streaming — Secure GET /api/movies/:id/playback & failure
     expect(body.cdnDomain).toBe("munotech2.b-cdn.net");
     expect(body.supportsRangeRequests).toBe(true);
     expect(body.playbackUrl).toMatch(/^https:\/\/munotech2\.b-cdn\.net\/.*\.mp4$/);
-    // Free user gets 2-minute viewing restriction (120 seconds)
+    // Free user gets 30-minute viewing restriction (1800 seconds)
     expect(body.isPremium).toBe(false);
-    expect(body.previewLimitSeconds).toBe(120);
-    expect(body.previewRemaining).toBe(120);
+    expect(body.previewLimitSeconds).toBe(1800);
+    expect(body.previewRemaining).toBe(1800);
 
     // Ensure no credentials or signing secrets ever appear in response JSON
     const serialized = JSON.stringify(body).toLowerCase();

@@ -19,8 +19,8 @@ import { FREE_PREVIEW_SECONDS } from "./subscription-rules";
 
 export const PAID_STORAGE_SIGNED_TTL_SECONDS = 60 * 30; // 30 minutes
 export const PAID_STORAGE_CACHE_MS = 1000 * 60 * 20; // Reuse shared signed URL for 20m (10m safety buffer)
-export const PREVIEW_STORAGE_SIGNED_TTL_SECONDS = 60 * 5; // 5 minutes
-export const PREVIEW_STORAGE_CACHE_MS = 1000 * 60 * 2; // Reuse shared preview signed URL for 2m (3m safety buffer)
+export const PREVIEW_STORAGE_SIGNED_TTL_SECONDS = FREE_PREVIEW_SECONDS + 180; // 33 minutes (covers full 30m preview + buffer)
+export const PREVIEW_STORAGE_CACHE_MS = 1000 * 60 * 15; // Reuse shared preview signed URL for 15m
 export const MEDIA_SOURCE_META_TTL_MS = 60_000; // 60s shared metadata cache for hot movies
 
 const globalStorageCaches = globalThis as unknown as {

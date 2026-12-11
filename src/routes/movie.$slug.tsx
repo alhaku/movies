@@ -286,7 +286,7 @@ function MovieDetails() {
                   </>
                 )}
               </Button>
-              <WatchlistButton movieId={movie.id} />
+              <WatchlistButton movieId={movie.id} movieSlug={movie.slug} />
               <DownloadButton movieId={movie.id} />
             </div>
             </div>

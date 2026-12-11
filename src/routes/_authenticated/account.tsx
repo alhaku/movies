@@ -428,12 +428,12 @@ function Account() {
                 {paidSub?.planName || sub?.plan_name || "Premium"} plan (Expired)
               </p>
               <p className="text-sm text-muted-foreground">
-                Expired on {formatDate(paidSub?.expiresAt ?? sub!.expires_at)}. You're on the free plan: 2-minute previews, no downloads.
+                Expired on {formatDate(paidSub?.expiresAt ?? sub!.expires_at)}. You're on the free plan: 30-minute previews, no downloads.
               </p>
             </div>
           ) : (
             <p className="mt-3 text-sm text-muted-foreground">
-              You're on the free plan: 2-minute previews, no downloads. Subscribe or redeem an eligible promo code for full premium access.
+              You're on the free plan: 30-minute previews, no downloads. Subscribe or redeem an eligible promo code for full premium access.
             </p>
           )}
 

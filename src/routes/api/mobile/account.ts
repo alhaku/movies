@@ -265,26 +265,14 @@ export const Route = createFileRoute("/api/mobile/account")({
         }
 
         if (body.action === "toggle-watchlist") {
-          const { data: existing } = await supabaseAdmin
-            .from("watchlist")
-            .select("id")
-            .eq("user_id", authUser.userId)
-            .eq("movie_id", body.movieId)
-            .maybeSingle();
-
-          if (existing) {
-            await supabaseAdmin
-              .from("watchlist")
-              .delete()
-              .eq("id", existing.id)
-              .eq("user_id", authUser.userId);
-            return mobileJson({ ok: true, inWatchlist: false }, 200, request);
+          const { toggleWatchlistForUser } = await import("@/lib/watchlist.server");
+          const result = await toggleWatchlistForUser(supabaseAdmin, authUser.userId, {
+            movieId: body.movieId,
+          });
+          if (!result.ok) {
+            return mobileJson({ error: result.error }, 400, request);
           }
-
-          await supabaseAdmin
-            .from("watchlist")
-            .insert({ user_id: authUser.userId, movie_id: body.movieId });
-          return mobileJson({ ok: true, inWatchlist: true }, 200, request);
+          return mobileJson({ ok: true, inWatchlist: result.inWatchlist }, 200, request);
         }
 
         if (body.action === "save-progress") {

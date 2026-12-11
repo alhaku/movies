@@ -1960,7 +1960,7 @@ export async function authorizeMoviePlaybackServer(params: {
       reason: "preview-used",
       previewRemaining: 0,
       message:
-        "Your 2-minute free preview has ended. Subscribe to unlock full unlimited playback.",
+        "Your 30-minute free preview has ended. Subscribe to unlock full unlimited playback.",
     };
   }
 

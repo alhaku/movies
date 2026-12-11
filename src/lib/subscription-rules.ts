@@ -43,8 +43,8 @@ export function normaliseUgPhone(input: string): string | null {
   return `+256${local}`;
 }
 
-/** Non-subscribers may watch this many seconds of each title. */
-export const FREE_PREVIEW_SECONDS = 120;
+/** Non-subscribers may watch this many seconds of free preview (30 minutes). */
+export const FREE_PREVIEW_SECONDS = 30 * 60;
 /** Max seconds a single heartbeat may add (client reports every ~10s). */
 export const MAX_BEAT_SECONDS = 15;
 

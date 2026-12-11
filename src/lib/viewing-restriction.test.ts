@@ -35,7 +35,7 @@ describe("MovieStream subscription-based viewing restriction", () => {
     else process.env["MOVIESTREAM_LOCAL_DB_FILE"] = originalDbFile;
   });
 
-  it("1. New user without a subscription gets 120s and stops at 2 minutes", async () => {
+  it("1. New user without a subscription gets 1800s and stops at 30 minutes", async () => {
     const admin = createTestAdmin();
     const userId = "00000000-0000-4000-8000-000000001001";
     const t0 = new Date("2026-06-01T12:00:00Z");
@@ -47,15 +47,15 @@ describe("MovieStream subscription-based viewing restriction", () => {
 
     // Playback begins -> countdown starts at t0 (0 seconds consumed yet)
     const start = await recordPreviewBeat(admin, userId, "start", t0);
-    expect(start).toEqual({ remaining: 120, unlimited: false });
+    expect(start).toEqual({ remaining: 1800, unlimited: false });
 
-    // Simulate 12 heartbeats of 10 seconds each (= 120 seconds total)
+    // Simulate 180 heartbeats of 10 seconds each (= 1800 seconds total)
     let latest = start;
-    for (let i = 1; i <= 12; i++) {
+    for (let i = 1; i <= 180; i++) {
       latest = await recordPreviewBeat(admin, userId, "tick", new Date(t0.getTime() + i * 10_000));
     }
     expect(latest).toEqual({ remaining: 0, unlimited: false });
-    expect(await getRemainingPreviewSeconds(admin, userId, new Date(t0.getTime() + 125_000))).toBe(0);
+    expect(await getRemainingPreviewSeconds(admin, userId, new Date(t0.getTime() + 1_805_000))).toBe(0);
   });
 
   it("2. Existing user without a confirmed payment stays restricted to 2 minutes", async () => {
@@ -165,8 +165,8 @@ describe("MovieStream subscription-based viewing restriction", () => {
 
     const beat1 = await recordPreviewBeat(admin, userId, "start", now);
     const beat2 = await recordPreviewBeat(admin, userId, "tick", new Date(now.getTime() + 10_000));
-    expect(beat1.remaining).toBe(120);
-    expect(beat2.remaining).toBe(110);
+    expect(beat1.remaining).toBe(1800);
+    expect(beat2.remaining).toBe(1790);
     expect(beat2.unlimited).toBe(false);
   });
 
@@ -184,33 +184,34 @@ describe("MovieStream subscription-based viewing restriction", () => {
     // User hard-refreshes 8 seconds later WITHOUT clicking pause
     const refreshTime = new Date(t0.getTime() + 58_000);
     // Server accounts for the un-paused 8s elapsed since last_beat_at
-    expect(await getRemainingPreviewSeconds(admin, userId, refreshTime)).toBe(62);
+    expect(await getRemainingPreviewSeconds(admin, userId, refreshTime)).toBe(1742);
 
-    // Resuming playback after reload continues counting down from 62s, never resets to 120s
+    // Resuming playback after reload continues counting down from 1742s, never resets to 1800s
     const afterReload = await recordPreviewBeat(admin, userId, "start", refreshTime);
-    expect(afterReload.remaining).toBe(62);
+    expect(afterReload.remaining).toBe(1742);
 
     // Pausing freezes the timer while paused
     const pauseTime = new Date(refreshTime.getTime() + 10_000);
     const paused = await recordPreviewBeat(admin, userId, "pause", pauseTime);
-    expect(paused.remaining).toBe(52);
+    expect(paused.remaining).toBe(1732);
 
-    // Reopening browser 10 minutes later preserves the exact 52s remaining (neither reset nor burned while paused)
+    // Reopening browser 10 minutes later preserves the exact 1732s remaining (neither reset nor burned while paused)
     const reopenTime = new Date(pauseTime.getTime() + 600_000);
-    expect(await getRemainingPreviewSeconds(admin, userId, reopenTime)).toBe(52);
+    expect(await getRemainingPreviewSeconds(admin, userId, reopenTime)).toBe(1732);
   });
 
-  it("6. Switching movies or episodes shares the single account-wide 2-minute allowance", async () => {
+  it("6. Switching movies or episodes shares the single account-wide 30-minute allowance", async () => {
     const admin = createTestAdmin();
     const userId = "00000000-0000-4000-8000-000000001006";
     const t0 = new Date("2026-06-01T12:00:00Z");
 
-    // Watch Movie A for 70 seconds
-    await recordPreviewBeat(admin, userId, "start", t0);
-    for (let i = 1; i <= 7; i++) {
-      await recordPreviewBeat(admin, userId, "tick", new Date(t0.getTime() + i * 10_000));
-    }
-    await recordPreviewBeat(admin, userId, "pause", new Date(t0.getTime() + 70_000));
+    // Watch Movie A for 1750 seconds (29m 10s)
+    await admin.from("free_previews").insert({
+      user_id: userId,
+      content_key: GLOBAL_FREE_PREVIEW_KEY,
+      seconds_used: 1750,
+      last_beat_at: null,
+    });
 
     // Switch to Movie B / Episode 1: only 50 seconds left across the account
     expect(await getRemainingPreviewSeconds(admin, userId, new Date(t0.getTime() + 75_000))).toBe(50);
@@ -310,9 +311,13 @@ describe("MovieStream subscription-based viewing restriction", () => {
     const admin = createTestAdmin();
     const userId = "00000000-0000-4000-8000-000000001009";
 
-    // New user (120s left) -> allowed and coalesced briefly for rapid MP4 startup Range requests
+    // New user (1800s left) -> allowed and coalesced briefly for rapid MP4 startup Range requests
     const first = await checkFreePreviewPlaybackAllowed(admin, userId);
-    expect(first).toMatchObject({ allowed: true, unlimited: false, remaining: 120 });
+    expect(first).toMatchObject({
+      allowed: true,
+      unlimited: false,
+      remaining: FREE_PREVIEW_SECONDS,
+    });
 
     // Once user reaches <= 10s remaining via heartbeat, cache is immediately invalidated
     await admin.from("free_previews").upsert(
