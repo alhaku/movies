@@ -383,16 +383,6 @@ function SportsHubPage() {
           </Button>
         </div>
 
-        {/* Error state (only when no cached data exists) */}
-        {!data && feedQuery.data && !feedQuery.data.ok && (
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm">
-            <p className="text-foreground">{feedQuery.data.error}</p>
-            <Button variant="outline" size="sm" onClick={() => void feedQuery.refetch()}>
-              <RefreshCw className="mr-1.5 size-3.5" /> Retry
-            </Button>
-          </div>
-        )}
-
         {feedQuery.isLoading && !data ? (
           <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3">
             <Loader2 className="size-8 animate-spin text-primary" />

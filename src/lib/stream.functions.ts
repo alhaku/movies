@@ -927,6 +927,40 @@ export const getStream = createServerFn({ method: "POST" })
         }
       }
 
+      // Title-based SoftWatch rescue for legacy DB rows whose numeric MunoWatch ID differs from SoftWatch
+      if (!resolvedUpstream && munoMod.isSoftwatchBackupAvailable()) {
+        const seriesMeta = epMeta?.series as { title?: string | null; vj_name?: string | null } | null | undefined;
+        const rescueTitle =
+          contentKind === "movie"
+            ? movieMeta?.title?.trim() || ""
+            : seriesMeta?.title?.trim() || "";
+        const rescueVj =
+          contentKind === "movie"
+            ? movieMeta?.vj_name ?? null
+            : seriesMeta?.vj_name ?? null;
+        if (rescueTitle) {
+          const { resolveSoftwatchBackupPlayUrlByTitle } = await import("./softwatch-backup.server");
+          const titleHit = await resolveSoftwatchBackupPlayUrlByTitle({
+            title: rescueTitle,
+            vjName: rescueVj,
+            mediaType: contentKind,
+            seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
+            episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
+            validateUrl: munoMod.isSafeMunowatchMediaUrl,
+          }).catch(() => null);
+          if (titleHit && !isStreamUrlExpiredOrExpiring(titleHit.resolvedUrl)) {
+            resolvedUpstream = titleHit.resolvedUrl;
+            resolvedFormat = detectStreamFormat(titleHit.resolvedUrl);
+            resolvedQuality = titleHit.quality ?? "1080p";
+            resolvedCacheStatus = "miss";
+            diagResolutionMs = Math.max(0, Date.now() - streamStartedAt);
+            void munoMod
+              .seedMunowatchPlayUrlCache(targetContentId, titleHit.resolvedUrl, { memoryOnly: true })
+              .catch(() => {});
+          }
+        }
+      }
+
       logStreamDiagnostic({
         stage: "resolve",
         contentId: targetContentId,

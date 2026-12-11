@@ -198,6 +198,7 @@ export class MunowatchApiError extends Error {
     message: string,
     public readonly status: number,
     public readonly endpoint: string,
+    public readonly isHtmlHostError = false,
   ) {
     super(message);
     this.name = "MunowatchApiError";
@@ -247,6 +248,11 @@ function isPrimaryOutageStatus(status: number | undefined | null): boolean {
   return status === 0 || status === 408 || status === 502 || status === 503 || status === 504;
 }
 
+function isPrimaryOutageError(err: unknown): boolean {
+  if (!(err instanceof MunowatchApiError)) return false;
+  return isPrimaryOutageStatus(err.status) || err.isHtmlHostError;
+}
+
 function isPrimaryInOutageCooldown(): boolean {
   return isSoftwatchBackupEnabled() && Date.now() < primaryOutageUntilMs;
 }
@@ -266,12 +272,31 @@ export function setSoftwatchBackupEnabledForTests(enabled: boolean | null): void
   primaryOutageUntilMs = 0;
 }
 
+export function isSoftwatchBackupAvailable(): boolean {
+  return isSoftwatchBackupEnabled();
+}
+
+function isPrimaryHtmlErrorResponse(
+  status: number,
+  bodyText?: string | null,
+  contentType?: string | null,
+): boolean {
+  if (status !== 404 && status !== 410 && status < 500) return false;
+  return isHtmlPayload(bodyText ?? "", contentType);
+}
+
 const unavailableMovieIds = new Map<
   string,
   { expiresAt: number; status: number; reason: string }
 >();
 
-export function isMunowatchDeadItemResponse(status: number, bodyText?: string | null): boolean {
+export function isMunowatchDeadItemResponse(
+  status: number,
+  bodyText?: string | null,
+  contentType?: string | null,
+): boolean {
+  // Never treat an HTML host/proxy error page (e.g. Cloud Run "404 Page not found") as a deleted title
+  if (isHtmlPayload(bodyText ?? "", contentType)) return false;
   if (status === 404 || status === 410) return true;
   if (status === 500 && bodyText && /download failed:\s*(?:404|410|500)/i.test(bodyText)) {
     return true;
@@ -1580,7 +1605,11 @@ async function munoFetchJson<T>(
 
       if (!res.ok) {
         const snippet = await readErrorBodySnippet(res);
-        const deadItem = isItemEndpoint && isMunowatchDeadItemResponse(res.status, snippet);
+        const htmlHostError = isPrimaryHtmlErrorResponse(res.status, snippet, contentType);
+        const deadItem =
+          !htmlHostError &&
+          isItemEndpoint &&
+          isMunowatchDeadItemResponse(res.status, snippet, contentType);
         if (res.status === 401 && activeApiKey) {
           markMunowatchKeyRejected(activeApiKey);
           const nextApiKey = munowatchApiKey();
@@ -1593,8 +1622,8 @@ async function munoFetchJson<T>(
           lastObservedQuotaRemaining = 0;
         }
 
-        // Never retry HTTP 401 (with the same key) or 429 quota exhaustion (avoids burning quota / looping)
-        if (!deadItem && res.status >= 500 && attempt <= retries + 1) {
+        // Never retry HTTP 401 (with the same key), 429 quota exhaustion, or HTML host 404 pages
+        if (!deadItem && !htmlHostError && res.status >= 500 && attempt <= retries + 1) {
           const delayMs = res.status === 502 || res.status === 503 || res.status === 504
             ? 600 * attempt
             : 400 * attempt;
@@ -1612,7 +1641,7 @@ async function munoFetchJson<T>(
         if (!suppressErrorLog && !deadItem) {
           recordMunowatchError(normalizedEndpoint, res.status, msg);
         }
-        throw new MunowatchApiError(msg, res.status, normalizedEndpoint);
+        throw new MunowatchApiError(msg, res.status, normalizedEndpoint, htmlHostError);
       }
 
       const rawText = await res.text();
@@ -1693,9 +1722,9 @@ export async function fetchMunowatchDashboard(): Promise<MunowatchDashboardRespo
     if (
       isSoftwatchBackupEnabled() &&
       err instanceof MunowatchApiError &&
-      isPrimaryOutageStatus(err.status)
+      (isPrimaryOutageError(err) || err.status === 404 || err.status === 410)
     ) {
-      markPrimaryOutageCooldown(err.status);
+      markPrimaryOutageCooldown(isPrimaryOutageStatus(err.status) ? err.status : 502);
       const { fetchSoftwatchBackupDashboard } = await import("./softwatch-backup.server");
       const backup = await fetchSoftwatchBackupDashboard(isSafeMunowatchMediaUrl);
       if (backup) return backup;
@@ -1729,12 +1758,10 @@ export async function searchMunowatch(
     clearPrimaryOutageCooldown();
     return primary;
   } catch (err) {
-    if (
-      isSoftwatchBackupEnabled() &&
-      err instanceof MunowatchApiError &&
-      isPrimaryOutageStatus(err.status)
-    ) {
-      markPrimaryOutageCooldown(err.status);
+    if (isSoftwatchBackupEnabled() && isPrimaryOutageError(err)) {
+      markPrimaryOutageCooldown(
+        err instanceof MunowatchApiError && isPrimaryOutageStatus(err.status) ? err.status : 502,
+      );
       const { searchSoftwatchBackup } = await import("./softwatch-backup.server");
       const backup = await searchSoftwatchBackup(query, type, isSafeMunowatchMediaUrl, {
         timeoutMs: backupTimeout,
@@ -1776,15 +1803,20 @@ export async function fetchMunowatchMovie(
     if (
       isSoftwatchBackupEnabled() &&
       err instanceof MunowatchApiError &&
-      isPrimaryOutageStatus(err.status)
+      (isPrimaryOutageError(err) || err.status === 404 || err.status === 410 || err.status === 500)
     ) {
-      markPrimaryOutageCooldown(err.status);
+      if (isPrimaryOutageError(err)) {
+        markPrimaryOutageCooldown(isPrimaryOutageStatus(err.status) ? err.status : 502);
+      }
       const { fetchSoftwatchBackupMovie } = await import("./softwatch-backup.server");
       const backup = await fetchSoftwatchBackupMovie(cleanId, isSafeMunowatchMediaUrl);
-      if (backup) return backup;
+      if (backup) {
+        unavailableMovieIds.delete(cleanId);
+        return backup;
+      }
     }
-    if (err instanceof MunowatchApiError) {
-      // Never blacklist movies on transient 502/503/504 service outages — only cache dead items
+    if (err instanceof MunowatchApiError && !err.isHtmlHostError) {
+      // Never blacklist movies on transient 502/503/504 service outages or HTML host 404s — only cache dead items
       if (isMunowatchDeadItemResponse(err.status, err.message)) {
         markMunowatchMovieUnavailable(cleanId, err.status, err.message, DEAD_MOVIE_TTL_MS);
       } else if (err.status === 500) {
@@ -1812,19 +1844,27 @@ export async function fetchMunowatchSeries(codeOrSlug: string): Promise<Munowatc
     clearPrimaryOutageCooldown();
     return primary;
   } catch (err) {
-    if (err instanceof MunowatchApiError && err.status === 404) {
-      return munoFetchJson<MunowatchSeriesDetail>(`/series/${cleanId}`, {
-        timeoutMs: 15_000,
-        retries: 0,
-        suppressErrorLog: true,
-      });
+    if (err instanceof MunowatchApiError && err.status === 404 && !err.isHtmlHostError) {
+      try {
+        const primaryAlt = await munoFetchJson<MunowatchSeriesDetail>(`/series/${cleanId}`, {
+          timeoutMs: isSoftwatchBackupEnabled() ? 2_500 : 15_000,
+          retries: 0,
+          suppressErrorLog: true,
+        });
+        clearPrimaryOutageCooldown();
+        return primaryAlt;
+      } catch {
+        // Fall through to SoftWatch backup below
+      }
     }
     if (
       isSoftwatchBackupEnabled() &&
       err instanceof MunowatchApiError &&
-      isPrimaryOutageStatus(err.status)
+      (isPrimaryOutageError(err) || err.status === 404 || err.status === 410)
     ) {
-      markPrimaryOutageCooldown(err.status);
+      if (isPrimaryOutageError(err)) {
+        markPrimaryOutageCooldown(isPrimaryOutageStatus(err.status) ? err.status : 502);
+      }
       const { fetchSoftwatchBackupSeries } = await import("./softwatch-backup.server");
       const backup = await fetchSoftwatchBackupSeries(rawId, isSafeMunowatchMediaUrl);
       if (backup) return backup;
@@ -2202,17 +2242,27 @@ export async function resolveMunowatchPlayRecord(
     retryBaseDelayMs: 400,
     validateUrl: isSafeMunowatchMediaUrl,
     fetcher: async () => {
-      // Fast-path SoftWatch backup while primary MunoWatch API is in 502/503/504 outage cooldown
-      if (isPrimaryInOutageCooldown()) {
+      let backupPlayChecked = false;
+      const trySoftwatchBackup = async () => {
+        if (!isSoftwatchBackupEnabled() || backupPlayChecked) return null;
+        backupPlayChecked = true;
         const { resolveSoftwatchBackupPlayUrl } = await import("./softwatch-backup.server");
         const backupHit = await resolveSoftwatchBackupPlayUrl(cleanId, isSafeMunowatchMediaUrl);
         if (backupHit && !isStreamUrlExpiredOrExpiring(backupHit.resolvedUrl)) {
+          unavailableMovieIds.delete(cleanId);
           return {
             resolvedUrl: backupHit.resolvedUrl,
             quality: backupHit.quality ?? null,
             sourceEndpoint: backupHit.sourceEndpoint,
           };
         }
+        return null;
+      };
+
+      // Fast-path SoftWatch backup while primary MunoWatch API is in outage cooldown
+      if (isPrimaryInOutageCooldown()) {
+        const backupHit = await trySoftwatchBackup();
+        if (backupHit) return backupHit;
       }
 
       const baseUrl = munowatchBaseUrl();
@@ -2341,11 +2391,13 @@ export async function resolveMunowatchPlayRecord(
         }
 
         const snippet = await readErrorBodySnippet(res);
+        const responseCt = res.headers.get("content-type") ?? "";
+        const htmlHostError = isPrimaryHtmlErrorResponse(res.status, snippet, responseCt);
         const formattedMsg = formatMunowatchErrorMessage(
           res.status,
           `/movie/${cleanId}/play`,
           snippet,
-          res.headers.get("content-type") ?? "",
+          responseCt,
           baseUrl,
         );
 
@@ -2391,7 +2443,26 @@ export async function resolveMunowatchPlayRecord(
           throw err;
         }
 
-        if (isMunowatchDeadItemResponse(res.status, snippet)) {
+        // Domain-wide HTML 404/410/5xx page (e.g. Cloud Run "404 Page not found"): treat as primary outage, never as a deleted title
+        if (htmlHostError) {
+          recordMunowatchError(`/movie/${cleanId}/play`, 502, formattedMsg);
+          const err = new Error(formattedMsg) as Error & {
+            status?: number;
+            retryable?: boolean;
+            reason?: string;
+          };
+          err.status = 502;
+          err.retryable = false;
+          err.reason = formattedMsg;
+          deferredRetryableError = err;
+          break;
+        }
+
+        if (isMunowatchDeadItemResponse(res.status, snippet, responseCt)) {
+          // Before blacklisting a title on primary 404/410/dead-500, check SoftWatch backup (handles backup-only IDs)
+          const backupHit = await trySoftwatchBackup();
+          if (backupHit) return backupHit;
+
           deadItemUpstream = true;
           markMunowatchMovieUnavailable(cleanId, res.status, snippet || "Unavailable upstream");
           const err = new Error(formattedMsg) as Error & {
@@ -2430,22 +2501,17 @@ export async function resolveMunowatchPlayRecord(
       }
 
       // Immediately fail over to SoftWatch backup when primary /play returned a host-wide outage
-      // (502/503/504/408/0) instead of making a second doomed primary /movie/{id} request.
+      // (502/503/504/408/0 or HTML 404) instead of making a second doomed primary /movie/{id} request.
       if (
         deferredRetryableError &&
         isSoftwatchBackupEnabled() &&
         isPrimaryOutageStatus(deferredRetryableError.status)
       ) {
         markPrimaryOutageCooldown(deferredRetryableError.status);
-        const { resolveSoftwatchBackupPlayUrl } = await import("./softwatch-backup.server");
-        const backupHit = await resolveSoftwatchBackupPlayUrl(cleanId, isSafeMunowatchMediaUrl);
-        if (backupHit && !isStreamUrlExpiredOrExpiring(backupHit.resolvedUrl)) {
-          return {
-            resolvedUrl: backupHit.resolvedUrl,
-            quality: backupHit.quality ?? null,
-            sourceEndpoint: backupHit.sourceEndpoint,
-          };
-        }
+        const backupHit = await trySoftwatchBackup();
+        if (backupHit) return backupHit;
+        // Skip redundant primary /movie/{id} fallback when primary host is in outage and backup already missed
+        detailFallbackExhausted = true;
       }
 
       // 3. Fallback to /movie/{id} metadata endpoint when /movie/{id}/play did not return a playable URL
@@ -2500,15 +2566,8 @@ export async function resolveMunowatchPlayRecord(
           isPrimaryOutageStatus(deferredRetryableError.status)
         ) {
           markPrimaryOutageCooldown(deferredRetryableError.status);
-          const { resolveSoftwatchBackupPlayUrl } = await import("./softwatch-backup.server");
-          const backupHit = await resolveSoftwatchBackupPlayUrl(cleanId, isSafeMunowatchMediaUrl);
-          if (backupHit && !isStreamUrlExpiredOrExpiring(backupHit.resolvedUrl)) {
-            return {
-              resolvedUrl: backupHit.resolvedUrl,
-              quality: backupHit.quality ?? null,
-              sourceEndpoint: backupHit.sourceEndpoint,
-            };
-          }
+          const backupHit = await trySoftwatchBackup();
+          if (backupHit) return backupHit;
         }
         throw deferredRetryableError;
       }

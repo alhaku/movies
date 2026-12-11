@@ -829,6 +829,199 @@ export async function resolveSoftwatchBackupPlayUrl(
   return null;
 }
 
+function normalizeTitleForBackupMatch(raw: string | null | undefined): string {
+  return (raw ?? "")
+    .toLowerCase()
+    .replace(/\s*[([]\s*(?:19|20)\d{2}\s*[)\]]\s*/g, " ")
+    .replace(/\b(?:vj|deejay|dj)\s+[a-z0-9._-]+\b/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normalizeVjForBackupMatch(raw: string | null | undefined): string {
+  return (raw ?? "")
+    .toLowerCase()
+    .replace(/\b(?:vj|deejay|dj)\b/gi, "")
+    .replace(/[^a-z0-9]+/g, "")
+    .trim();
+}
+
+/**
+ * Strict title-based rescue against SoftWatch when a database movie/episode holds a legacy MunoWatch ID
+ * that is absent on SoftWatch by numeric ID. Requires an exact normalized title match to avoid mismatches.
+ */
+export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
+  title: string;
+  vjName?: string | null;
+  mediaType?: "movie" | "episode" | "series";
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+  validateUrl: (u: string) => boolean;
+}): Promise<{
+  resolvedUrl: string;
+  quality?: string | null;
+  sourceEndpoint: string;
+  matchedId: string;
+} | null> {
+  const cleanTitle = params.title.trim();
+  const searchQuery = cleanTitle
+    .replace(/\s*[([]\s*(?:19|20)\d{2}\s*[)\]]\s*/g, " ")
+    .replace(/\b(?:vj|deejay|dj)\s+[a-z0-9._-]+\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const normTarget = normalizeTitleForBackupMatch(cleanTitle);
+  if (!normTarget || normTarget.length < 2) return null;
+
+  const normTargetVj = normalizeVjForBackupMatch(params.vjName);
+  const mediaType = params.mediaType ?? "movie";
+
+  const pickBestMovie = (candidates: Array<{ id: string; title: string; vj?: string | null; playingurl?: string | null; quality?: string | null }>) => {
+    const exact = candidates.filter((c) => normalizeTitleForBackupMatch(c.title) === normTarget);
+    if (exact.length === 0) return null;
+    if (normTargetVj) {
+      const vjMatch = exact.find((c) => normalizeVjForBackupMatch(c.vj) === normTargetVj);
+      if (vjMatch) return vjMatch;
+    }
+    return exact.find((c) => Boolean(normalizeBackupMediaUrl(c.playingurl, params.validateUrl))) ?? exact[0]!;
+  };
+
+  if (mediaType === "movie") {
+    // 1. Check warm index + local snapshot instantly
+    const idxCandidates: Array<{ id: string; title: string; vj?: string | null; playingurl?: string | null; quality?: string | null }> = [];
+    for (const idx of [cachedIndex, getLocalSnapshotIndex()]) {
+      if (!idx) continue;
+      for (const m of idx.moviesById.values()) {
+        idxCandidates.push({
+          id: String(m.id),
+          title: m.title ?? "",
+          vj: m.translator ?? null,
+          playingurl: m.playingurl ?? m.videoUrl ?? null,
+          quality: m.quality ?? null,
+        });
+      }
+    }
+    const localMatch = pickBestMovie(idxCandidates);
+    if (localMatch) {
+      const directUrl = normalizeBackupMediaUrl(localMatch.playingurl, params.validateUrl);
+      if (directUrl) {
+        return {
+          resolvedUrl: directUrl,
+          quality: localMatch.quality ?? "1080p",
+          sourceEndpoint: "/softwatch/title-match",
+          matchedId: localMatch.id,
+        };
+      }
+      const viaId = await resolveSoftwatchBackupPlayUrl(localMatch.id, params.validateUrl);
+      if (viaId) {
+        return { ...viaId, sourceEndpoint: "/softwatch/title-match", matchedId: localMatch.id };
+      }
+    }
+
+    // 2. Query live SoftWatch search for the exact title
+    const searchRes = await searchSoftwatchBackup(searchQuery || cleanTitle, "movie", params.validateUrl, {
+      timeoutMs: 2_500,
+    }).catch(() => null);
+    const searchCandidates = (searchRes?.movies ?? []).map((m) => ({
+      id: String(m.id ?? ""),
+      title: m.title ?? "",
+      vj: m.vj ?? null,
+      playingurl: m.playingurl ?? null,
+      quality: m.quality ?? null,
+    }));
+    const liveMatch = pickBestMovie(searchCandidates);
+    if (!liveMatch?.id) return null;
+    const directUrl = normalizeBackupMediaUrl(liveMatch.playingurl, params.validateUrl);
+    if (directUrl) {
+      return {
+        resolvedUrl: directUrl,
+        quality: liveMatch.quality ?? "1080p",
+        sourceEndpoint: "/softwatch/search-match",
+        matchedId: liveMatch.id,
+      };
+    }
+    const viaId = await resolveSoftwatchBackupPlayUrl(liveMatch.id, params.validateUrl);
+    if (viaId) {
+      return { ...viaId, sourceEndpoint: "/softwatch/search-match", matchedId: liveMatch.id };
+    }
+    return null;
+  }
+
+  // Series / Episode title-based rescue
+  const targetSeason = Math.max(1, Number(params.seasonNumber ?? 1) || 1);
+  const targetEpisode = Math.max(1, Number(params.episodeNumber ?? 1) || 1);
+
+  const pickBestSeriesId = (
+    candidates: Array<{ id: string; title: string; vj?: string | null }>,
+  ): string | null => {
+    const exact = candidates.filter((c) => normalizeTitleForBackupMatch(c.title) === normTarget);
+    if (exact.length === 0) return null;
+    if (normTargetVj) {
+      const vjMatch = exact.find((c) => normalizeVjForBackupMatch(c.vj) === normTargetVj);
+      if (vjMatch) return vjMatch.id;
+    }
+    return exact[0]!.id;
+  };
+
+  let matchedSeriesId: string | null = null;
+  const localSeries: Array<{ id: string; title: string; vj?: string | null }> = [];
+  for (const idx of [cachedIndex, getLocalSnapshotIndex()]) {
+    if (!idx) continue;
+    for (const s of idx.seriesById.values()) {
+      localSeries.push({ id: String(s.id), title: s.title ?? "", vj: s.translator ?? null });
+    }
+  }
+  matchedSeriesId = pickBestSeriesId(localSeries);
+
+  if (!matchedSeriesId) {
+    const searchRes = await searchSoftwatchBackup(searchQuery || cleanTitle, "series", params.validateUrl, {
+      timeoutMs: 2_500,
+    }).catch(() => null);
+    const liveSeries = (searchRes?.series ?? []).map((s) => ({
+      id: String(s.series_code ?? s.seed_id ?? ""),
+      title: s.title ?? "",
+      vj: s.vj ?? null,
+    }));
+    matchedSeriesId = pickBestSeriesId(liveSeries);
+  }
+  if (!matchedSeriesId) return null;
+
+  const detail = await fetchSoftwatchBackupSeries(matchedSeriesId, params.validateUrl);
+  if (!detail) return null;
+  const episodes: Array<{ id: string; season: number; episode: number; playingurl?: string | null }> = [];
+  for (const season of detail.seasons ?? []) {
+    const sNum = Number(season.season ?? season.season_number ?? 1) || 1;
+    for (const ep of season.episodes ?? []) {
+      const epId = String(ep.id ?? "").trim();
+      if (!epId) continue;
+      episodes.push({
+        id: epId,
+        season: Number(ep.season ?? ep.season_number ?? sNum) || sNum,
+        episode: Number(ep.episode ?? ep.episode_number ?? 1) || 1,
+        playingurl: ep.playingurl ?? ep.streamurl ?? null,
+      });
+    }
+  }
+  const targetEp = episodes.find(
+    (e) => e.season === targetSeason && e.episode === targetEpisode,
+  );
+  if (!targetEp) return null;
+
+  const directEpUrl = normalizeBackupMediaUrl(targetEp.playingurl, params.validateUrl);
+  if (directEpUrl) {
+    return {
+      resolvedUrl: directEpUrl,
+      quality: "1080p",
+      sourceEndpoint: "/softwatch/series-title-match",
+      matchedId: targetEp.id,
+    };
+  }
+  const viaId = await resolveSoftwatchBackupPlayUrl(targetEp.id, params.validateUrl);
+  if (viaId) {
+    return { ...viaId, sourceEndpoint: "/softwatch/series-title-match", matchedId: targetEp.id };
+  }
+  return null;
+}
+
 /** Test-only reset helper. */
 export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;

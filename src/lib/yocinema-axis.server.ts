@@ -332,6 +332,7 @@ export function yocinemaAxisBaseUrl(): string {
 
 export function getYocinemaAxisApiKey(): string | null {
   const raw =
+    getServerEnv("YOCINEMA_SPORTS_API_KEY") ||
     getServerEnv("YOCINEMA_AXIS_API_KEY") ||
     getServerEnv("YOCINEMA_API_KEY") ||
     "";
@@ -341,6 +342,17 @@ export function getYocinemaAxisApiKey(): string | null {
 
 export function isYocinemaAxisConfigured(): boolean {
   return Boolean(getYocinemaAxisApiKey());
+}
+
+/** Returns true only for YoCinema Sports API paths (`/api/sports*` or `/api/v1/sports*`). */
+export function isAxisSportsPath(path: string): boolean {
+  const clean = (path.startsWith("/") ? path : `/${path}`).split("?")[0]?.toLowerCase() ?? "";
+  return (
+    clean === "/api/sports" ||
+    clean.startsWith("/api/sports/") ||
+    clean === "/api/v1/sports" ||
+    clean.startsWith("/api/v1/sports/")
+  );
 }
 
 /** Validates HTTPS URLs safe for rendering in img/video/link elements (blocks javascript:/data:/private hosts). */
@@ -471,9 +483,9 @@ async function axisFetchJson<T>(
   options: { retries?: number; timeoutMs?: number } = {},
 ): Promise<T> {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED && !normalizedPath.startsWith("/api/v1/sports")) {
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED && !isAxisSportsPath(normalizedPath)) {
     throw new YocinemaAxisError(
-      "YoCinema movie & TV API is disconnected.",
+      "YoCinema movie & TV API is disconnected. Only YoCinema Sports is enabled.",
       410,
       "API_DISCONNECTED",
     );
@@ -1558,13 +1570,16 @@ export async function getAxisAdminDashboard(
   options: { freshProbe?: boolean } = {},
 ): Promise<AxisAdminDashboardData> {
   const baseUrl = yocinemaAxisBaseUrl();
+  const hasSportsKey = Boolean(getServerEnv("YOCINEMA_SPORTS_API_KEY")?.trim());
   const hasDedicatedKey = Boolean(getServerEnv("YOCINEMA_AXIS_API_KEY")?.trim());
   const hasSharedKey = Boolean(getServerEnv("YOCINEMA_API_KEY")?.trim());
-  const keySource: AxisAdminDashboardData["connection"]["keySource"] = hasDedicatedKey
+  const keySource: AxisAdminDashboardData["connection"]["keySource"] = hasSportsKey
     ? "YOCINEMA_AXIS_API_KEY"
-    : hasSharedKey
-      ? "YOCINEMA_API_KEY"
-      : "none";
+    : hasDedicatedKey
+      ? "YOCINEMA_AXIS_API_KEY"
+      : hasSharedKey
+        ? "YOCINEMA_API_KEY"
+        : "none";
   const configured = isYocinemaAxisConfigured();
   const checkedAt = new Date().toISOString();
 
@@ -1576,7 +1591,8 @@ export async function getAxisAdminDashboard(
         authenticated: false,
         baseUrl,
         keySource,
-        message: "YOCINEMA_AXIS_API_KEY (or shared YOCINEMA_API_KEY) is not configured in server secrets.",
+        message:
+          "YOCINEMA_SPORTS_API_KEY, YOCINEMA_AXIS_API_KEY, or YOCINEMA_API_KEY is not configured in server secrets.",
         checkedAt,
         latencyMs: null,
       },
@@ -1600,6 +1616,115 @@ export async function getAxisAdminDashboard(
   }
 
   const fresh = Boolean(options.freshProbe);
+
+  // When YoCinema movie & TV feeds are disconnected, probe ONLY the enabled Sports API endpoints
+  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+    const [leaguesProbe, sportsLiveProbe, scheduleProbe, mediaProbe] = await Promise.all([
+      runSingleAxisProbe(
+        "sports-leagues",
+        "Sports Leagues",
+        "/api/sports/leagues",
+        async () => {
+          if (fresh) {
+            axisCatalogCache.invalidate("sports:leagues:v1");
+          }
+          return getAxisSportsLeagues();
+        },
+        (d) => `${d.length} leagues`,
+      ),
+      runSingleAxisProbe(
+        "sports-live",
+        "Live Sports Feed",
+        "/api/sports/live",
+        async () => {
+          if (fresh) {
+            axisCatalogCache.invalidate("sports:live:v1:all");
+          }
+          return getAxisSportsLiveAll();
+        },
+        (d) => `${d.length} live matches`,
+      ),
+      runSingleAxisProbe(
+        "sports-schedule",
+        "Upcoming Fixtures",
+        "/api/sports/schedule",
+        async () => {
+          if (fresh) {
+            axisCatalogCache.invalidatePrefix("sports:schedule:v1:");
+          }
+          return getAxisSportsSchedule({ limit: 40 });
+        },
+        (d) => `${d.length} scheduled matches`,
+      ),
+      runSingleAxisProbe(
+        "sports-media",
+        "Replays & Highlights",
+        "/api/sports/media",
+        async () => {
+          if (fresh) {
+            axisCatalogCache.invalidatePrefix("sports:media:v1:");
+          }
+          return getAxisSportsMedia({ days: 3, limit: 20 });
+        },
+        (d) => `${d.length} recent match clips`,
+      ),
+    ]);
+
+    const endpoints = [
+      leaguesProbe.probe,
+      sportsLiveProbe.probe,
+      scheduleProbe.probe,
+      mediaProbe.probe,
+    ];
+    const succeeded = endpoints.filter((e) => e.ok);
+    const authFailure = endpoints.find((e) => e.status === 401 || e.status === 403);
+    const rateLimited = endpoints.find((e) => e.status === 429);
+    const reachable = succeeded.length > 0 || Boolean(authFailure || rateLimited);
+    const authenticated = succeeded.length > 0 && !authFailure;
+
+    const avgLatency =
+      succeeded.length > 0
+        ? Math.round(succeeded.reduce((acc, e) => acc + e.latencyMs, 0) / succeeded.length)
+        : null;
+
+    let message = `Sports-only mode — ${succeeded.length}/${endpoints.length} YoCinema Sports endpoints healthy`;
+    if (authFailure) {
+      message = authFailure.error || `Authentication failed (HTTP ${authFailure.status})`;
+    } else if (rateLimited) {
+      message = rateLimited.error || "Daily API rate limit reached (HTTP 429)";
+    } else if (succeeded.length === 0) {
+      message = endpoints[0]?.error || "Unable to reach YoCinema Sports API.";
+    }
+
+    return {
+      connection: {
+        configured,
+        reachable,
+        authenticated,
+        baseUrl,
+        keySource,
+        message,
+        checkedAt,
+        latencyMs: avgLatency,
+      },
+      counts: {
+        originalsBanners: 0,
+        originalsSections: 0,
+        originalsItems: 0,
+        nollywoodBanners: 0,
+        nollywoodSections: 0,
+        nollywoodItems: 0,
+        sportsLeagues: leaguesProbe.data?.length ?? 0,
+        sportsLiveMatches: sportsLiveProbe.data?.length ?? 0,
+        genres: 0,
+        countries: 0,
+      },
+      endpoints,
+      cache: getAxisCacheStats(),
+      telemetry: getAxisTelemetrySnapshot(),
+      allowedMediaHosts: [...AXIS_ALLOWED_MEDIA_SUFFIXES],
+    };
+  }
 
   const [homeProbe, nigeriaProbe, filtersProbe, leaguesProbe, sportsLiveProbe] = await Promise.all([
     runSingleAxisProbe(

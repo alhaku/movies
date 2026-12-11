@@ -1189,4 +1189,108 @@ describe("munowatch parsers & validators", () => {
       else process.env["MUNOWATCH_API_KEY"] = prevKey;
     }
   });
+
+  it("treats primary HTML 404 host outages as failover triggers instead of dead titles and rescues playback via SoftWatch", async () => {
+    const prevKey = process.env["MUNOWATCH_API_KEY"];
+    try {
+      process.env["MUNOWATCH_API_KEY"] = "test-html404-key";
+      setSoftwatchBackupEnabledForTests(true);
+      resetSoftwatchBackupForTests();
+      resetStreamLinkCacheForTests();
+      clearMunowatchUnavailableCache();
+
+      // HTML 404 page from a downed Cloud Run / AI Studio host is never a dead item
+      expect(
+        isMunowatchDeadItemResponse(
+          404,
+          "<html><head><title>404 Page not found</title></head><body><h1>Error: Page not found</h1></body></html>",
+          "text/html; charset=UTF-8",
+        ),
+      ).toBe(false);
+
+      const html404 = () =>
+        new Response(
+          "<html><head><title>404 Page not found</title></head><body><h1>Error: Page not found</h1></body></html>",
+          { status: 404, headers: { "content-type": "text/html; charset=UTF-8" } },
+        );
+
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("mumowatch.ai.studio")) {
+          return html404();
+        }
+        if (url === "https://softwatch.ai.studio/movie/68054/play") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://harvetz.b-cdn.net/hvt43/kai43/I.Nobody%20Part%201.mp4" },
+          });
+        }
+        if (url === "https://softwatch.ai.studio/search?q=Nobody") {
+          return new Response(
+            JSON.stringify({
+              movies: [
+                {
+                  id: "59250",
+                  title: "Nobody",
+                  translator: "VJ Junior",
+                  videoUrl: "https://harvetz.b-cdn.net/hvt/Nobody.mp4",
+                },
+                {
+                  id: "59251",
+                  title: "Nobody 2",
+                  translator: "VJ Emmy",
+                  videoUrl: "https://harvetz.b-cdn.net/hvt/Nobody2.mp4",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ error: "Not found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      // 1. Primary HTML 404 on /movie/68054/play fails over cleanly to SoftWatch without blacklisting 68054
+      const playRes = await resolveMunowatchPlayRecord("68054", { forceRefresh: true });
+      expect(playRes.entry?.resolvedUrl).toBe(
+        "https://harvetz.b-cdn.net/hvt43/kai43/I.Nobody%20Part%201.mp4",
+      );
+      expect(isMunowatchMovieUnavailable("68054")).toBe(false);
+
+      // 2. When an unknown ID is also missing on SoftWatch during HTML 404 primary outage, it does NOT blacklist as 404
+      const missingRes = await resolveMunowatchPlayRecord("999999", { forceRefresh: true });
+      expect(missingRes.entry).toBeNull();
+      expect(missingRes.upstreamStatus).toBe(502);
+      expect(isMunowatchMovieUnavailable("999999")).toBe(false);
+
+      // 3. Strict title-based rescue finds exact match on SoftWatch and ignores partial/sequel titles
+      const { resolveSoftwatchBackupPlayUrlByTitle } = await import("./softwatch-backup.server");
+      const titleHit = await resolveSoftwatchBackupPlayUrlByTitle({
+        title: "Nobody (2021)",
+        vjName: "VJ Junior",
+        mediaType: "movie",
+        validateUrl: (u) => u.startsWith("https://"),
+      });
+      expect(titleHit?.resolvedUrl).toBe("https://harvetz.b-cdn.net/hvt/Nobody.mp4");
+      expect(titleHit?.matchedId).toBe("59250");
+
+      const wrongTitleHit = await resolveSoftwatchBackupPlayUrlByTitle({
+        title: "Completely Different Film",
+        mediaType: "movie",
+        validateUrl: (u) => u.startsWith("https://"),
+      });
+      expect(wrongTitleHit).toBeNull();
+
+      expect(fetchMock).toHaveBeenCalled();
+    } finally {
+      resetStreamLinkCacheForTests();
+      resetSoftwatchBackupForTests();
+      setSoftwatchBackupEnabledForTests(null);
+      clearMunowatchUnavailableCache();
+      if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
+      else process.env["MUNOWATCH_API_KEY"] = prevKey;
+    }
+  });
 });
