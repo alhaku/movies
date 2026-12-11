@@ -1,7 +1,7 @@
 // Server-only YoCinema Non-Translated, Nigerian & Sports API client (https://axis.yocinema.dpdns.org).
 // SECURITY: Never import this file in browser bundles. API key stays strictly on the server.
 import { ServerSwrCache } from "./cache.server";
-import { EXTERNAL_MOVIE_APIS_DISCONNECTED } from "./catalog";
+import { AXIS_NON_TRANSLATED_ENABLED } from "./catalog";
 import { getServerEnv } from "./env.server";
 
 const DEFAULT_AXIS_BASE_URL = "https://axis.yocinema.dpdns.org";
@@ -20,8 +20,8 @@ export const AXIS_CACHE_TTLS = {
   detailsMs: 30 * 60_000,
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
-  streamMs: 15 * 60_000,
-  streamStaleMs: 3 * 60_000,
+  streamMs: 60_000,
+  streamStaleMs: 30_000,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
@@ -483,9 +483,9 @@ async function axisFetchJson<T>(
   options: { retries?: number; timeoutMs?: number } = {},
 ): Promise<T> {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED && !isAxisSportsPath(normalizedPath)) {
+  if (!AXIS_NON_TRANSLATED_ENABLED && !isAxisSportsPath(normalizedPath)) {
     throw new YocinemaAxisError(
-      "YoCinema movie & TV API is disconnected. Only YoCinema Sports is enabled.",
+      "Non-Translated movie & TV API is disabled. Only Sports is enabled.",
       410,
       "API_DISCONNECTED",
     );
@@ -1617,8 +1617,8 @@ export async function getAxisAdminDashboard(
 
   const fresh = Boolean(options.freshProbe);
 
-  // When YoCinema movie & TV feeds are disconnected, probe ONLY the enabled Sports API endpoints
-  if (EXTERNAL_MOVIE_APIS_DISCONNECTED) {
+  // When Non-Translated movie & TV feeds are disabled, probe ONLY the enabled Sports API endpoints
+  if (!AXIS_NON_TRANSLATED_ENABLED) {
     const [leaguesProbe, sportsLiveProbe, scheduleProbe, mediaProbe] = await Promise.all([
       runSingleAxisProbe(
         "sports-leagues",

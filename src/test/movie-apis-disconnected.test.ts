@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  AXIS_NON_TRANSLATED_ENABLED,
   CATALOG_PROVIDER_CACHE_SCOPE,
   DIRECT_LINKS_DISCONNECTED,
   EXTERNAL_MOVIE_APIS_DISCONNECTED,
@@ -45,6 +46,7 @@ describe("Munowatch API connection & legacy provider disconnection", () => {
     expect(HIDE_MUNOWATCH_CATALOG).toBe(false);
     expect(CATALOG_PROVIDER_CACHE_SCOPE).toBe("munowatch-live-v1");
 
+    expect(AXIS_NON_TRANSLATED_ENABLED).toBe(true);
     expect(YOCINEMA_API_DISCONNECTED).toBe(true);
     expect(DIRECT_LINKS_DISCONNECTED).toBe(true);
     expect(EXTERNAL_MOVIE_APIS_DISCONNECTED).toBe(true);
@@ -125,7 +127,8 @@ describe("Munowatch API connection & legacy provider disconnection", () => {
     expect(yoPurge.ok).toBe(false);
     expect(yoPurge.errors[0]).toMatch(/disconnected/i);
 
-    await expect(getAxisHome()).rejects.toThrow(/disconnected/i);
+    // Axis Non-Translated API is enabled independently (when no key is set in test env, it reports missing key, not disconnected)
+    await expect(getAxisHome()).rejects.toThrow(/key/i);
   });
 
   it("keeps YoCinema routes at 410 Gone while protecting active Munowatch playback, cron, and download routes", async () => {

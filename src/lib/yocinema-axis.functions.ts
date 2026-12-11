@@ -1,8 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { HIDE_ALL_PUBLIC_CATALOG, HIDE_YOCINEMA_CATALOG } from "./catalog";
-const HIDE_AXIS_MOVIES = HIDE_ALL_PUBLIC_CATALOG || HIDE_YOCINEMA_CATALOG;
+import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "./catalog";
+const HIDE_AXIS_MOVIES = HIDE_ALL_PUBLIC_CATALOG || !AXIS_NON_TRANSLATED_ENABLED;
 import type {
   AxisAdminCacheStats,
   AxisAdminDashboardData,

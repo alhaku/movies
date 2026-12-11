@@ -22,7 +22,7 @@ import {
   getAxisCaptionsFn,
   getAxisPlaybackStreamFn,
 } from "@/lib/yocinema-axis.functions";
-import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
+import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 
@@ -37,7 +37,7 @@ type WatchTitleSearch = {
 
 export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")({
   beforeLoad: () => {
-    if (HIDE_YOCINEMA_CATALOG) {
+    if (HIDE_ALL_PUBLIC_CATALOG || !AXIS_NON_TRANSLATED_ENABLED) {
       throw redirect({ to: "/movies" });
     }
   },

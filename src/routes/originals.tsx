@@ -26,7 +26,7 @@ import {
   fetchAxisSuggestFn,
   fetchAxisTrendingFn,
 } from "@/lib/yocinema-axis.functions";
-import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
+import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
 
 type OriginalsSearch = {
@@ -44,7 +44,7 @@ type OriginalsSearch = {
 
 export const Route = createFileRoute("/originals")({
   beforeLoad: () => {
-    if (HIDE_YOCINEMA_CATALOG) {
+    if (HIDE_ALL_PUBLIC_CATALOG || !AXIS_NON_TRANSLATED_ENABLED) {
       throw redirect({ to: "/movies" });
     }
   },
@@ -76,11 +76,11 @@ export const Route = createFileRoute("/originals")({
   },
   head: () => ({
     meta: [
-      { title: "Originals & Subtitled Movies & TV — MovieStream" },
+      { title: "Non-Translated Movies & TV — MovieStream" },
       {
         name: "description",
         content:
-          "Watch original-language movies, TV series, and anime with multi-language subtitles in HD.",
+          "Watch non-translated original-language movies, TV series, and anime with multi-language subtitles in HD.",
       },
     ],
   }),
@@ -242,15 +242,15 @@ function OriginalsPage() {
         {homeQuery.isLoading ? (
           <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 pt-20">
             <Loader2 className="size-8 animate-spin text-primary" />
-            <p className="text-sm text-muted-foreground">Loading original-language catalog…</p>
+            <p className="text-sm text-muted-foreground">Loading non-translated movies &amp; TV…</p>
           </div>
         ) : !home ? (
           <div className="mx-auto flex min-h-[65vh] max-w-md flex-col items-center justify-center px-6 pt-20 text-center">
-            <h1 className="font-display text-3xl text-foreground">Couldn&apos;t load Originals</h1>
+            <h1 className="font-display text-3xl text-foreground">Couldn&apos;t load Non-Translated</h1>
             <p className="mt-2 text-sm text-muted-foreground">
               {homeRes && !homeRes.ok
                 ? homeRes.error
-                : "The original-language catalog is temporarily busy. Please try again."}
+                : "The non-translated catalog is temporarily busy. Please try again."}
             </p>
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               <Button
@@ -269,7 +269,7 @@ function OriginalsPage() {
         ) : home.banners.length === 0 && home.sections.length === 0 ? (
           <div className="mx-auto flex min-h-[65vh] max-w-md flex-col items-center justify-center px-6 pt-20 text-center">
             <h1 className="font-display text-3xl text-foreground sm:text-4xl">
-              No Originals Available Yet
+              No Non-Translated Titles Yet
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
               Our movie and series catalog is currently being updated with fresh releases.
@@ -467,12 +467,12 @@ function OriginalsPage() {
     ? `Results for "${search.q}"`
     : search.label ||
       (search.type === "tv"
-        ? "Original TV Series"
+        ? "Non-Translated TV Series"
         : search.type === "animation"
           ? "Anime & Animation"
           : search.type === "movie"
-            ? "Original Movies"
-            : "Browse Originals");
+            ? "Non-Translated Movies"
+            : "Browse Non-Translated");
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 pb-16 pt-24 md:px-8">
@@ -483,7 +483,7 @@ function OriginalsPage() {
             onClick={() => void navigate({ search: {} })}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-primary"
           >
-            <ArrowLeft className="size-3.5" /> Back to Originals Home
+            <ArrowLeft className="size-3.5" /> Back to Non-Translated Home
           </button>
           <h1 className="font-display text-3xl tracking-wide text-foreground sm:text-4xl">
             {heading}

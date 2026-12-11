@@ -14,7 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import { getAdminOverviewFn } from "@/lib/admin.functions";
-import { HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
+import { AXIS_NON_TRANSLATED_ENABLED, HIDE_YOCINEMA_CATALOG } from "@/lib/catalog";
 import { getMunowatchAdminDashboard } from "@/lib/munowatch.functions";
 import { getYocinemaDashboard } from "@/lib/yocinema.functions";
 import { getAxisAdminDashboardFn } from "@/lib/yocinema-axis.functions";
@@ -75,7 +75,7 @@ function Overview() {
   const axis = useQuery({
     queryKey: ["admin-non-translated"],
     queryFn: () => fetchAxis(),
-    enabled: !HIDE_YOCINEMA_CATALOG,
+    enabled: AXIS_NON_TRANSLATED_ENABLED,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });

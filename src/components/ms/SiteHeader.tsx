@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   Clapperboard,
   Gift,
+  Globe,
   Home,
   LayoutDashboard,
   ListVideo,
@@ -41,6 +42,7 @@ const NAV = [
   { to: "/", label: "Home", icon: Home },
   { to: "/movies", label: "Movies", icon: Clapperboard },
   { to: "/series", label: "Series", icon: ListVideo },
+  { to: "/originals", label: "Non-Translated", icon: Globe },
   { to: "/sports", label: "Sports", icon: Trophy },
   { to: "/plans", label: "Plans", icon: Tags },
 ] as const;

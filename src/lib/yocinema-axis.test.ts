@@ -156,7 +156,7 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     expect(friendlyAxisErrorMessage(429, "Rate limit")).toContain("Daily YoCinema API request limit");
   });
 
-  it("probes YoCinema Sports endpoints in Sports-only mode while blocking movie/TV endpoints and clearing caches cleanly", async () => {
+  it("serves Non-Translated home, Nollywood browse, filters, and Sports endpoints cleanly and clears caches", async () => {
     const {
       clearAxisCaches,
       getAxisAdminDashboard,
@@ -176,12 +176,98 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       expect(isAxisSportsPath("/api/sports/events/match-1")).toBe(true);
       expect(isAxisSportsPath("/api/home")).toBe(false);
       expect(isAxisSportsPath("/api/browse?country=Nigeria")).toBe(false);
-      expect(isAxisSportsPath("/api/stream/movie-1")).toBe(false);
+      expect(isAxisSportsPath("/api/movie/oppenheimer-abc")).toBe(false);
 
-      const requestedUrls: string[] = [];
+      clearAxisCaches();
       globalThis.fetch = (async (url: RequestInfo | URL) => {
         const u = String(url);
-        requestedUrls.push(u);
+        if (u.endsWith("/api/home")) {
+          return new Response(
+            JSON.stringify({
+              bannerCount: 1,
+              banners: [
+                {
+                  title: "Oppenheimer",
+                  subjectId: "101",
+                  subjectType: 1,
+                  type: "movie",
+                  detailPath: "oppenheimer-abc",
+                  countryName: "United States",
+                  hasResource: true,
+                  cover: "https://cdn.yocinema.dpdns.org/m/opp",
+                },
+              ],
+              sections: [
+                {
+                  type: "subjects",
+                  title: "Trending Now",
+                  items: [
+                    {
+                      title: "Oppenheimer",
+                      subjectId: "101",
+                      subjectType: 1,
+                      type: "movie",
+                      detailPath: "oppenheimer-abc",
+                      countryName: "United States",
+                      hasResource: true,
+                    },
+                    {
+                      title: "Lagos Story",
+                      subjectId: "102",
+                      subjectType: 1,
+                      type: "movie",
+                      detailPath: "lagos-story-ng",
+                      countryName: "Nigeria",
+                      hasResource: true,
+                    },
+                  ],
+                },
+                {
+                  type: "subjects",
+                  title: "Top Nollywood",
+                  items: [],
+                },
+                {
+                  type: "appointment",
+                  title: "Coming Soon",
+                  items: [],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/browse?filters=true")) {
+          return new Response(
+            JSON.stringify({
+              genres: ["Action", "Drama"],
+              countries: ["United States", "Nigeria"],
+              years: ["2026", "2025"],
+              sortOptions: ["Hottest", "Latest"],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/browse")) {
+          return new Response(
+            JSON.stringify({
+              page: 1,
+              count: 1,
+              results: [
+                {
+                  title: "A Tribe Called Judah",
+                  subjectId: "201",
+                  subjectType: 1,
+                  type: "movie",
+                  detailPath: "tribe-judah-ng",
+                  country: "Nigeria",
+                  hasResource: true,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
         if (u.endsWith("/api/sports/leagues")) {
           return new Response(
             JSON.stringify({ items: [{ id: "epl", name: "Premier League" }] }),
@@ -210,25 +296,16 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (u.includes("/api/sports/schedule")) {
-          return new Response(
-            JSON.stringify({ items: [] }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
-        if (u.includes("/api/sports/media")) {
-          return new Response(
-            JSON.stringify({ items: [] }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
         return new Response("{}", { status: 404 });
       }) as unknown as typeof fetch;
 
-      // Movie/TV endpoints remain strictly blocked with 410
-      await expect(getAxisHome()).rejects.toThrow(/disconnected/i);
+      // Non-Translated home hides Nollywood & appointment sections and filters out Nigerian items
+      const home = await getAxisHome();
+      expect(home.banners).toHaveLength(1);
+      expect(home.sections).toHaveLength(1);
+      expect(home.sections[0]!.items.map((i) => i.detailPath)).toEqual(["oppenheimer-abc"]);
 
-      // Sports endpoints work cleanly
+      // Sports endpoints continue working cleanly
       const leagues = await getAxisSportsLeagues();
       expect(leagues).toEqual([{ id: "epl", name: "Premier League" }]);
 
@@ -236,14 +313,12 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       expect(dash.connection.configured).toBe(true);
       expect(dash.connection.authenticated).toBe(true);
       expect(dash.connection.keySource).toBe("YOCINEMA_AXIS_API_KEY");
-      expect(dash.connection.message).toMatch(/sports-only/i);
-      expect(dash.endpoints).toHaveLength(4);
+      expect(dash.endpoints).toHaveLength(5);
       expect(dash.endpoints.every((e) => e.ok)).toBe(true);
-      expect(dash.counts.originalsItems).toBe(0);
-      expect(dash.counts.nollywoodItems).toBe(0);
+      expect(dash.counts.originalsItems).toBe(1);
+      expect(dash.counts.nollywoodItems).toBe(1);
       expect(dash.counts.sportsLeagues).toBe(1);
       expect(dash.counts.sportsLiveMatches).toBe(1);
-      expect(requestedUrls.every((u) => u.includes("/api/sports/"))).toBe(true);
       expect(dash.cache.catalog.entries).toBeGreaterThan(0);
 
       const afterClear = clearAxisCaches();
@@ -256,3 +331,4 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     }
   });
 });
+

@@ -43,6 +43,13 @@ export const YOCINEMA_API_DISCONNECTED = true;
 export const DIRECT_LINKS_DISCONNECTED = true;
 
 /**
+ * Controls whether the Axis Non-Translated (& Nigerian) Movies & TV catalog
+ * (`https://axis.yocinema.dpdns.org`) is connected and shown in its own dedicated tab.
+ * Kept strictly separate from legacy translated YoCinema (`YOCINEMA_API_DISCONNECTED` / `HIDE_YOCINEMA_CATALOG`).
+ */
+export const AXIS_NON_TRANSLATED_ENABLED = true;
+
+/**
  * Legacy alias kept `true` so YoCinema and legacy Direct Link MP4 modules stay disconnected.
  */
 export const EXTERNAL_MOVIE_APIS_DISCONNECTED = true;
