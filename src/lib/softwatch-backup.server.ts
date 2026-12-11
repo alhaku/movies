@@ -834,6 +834,7 @@ function normalizeTitleForBackupMatch(raw: string | null | undefined): string {
     .toLowerCase()
     .replace(/\s*[([]\s*(?:19|20)\d{2}\s*[)\]]\s*/g, " ")
     .replace(/\b(?:vj|deejay|dj)\s+[a-z0-9._-]+\b/gi, " ")
+    .replace(/\b(?:luganda\s+translated|translated\s+movie|full\s+movie)\b/gi, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
@@ -867,6 +868,7 @@ export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
   const searchQuery = cleanTitle
     .replace(/\s*[([]\s*(?:19|20)\d{2}\s*[)\]]\s*/g, " ")
     .replace(/\b(?:vj|deejay|dj)\s+[a-z0-9._-]+\b/gi, " ")
+    .replace(/\b(?:luganda\s+translated|translated\s+movie|full\s+movie)\b/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
   const normTarget = normalizeTitleForBackupMatch(cleanTitle);

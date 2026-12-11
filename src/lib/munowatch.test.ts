@@ -1293,4 +1293,72 @@ describe("munowatch parsers & validators", () => {
       else process.env["MUNOWATCH_API_KEY"] = prevKey;
     }
   });
+
+  it("stays strictly on SoftWatch backup in backup-primary mode without ever contacting primary MunoWatch", async () => {
+    const { setSoftwatchBackupPrimaryModeForTests, isSoftwatchBackupPrimaryMode } = await import(
+      "./munowatch.server"
+    );
+    try {
+      setSoftwatchBackupEnabledForTests(true);
+      setSoftwatchBackupPrimaryModeForTests(true);
+      resetSoftwatchBackupForTests();
+      resetStreamLinkCacheForTests();
+      clearMunowatchUnavailableCache();
+
+      expect(isSoftwatchBackupPrimaryMode()).toBe(true);
+
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("mumowatch.ai.studio")) {
+          throw new Error(`Primary MunoWatch should not be called in backup-primary mode: ${url}`);
+        }
+        if (url === "https://softwatch.ai.studio/movie/68054/play") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://harvetz.b-cdn.net/hvt43/kai43/I.Nobody%20Part%201.mp4" },
+          });
+        }
+        if (url === "https://softwatch.ai.studio/search?q=nobody") {
+          return new Response(
+            JSON.stringify({
+              movies: [{ id: "59250", title: "Nobody", translator: "VJ Junior" }],
+              series: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ error: "Not found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const playRes = await resolveMunowatchPlayRecord("68054", { forceRefresh: true });
+      expect(playRes.entry?.resolvedUrl).toBe(
+        "https://harvetz.b-cdn.net/hvt43/kai43/I.Nobody%20Part%201.mp4",
+      );
+
+      // Missing ID returns null cleanly without touching primary MunoWatch or blacklisting the ID
+      const missRes = await resolveMunowatchPlayRecord("888888", { forceRefresh: true });
+      expect(missRes.entry).toBeNull();
+      expect(isMunowatchMovieUnavailable("888888")).toBe(false);
+
+      // Search goes straight to SoftWatch
+      const searchRes = await searchLiveMunowatch("nobody", "movie");
+      expect(searchRes.movies.some((m) => m.title === "Nobody")).toBe(true);
+
+      // Assert zero primary MunoWatch calls occurred
+      const primaryCalls = fetchMock.mock.calls.filter(([arg]) =>
+        String(arg).includes("mumowatch.ai.studio"),
+      );
+      expect(primaryCalls).toHaveLength(0);
+    } finally {
+      catalogCache.invalidatePrefix("munowatch:live:search:");
+      resetStreamLinkCacheForTests();
+      resetSoftwatchBackupForTests();
+      setSoftwatchBackupPrimaryModeForTests(null);
+      setSoftwatchBackupEnabledForTests(null);
+      clearMunowatchUnavailableCache();
+    }
+  });
 });

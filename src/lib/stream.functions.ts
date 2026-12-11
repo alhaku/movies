@@ -975,6 +975,14 @@ export const getStream = createServerFn({ method: "POST" })
       });
 
       if (!resolvedUpstream) {
+        if (munoMod.isSoftwatchBackupPrimaryMode()) {
+          return {
+            ok: false,
+            reason: "provider-error",
+            message:
+              "This stream is temporarily unavailable on the backup server while MunoWatch is offline. Please try another title or retry shortly.",
+          };
+        }
         if (!munoMod.isMunowatchApiKeyConfigured()) {
           return {
             ok: false,

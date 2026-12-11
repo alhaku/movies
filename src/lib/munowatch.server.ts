@@ -235,13 +235,35 @@ const TRANSIENT_MOVIE_TTL_MS = 10 * 60 * 1000; // 10 min cooldown for transient 
 const MAX_UNAVAILABLE_MOVIE_ENTRIES = 2_000;
 const PRIMARY_OUTAGE_COOLDOWN_MS = 5 * 60_000; // 5m automatic SoftWatch backup failover window while primary is 502/503/504
 
+const DEFAULT_SOFTWATCH_BACKUP_PRIMARY_MODE = true;
 let primaryOutageUntilMs = 0;
 let softwatchBackupOverrideForTests: boolean | null = null;
+let softwatchBackupPrimaryOverrideForTests: boolean | null = null;
 
 function isSoftwatchBackupEnabled(): boolean {
   if (softwatchBackupOverrideForTests !== null) return softwatchBackupOverrideForTests;
   if (typeof process !== "undefined" && process.env?.["VITEST"]) return false;
   return true;
+}
+
+/**
+ * When true, all catalog, search, metadata, and playback requests stay strictly on the
+ * SoftWatch backup (plus local snapshot) without contacting the offline primary MunoWatch host.
+ * Set `MUNOWATCH_USE_BACKUP_ONLY=false` once primary MunoWatch is back online.
+ */
+export function isSoftwatchBackupPrimaryMode(): boolean {
+  if (!isSoftwatchBackupEnabled()) return false;
+  if (softwatchBackupPrimaryOverrideForTests !== null) {
+    return softwatchBackupPrimaryOverrideForTests;
+  }
+  const raw =
+    typeof process !== "undefined"
+      ? process.env?.["MUNOWATCH_USE_BACKUP_ONLY"]?.trim().toLowerCase()
+      : undefined;
+  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") return false;
+  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") return true;
+  if (typeof process !== "undefined" && process.env?.["VITEST"]) return false;
+  return DEFAULT_SOFTWATCH_BACKUP_PRIMARY_MODE;
 }
 
 function isPrimaryOutageStatus(status: number | undefined | null): boolean {
@@ -269,6 +291,12 @@ function clearPrimaryOutageCooldown(): void {
 /** Test-only helper to toggle SoftWatch backup failover and reset primary outage cooldown. */
 export function setSoftwatchBackupEnabledForTests(enabled: boolean | null): void {
   softwatchBackupOverrideForTests = enabled;
+  primaryOutageUntilMs = 0;
+}
+
+/** Test-only helper to toggle strict SoftWatch backup-primary mode. */
+export function setSoftwatchBackupPrimaryModeForTests(enabled: boolean | null): void {
+  softwatchBackupPrimaryOverrideForTests = enabled;
   primaryOutageUntilMs = 0;
 }
 
@@ -1692,10 +1720,14 @@ async function munoFetchJson<T>(
 }
 
 export async function fetchMunowatchDashboard(): Promise<MunowatchDashboardResponse> {
-  if (isPrimaryInOutageCooldown()) {
+  const backupOnly = isSoftwatchBackupPrimaryMode();
+  if (backupOnly || isPrimaryInOutageCooldown()) {
     const { fetchSoftwatchBackupDashboard } = await import("./softwatch-backup.server");
     const backup = await fetchSoftwatchBackupDashboard(isSafeMunowatchMediaUrl);
     if (backup) return backup;
+    if (backupOnly) {
+      throw new MunowatchApiError("Backup streaming catalog is temporarily unavailable.", 503, "/dashboard");
+    }
   }
   try {
     const primary = await munoFetchJson<MunowatchDashboardResponse>("/dashboard", {
@@ -1739,12 +1771,16 @@ export async function searchMunowatch(
   options: { timeoutMs?: number; retries?: number } = {},
 ): Promise<MunowatchSearchResponse> {
   const backupTimeout = options.timeoutMs ?? 1_500;
-  if (isPrimaryInOutageCooldown()) {
+  const backupOnly = isSoftwatchBackupPrimaryMode();
+  if (backupOnly || isPrimaryInOutageCooldown()) {
     const { searchSoftwatchBackup } = await import("./softwatch-backup.server");
     const backup = await searchSoftwatchBackup(query, type, isSafeMunowatchMediaUrl, {
       timeoutMs: backupTimeout,
     });
     if (backup) return backup;
+    if (backupOnly) {
+      return { query: query.trim(), type_filter: type, total: 0, movies: [], series: [] };
+    }
   }
   const q = encodeURIComponent(query.trim());
   const endpoint =
@@ -1782,13 +1818,17 @@ export async function fetchMunowatchMovie(
 ): Promise<MunowatchMovieDetail> {
   const cleanId = id.trim();
   const endpoint = `/movie/${encodeURIComponent(cleanId)}`;
-  if (!options.bypassUnavailableCache && isMunowatchMovieUnavailable(cleanId)) {
+  const backupOnly = isSoftwatchBackupPrimaryMode();
+  if (!backupOnly && !options.bypassUnavailableCache && isMunowatchMovieUnavailable(cleanId)) {
     throw new MunowatchApiError(`Munowatch item ${cleanId} is unavailable upstream`, 404, endpoint);
   }
-  if (isPrimaryInOutageCooldown()) {
+  if (backupOnly || isPrimaryInOutageCooldown()) {
     const { fetchSoftwatchBackupMovie } = await import("./softwatch-backup.server");
     const backup = await fetchSoftwatchBackupMovie(cleanId, isSafeMunowatchMediaUrl);
     if (backup) return backup;
+    if (backupOnly) {
+      throw new MunowatchApiError(`Backup item ${cleanId} was not found`, 404, endpoint);
+    }
   }
   try {
     const detail = await munoFetchJson<MunowatchMovieDetail>(endpoint, {
@@ -1829,10 +1869,14 @@ export async function fetchMunowatchMovie(
 
 export async function fetchMunowatchSeries(codeOrSlug: string): Promise<MunowatchSeriesDetail> {
   const rawId = codeOrSlug.trim();
-  if (isPrimaryInOutageCooldown()) {
+  const backupOnly = isSoftwatchBackupPrimaryMode();
+  if (backupOnly || isPrimaryInOutageCooldown()) {
     const { fetchSoftwatchBackupSeries } = await import("./softwatch-backup.server");
     const backup = await fetchSoftwatchBackupSeries(rawId, isSafeMunowatchMediaUrl);
     if (backup) return backup;
+    if (backupOnly) {
+      throw new MunowatchApiError(`Backup series ${rawId} was not found`, 404, `/series/${encodeURIComponent(rawId)}`);
+    }
   }
   const cleanId = encodeURIComponent(rawId);
   try {
@@ -2215,7 +2259,8 @@ export async function resolveMunowatchPlayRecord(
     };
   }
 
-  if (!options.forceRefresh && isMunowatchMovieUnavailable(cleanId)) {
+  const backupOnly = isSoftwatchBackupPrimaryMode();
+  if (!backupOnly && !options.forceRefresh && isMunowatchMovieUnavailable(cleanId)) {
     const prev = unavailableMovieIds.get(cleanId);
     return {
       entry: null,
@@ -2238,7 +2283,7 @@ export async function resolveMunowatchPlayRecord(
   return getOrResolveCachedStreamLink({
     movieId: cleanId,
     forceRefresh: options.forceRefresh,
-    maxRetries: 2,
+    maxRetries: backupOnly ? 0 : 2,
     retryBaseDelayMs: 400,
     validateUrl: isSafeMunowatchMediaUrl,
     fetcher: async () => {
@@ -2259,10 +2304,13 @@ export async function resolveMunowatchPlayRecord(
         return null;
       };
 
-      // Fast-path SoftWatch backup while primary MunoWatch API is in outage cooldown
-      if (isPrimaryInOutageCooldown()) {
+      // Rely strictly on SoftWatch backup first when backup-primary mode is active or primary is in outage cooldown
+      if (backupOnly || isPrimaryInOutageCooldown()) {
         const backupHit = await trySoftwatchBackup();
         if (backupHit) return backupHit;
+        if (backupOnly) {
+          return null;
+        }
       }
 
       const baseUrl = munowatchBaseUrl();
@@ -2684,6 +2732,9 @@ export async function resolveMunowatchSeriesPlayUrl(
 
   if (!epId) {
     playUrlCache.invalidate(epMapCacheKey);
+    if (isSoftwatchBackupPrimaryMode()) {
+      return null;
+    }
     // Fallback probe: check `/serie/{code}/play` directly in case upstream redirects series codes directly
     try {
       const baseUrl = munowatchBaseUrl();
