@@ -14,6 +14,90 @@ import {
 
 const MAX_POSTER_BYTES = 6 * 1024 * 1024; // 6 MB cap
 const DETAIL_PATH_RE = /^[a-zA-Z0-9._-]{1,180}$/;
+const POSTER_RAM_CACHE_MAX_BYTES = 16 * 1024 * 1024; // 16 MB in-memory LRU cache for instant poster delivery
+const POSTER_RAM_CACHE_MAX_ENTRIES = 320;
+const POSTER_RAM_TTL_MS = 30 * 60_000;
+const UPSTREAM_FETCH_TIMEOUT_MS = 7_000;
+
+type CachedPosterBytes = {
+  bytes: Uint8Array<ArrayBuffer>;
+  contentType: string;
+  expiresAtMs: number;
+};
+
+type FetchedPosterResult =
+  | { ok: true; bytes: Uint8Array<ArrayBuffer>; contentType: string }
+  | { ok: false; status: number; message: string };
+
+const globalPosterCache = globalThis as unknown as {
+  __msAxisPosterBytes?: Map<string, CachedPosterBytes>;
+  __msAxisPosterBytesTotal?: number;
+  __msAxisPosterInFlight?: Map<string, Promise<FetchedPosterResult>>;
+};
+
+function getPosterRamCache(): Map<string, CachedPosterBytes> {
+  if (!globalPosterCache.__msAxisPosterBytes) {
+    globalPosterCache.__msAxisPosterBytes = new Map();
+    globalPosterCache.__msAxisPosterBytesTotal = 0;
+  }
+  return globalPosterCache.__msAxisPosterBytes;
+}
+
+function getPosterInFlight(): Map<string, Promise<FetchedPosterResult>> {
+  if (!globalPosterCache.__msAxisPosterInFlight) {
+    globalPosterCache.__msAxisPosterInFlight = new Map();
+  }
+  return globalPosterCache.__msAxisPosterInFlight;
+}
+
+function readPosterRamCache(key: string): CachedPosterBytes | null {
+  const cache = getPosterRamCache();
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAtMs) {
+    cache.delete(key);
+    globalPosterCache.__msAxisPosterBytesTotal = Math.max(
+      0,
+      (globalPosterCache.__msAxisPosterBytesTotal ?? 0) - entry.bytes.byteLength,
+    );
+    return null;
+  }
+  // Refresh LRU order
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry;
+}
+
+function writePosterRamCache(key: string, bytes: Uint8Array<ArrayBuffer>, contentType: string): void {
+  if (bytes.byteLength === 0 || bytes.byteLength > 1_500_000) return;
+  const cache = getPosterRamCache();
+  const existing = cache.get(key);
+  if (existing) {
+    cache.delete(key);
+    globalPosterCache.__msAxisPosterBytesTotal = Math.max(
+      0,
+      (globalPosterCache.__msAxisPosterBytesTotal ?? 0) - existing.bytes.byteLength,
+    );
+  }
+  while (
+    cache.size >= POSTER_RAM_CACHE_MAX_ENTRIES ||
+    (globalPosterCache.__msAxisPosterBytesTotal ?? 0) + bytes.byteLength > POSTER_RAM_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = cache.get(oldestKey);
+    cache.delete(oldestKey);
+    if (oldest) {
+      globalPosterCache.__msAxisPosterBytesTotal = Math.max(
+        0,
+        (globalPosterCache.__msAxisPosterBytesTotal ?? 0) - oldest.bytes.byteLength,
+      );
+    }
+  }
+  cache.set(key, { bytes, contentType, expiresAtMs: Date.now() + POSTER_RAM_TTL_MS });
+  globalPosterCache.__msAxisPosterBytesTotal =
+    (globalPosterCache.__msAxisPosterBytesTotal ?? 0) + bytes.byteLength;
+}
 
 function buildPosterCacheHeaders(etag: string, contentType?: string): Headers {
   const headers = new Headers();
@@ -67,6 +151,14 @@ export async function handleAxisPosterRequest(
     return new Response(null, { status: 304, headers: buildPosterCacheHeaders(etag) });
   }
 
+  // 0. Instant L1 RAM cache hit (<1ms, zero DB or upstream round-trips)
+  const ramHit = readPosterRamCache(posterKey);
+  if (ramHit) {
+    const headers = buildPosterCacheHeaders(etag, ramHit.contentType);
+    headers.set("Content-Length", String(ramHit.bytes.byteLength));
+    return new Response(headOnly ? null : ramHit.bytes, { status: 200, headers });
+  }
+
   const asset = await lookupAxisPosterAsset(posterKey);
 
   // 1. Already permanently mirrored in R2 or Supabase Storage — redirect directly to permanent CDN asset
@@ -100,71 +192,90 @@ export async function handleAxisPosterRequest(
     });
   }
 
-  try {
-    let upstream = await fetch(sourceUrl, {
-      method: "GET",
-      headers: { Accept: "image/avif,image/webp,image/*,*/*;q=0.8" },
-      signal: AbortSignal.timeout(12_000),
-    });
-
-    // If the cached Axis image token expired (403/410), refresh once from detailPath
-    if ((upstream.status === 403 || upstream.status === 410) && (detailPath || asset?.detailPath)) {
-      const refreshedUrl = await getAxisDetailsRawPosterUrl(detailPath ?? asset!.detailPath!).catch(
-        () => null,
-      );
-      if (refreshedUrl && refreshedUrl !== sourceUrl && isAllowedAxisMediaUrl(refreshedUrl)) {
-        sourceUrl = refreshedUrl;
-        upstream = await fetch(sourceUrl, {
+  // 3. Deduplicate concurrent fetches for the same posterKey
+  const inFlight = getPosterInFlight();
+  let fetchPromise = inFlight.get(posterKey);
+  if (!fetchPromise) {
+    const initialSourceUrl = sourceUrl;
+    fetchPromise = (async (): Promise<FetchedPosterResult> => {
+      try {
+        let currentUrl = initialSourceUrl;
+        let upstream = await fetch(currentUrl, {
           method: "GET",
           headers: { Accept: "image/avif,image/webp,image/*,*/*;q=0.8" },
-          signal: AbortSignal.timeout(12_000),
+          signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
         });
+
+        // If the cached Axis image token expired (403/410), refresh once from detailPath
+        if ((upstream.status === 403 || upstream.status === 410) && (detailPath || asset?.detailPath)) {
+          const refreshedUrl = await getAxisDetailsRawPosterUrl(detailPath ?? asset!.detailPath!).catch(
+            () => null,
+          );
+          if (refreshedUrl && refreshedUrl !== currentUrl && isAllowedAxisMediaUrl(refreshedUrl)) {
+            currentUrl = refreshedUrl;
+            upstream = await fetch(currentUrl, {
+              method: "GET",
+              headers: { Accept: "image/avif,image/webp,image/*,*/*;q=0.8" },
+              signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
+            });
+          }
+        }
+
+        if (!upstream.ok) {
+          return {
+            ok: false,
+            status: upstream.status === 404 ? 404 : 502,
+            message: "Poster upstream unavailable",
+          };
+        }
+
+        const contentType = (upstream.headers.get("content-type") ?? "image/jpeg").split(";")[0]!.trim();
+        if (!contentType.toLowerCase().startsWith("image/")) {
+          return { ok: false, status: 502, message: "Invalid upstream image content-type" };
+        }
+
+        const buf = new Uint8Array(await upstream.arrayBuffer());
+        if (buf.byteLength === 0 || buf.byteLength > MAX_POSTER_BYTES) {
+          return { ok: false, status: 502, message: "Poster image out of bounds" };
+        }
+
+        writePosterRamCache(posterKey, buf, contentType);
+
+        // Mirror to R2 or Supabase Storage asynchronously so all future requests hit permanent CDN directly
+        mirrorAxisPosterInBackground({
+          posterKey,
+          bytes: buf,
+          contentType,
+          subjectId: asset?.subjectId ?? null,
+          detailPath: detailPath ?? asset?.detailPath ?? null,
+          kind: asset?.kind ?? inferKindFromKey(posterKey),
+          sourceUrl: currentUrl,
+        });
+
+        return { ok: true, bytes: buf, contentType };
+      } catch {
+        return { ok: false, status: 504, message: "Poster fetch timed out" };
       }
-    }
-
-    if (!upstream.ok) {
-      return new Response("Poster upstream unavailable", {
-        status: upstream.status === 404 ? 404 : 502,
-        headers: { "cache-control": "public, max-age=30" },
-      });
-    }
-
-    const contentType = (upstream.headers.get("content-type") ?? "image/jpeg").split(";")[0]!.trim();
-    if (!contentType.toLowerCase().startsWith("image/")) {
-      return new Response("Invalid upstream image content-type", {
-        status: 502,
-        headers: { "cache-control": "no-store" },
-      });
-    }
-
-    const buf = new Uint8Array(await upstream.arrayBuffer());
-    if (buf.byteLength === 0 || buf.byteLength > MAX_POSTER_BYTES) {
-      return new Response("Poster image out of bounds", {
-        status: 502,
-        headers: { "cache-control": "no-store" },
-      });
-    }
-
-    // Mirror to R2 or Supabase Storage asynchronously so all future requests hit permanent CDN directly
-    mirrorAxisPosterInBackground({
-      posterKey,
-      bytes: buf,
-      contentType,
-      subjectId: asset?.subjectId ?? null,
-      detailPath: detailPath ?? asset?.detailPath ?? null,
-      kind: asset?.kind ?? inferKindFromKey(posterKey),
-      sourceUrl,
-    });
-
-    const headers = buildPosterCacheHeaders(etag, contentType);
-    headers.set("Content-Length", String(buf.byteLength));
-    return new Response(buf, { status: 200, headers });
-  } catch {
-    return new Response("Poster fetch timed out", {
-      status: 504,
-      headers: { "cache-control": "no-store" },
+    })();
+    inFlight.set(posterKey, fetchPromise);
+    void fetchPromise.finally(() => {
+      if (inFlight.get(posterKey) === fetchPromise) {
+        inFlight.delete(posterKey);
+      }
     });
   }
+
+  const outcome = await fetchPromise;
+  if (!outcome.ok) {
+    return new Response(outcome.message, {
+      status: outcome.status,
+      headers: { "cache-control": outcome.status === 404 ? "public, max-age=60" : "no-store" },
+    });
+  }
+
+  const headers = buildPosterCacheHeaders(etag, outcome.contentType);
+  headers.set("Content-Length", String(outcome.bytes.byteLength));
+  return new Response(outcome.bytes, { status: 200, headers });
 }
 
 export const Route = createFileRoute("/api/yocinema-axis/poster")({

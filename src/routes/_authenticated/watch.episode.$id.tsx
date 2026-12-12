@@ -24,6 +24,7 @@ import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
 import { useAuth } from "@/hooks/use-auth";
+import { useMiniPlayer } from "@/hooks/use-mini-player";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
 
 const episodeDetailQuery = (id: string) =>
@@ -71,6 +72,9 @@ function WatchEpisode() {
   const authRedirectedRef = useRef(false);
   const autoRefreshCountRef = useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const { consumeResumeHandoff } = useMiniPlayer();
+  const watchUrl = `/watch/episode/${encodeURIComponent(id)}`;
+  const pipResumeAt = useMemo(() => consumeResumeHandoff(watchUrl), [consumeResumeHandoff, watchUrl]);
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
@@ -280,12 +284,13 @@ function WatchEpisode() {
       title={e.series.title}
       subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
       poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
-      startAt={s.resumePosition ?? 0}
+      startAt={pipResumeAt ?? s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
       onSourceExpired={handleSourceExpired}
       backTo={`/series/${e.series.slug}`}
+      watchUrl={watchUrl}
       downloadTarget={{ episodeId: id }}
       preview={previewConfig}
       next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}

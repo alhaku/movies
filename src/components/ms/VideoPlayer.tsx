@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
-  AlertCircle, ArrowLeft, Captions, Download, Maximize, Minimize, Pause, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
+  AlertCircle, ArrowLeft, Captions, Download, ExternalLink, Maximize, Minimize, Pause, PictureInPicture2, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
@@ -11,6 +11,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import { DownloadButton } from "@/components/ms/Premium";
+import {
+  isNativePictureInPictureSupported,
+  isVideoInNativePictureInPicture,
+  toggleNativePictureInPicture,
+  useMiniPlayer,
+} from "@/hooks/use-mini-player";
 import { supabase } from "@/integrations/supabase/client";
 import {
   captureAudioDecodeSnapshot,
@@ -120,6 +126,7 @@ export function VideoPlayer({
   nextHref,
   preview,
   backTo = "/",
+  watchUrl,
   downloadTarget,
   directDownload,
   isLive = false,
@@ -160,6 +167,8 @@ export function VideoPlayer({
   /** Optional arbitrary link for "Up next" (used by YoCinema Axis TV episodes). */
   nextHref?: { label: string; href: string } | undefined;
   backTo?: string | undefined;
+  /** Exact watch route URL used by Picture-in-Picture mini-player to return to this video. */
+  watchUrl?: string | undefined;
   downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
   /** Direct self-authorizing download link (no headers needed) for premium users. */
   directDownload?: { url: string; filename: string } | undefined;
@@ -169,6 +178,9 @@ export function VideoPlayer({
   telemetryContext?: PlaybackTelemetryContext | undefined;
 }) {
   const router = useRouter();
+  const { enterMiniPlayer } = useMiniPlayer();
+  const [nativePip, setNativePip] = useState(false);
+  const [nativePipSupported, setNativePipSupported] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -1473,6 +1485,120 @@ export function VideoPlayer({
     };
   }, [scheduleAutoHide]);
 
+  // Track native browser Picture-in-Picture availability and state
+  useEffect(() => {
+    const v = video.current;
+    setNativePipSupported(isNativePictureInPictureSupported(v));
+    if (!v) return;
+    const onEnterPip = () => setNativePip(true);
+    const onLeavePip = () => setNativePip(false);
+    v.addEventListener("enterpictureinpicture", onEnterPip);
+    v.addEventListener("leavepictureinpicture", onLeavePip);
+    return () => {
+      v.removeEventListener("enterpictureinpicture", onEnterPip);
+      v.removeEventListener("leavepictureinpicture", onLeavePip);
+    };
+  }, [activeSrc]);
+
+  // Exit native PiP automatically if free preview locks
+  useEffect(() => {
+    if (!locked) return;
+    const v = video.current;
+    if (v && isVideoInNativePictureInPicture(v)) {
+      void toggleNativePictureInPicture(v).catch(() => {});
+    }
+  }, [locked]);
+
+  const handleToggleNativePip = useCallback(async () => {
+    if (locked) return;
+    const v = video.current;
+    if (!v) return;
+    try {
+      const entered = await toggleNativePictureInPicture(v);
+      setNativePip(entered);
+    } catch {
+      toast.error("Browser Picture-in-Picture is unavailable for this video.");
+    }
+  }, [locked]);
+
+  const handleEnterMiniPlayer = useCallback(async () => {
+    if (locked) return;
+    const v = video.current;
+    const currentPos =
+      v && Number.isFinite(v.currentTime) && v.currentTime > 0
+        ? v.currentTime
+        : time > 0
+          ? time
+          : lastKnownTimeRef.current;
+    const currentDur =
+      v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : duration;
+    const isCurrentlyPlaying = v ? !v.paused && !v.ended : playing;
+    const currentRate = Number(rate);
+
+    if (v && isVideoInNativePictureInPicture(v)) {
+      await toggleNativePictureInPicture(v).catch(() => {});
+    }
+    if (full) {
+      await exitAllFullscreen().catch(() => {});
+    }
+    if (currentPos > 0 && currentDur > 0) {
+      onProgress?.(Math.floor(currentPos), Math.floor(currentDur));
+    }
+
+    const resolvedReturnTo =
+      watchUrl ||
+      (typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/");
+
+    const browseTarget =
+      backTo && backTo.startsWith("/") && !backTo.startsWith("/watch") ? backTo : "/";
+
+    enterMiniPlayer(
+      {
+        src: activeSrc,
+        fallbackUrl: fallbackUrl ?? null,
+        fallbackUrls: orderedFallbacks,
+        title,
+        subtitle,
+        poster,
+        currentTime: currentPos,
+        duration: currentDur,
+        isPlaying: isCurrentlyPlaying || wantsToPlayRef.current,
+        muted,
+        volume,
+        playbackRate: Number.isFinite(currentRate) && currentRate > 0 ? currentRate : 1,
+        isLive,
+        returnTo: resolvedReturnTo,
+        previewRemaining: previewLeft,
+        onProgress,
+      },
+      browseTarget,
+    );
+  }, [
+    activeSrc,
+    backTo,
+    duration,
+    enterMiniPlayer,
+    exitAllFullscreen,
+    fallbackUrl,
+    full,
+    isLive,
+    locked,
+    muted,
+    onProgress,
+    orderedFallbacks,
+    playing,
+    poster,
+    previewLeft,
+    rate,
+    subtitle,
+    time,
+    title,
+    volume,
+    watchUrl,
+  ]);
+
   // Properly memoized keyboard listener (Escape exits pseudo-fullscreen too)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -1487,12 +1613,13 @@ export function VideoPlayer({
       else if (e.key === "ArrowRight") skip(10);
       else if (e.key === "ArrowLeft") skip(-10);
       else if (e.key === "f") void toggleFull();
+      else if (e.key === "i") { e.preventDefault(); void handleEnterMiniPlayer(); }
       else if (e.key === "m") setMuted((m) => !m);
       poke();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [locked, pseudoFull, exitAllFullscreen, toggle, skip, toggleFull, poke]);
+  }, [locked, pseudoFull, exitAllFullscreen, toggle, skip, toggleFull, handleEnterMiniPlayer, poke]);
 
   // Touch-friendly video surface interaction:
   // - Touch: tapping reveals hidden controls (without pausing); tapping again hides them when playing.
@@ -2510,6 +2637,19 @@ export function VideoPlayer({
                     <DropdownMenuRadioItem key={r} value={r}>{r === "1" ? "Normal" : `${r}×`}</DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
+                {nativePipSupported && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        void handleToggleNativePip();
+                      }}
+                    >
+                      <ExternalLink className="mr-2 size-4" />
+                      {nativePip ? "Exit browser PiP" : "Pop out browser PiP"}
+                    </DropdownMenuItem>
+                  </>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   onSelect={() => {
@@ -2521,6 +2661,15 @@ export function VideoPlayer({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+            <button
+              type="button"
+              onClick={() => void handleEnterMiniPlayer()}
+              aria-label="Picture-in-Picture (browse while watching)"
+              title="Picture-in-Picture (I)"
+              className="flex size-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 active:bg-white/25 sm:size-9 sm:bg-transparent sm:hover:bg-white/15"
+            >
+              <PictureInPicture2 className="size-5" />
+            </button>
             <button
               type="button"
               onClick={() => void toggleFull()}

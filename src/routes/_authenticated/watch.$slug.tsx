@@ -25,6 +25,7 @@ import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
 import { useAuth } from "@/hooks/use-auth";
+import { useMiniPlayer } from "@/hooks/use-mini-player";
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
   loader: ({ context, params }) => {
@@ -70,6 +71,9 @@ function WatchMovie() {
   const authRedirectedRef = useRef(false);
   const autoRefreshCountRef = useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const { consumeResumeHandoff } = useMiniPlayer();
+  const watchUrl = `/watch/${encodeURIComponent(slug)}`;
+  const pipResumeAt = useMemo(() => consumeResumeHandoff(watchUrl), [consumeResumeHandoff, watchUrl]);
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
@@ -286,12 +290,13 @@ function WatchMovie() {
       title={movie.title}
       subtitle={`${movie.release_year} · ${movie.age_rating}`}
       poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
-      startAt={s.resumePosition ?? 0}
+      startAt={pipResumeAt ?? s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
       onSourceExpired={handleSourceExpired}
       backTo={`/movie/${movie.slug}`}
+      watchUrl={watchUrl}
       downloadTarget={{ movieId: movie.id }}
       preview={previewConfig}
       telemetryContext={telemetryContext}

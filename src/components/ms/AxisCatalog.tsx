@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ChevronLeft,
@@ -28,7 +28,7 @@ export function extractAxisYear(releaseDate?: string): string {
   return m?.[1] ?? "";
 }
 
-export function AxisHeroCarousel({
+export const AxisHeroCarousel = memo(function AxisHeroCarousel({
   banners,
   autoRotateMs = 9000,
 }: {
@@ -36,27 +36,19 @@ export function AxisHeroCarousel({
   autoRotateMs?: number;
 }) {
   const [index, setIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
   const items = banners.slice(0, 8);
 
   useEffect(() => {
-    if (items.length <= 1) return;
+    if (items.length <= 1 || paused) return;
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       setIndex((i) => (i + 1) % items.length);
     }, autoRotateMs);
     return () => window.clearInterval(timer);
-  }, [items.length, autoRotateMs]);
+  }, [items.length, autoRotateMs, paused]);
 
   const active = items.length > 0 ? items[index % items.length]! : null;
-
-  // Pre-warm active Axis hero stream so clicking Watch Now skips the cold 2–3s upstream resolution
-  useEffect(() => {
-    if (!active?.detailPath) return;
-    warmAxisStream({
-      detailPath: active.detailPath,
-      type: active.type === "tv" ? "tv" : "movie",
-      ...(active.type === "tv" ? { season: 1, episode: 1 } : {}),
-    });
-  }, [active?.detailPath, active?.type]);
 
   if (!active) return null;
   const year = extractAxisYear(active.releaseDate);
@@ -67,17 +59,31 @@ export function AxisHeroCarousel({
     .slice(0, 3);
   const bgUrl = active.bannerImage || active.cover;
 
+  const warmHeroWatch = () => {
+    if (!active.detailPath) return;
+    warmAxisStream({
+      detailPath: active.detailPath,
+      type: active.type === "tv" ? "tv" : "movie",
+      ...(active.type === "tv" ? { season: 1, episode: 1 } : {}),
+    });
+  };
+
   return (
-    <section className="relative min-h-[62vh] w-full overflow-hidden bg-background sm:min-h-[70vh] lg:min-h-[76vh]">
+    <section
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      className="relative min-h-[62vh] w-full overflow-hidden bg-background sm:min-h-[70vh] lg:min-h-[76vh]"
+    >
       {bgUrl && (
         <img
           key={active.subjectId || active.detailPath}
           src={bgUrl}
           alt=""
+          loading="eager"
           fetchPriority="high"
           decoding="async"
           referrerPolicy="no-referrer"
-          className="absolute inset-0 size-full object-cover object-center opacity-55 transition-opacity duration-500"
+          className="absolute inset-0 size-full object-cover object-center opacity-55"
         />
       )}
       <div className="absolute inset-0 bg-gradient-to-r from-background via-background/75 to-background/20" />
@@ -132,6 +138,8 @@ export function AxisHeroCarousel({
                   type: active.type === "tv" ? "tv" : "movie",
                   ...(active.type === "tv" ? { season: 1, episode: 1 } : {}),
                 }}
+                onMouseEnter={warmHeroWatch}
+                onFocus={warmHeroWatch}
                 onClick={() => markPlayClickStart()}
               >
                 <Play className="size-4 fill-current" /> Watch Now
@@ -166,40 +174,25 @@ export function AxisHeroCarousel({
       </div>
     </section>
   );
-}
+});
 
-export function AxisSubjectCard({
+export const AxisSubjectCard = memo(function AxisSubjectCard({
   item,
   className,
+  priority = false,
 }: {
   item: AxisSubject;
   className?: string;
+  priority?: boolean;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
-  const warmTimerRef = useRef<number | undefined>(undefined);
   const year = extractAxisYear(item.releaseDate);
   const ratingNum = Number(item.imdbRating);
-
-  useEffect(() => () => window.clearTimeout(warmTimerRef.current), []);
-
-  const triggerWarm = () => {
-    warmAxisStream({
-      detailPath: item.detailPath,
-      type: item.type === "tv" ? "tv" : "movie",
-      ...(item.type === "tv" ? { season: 1, episode: 1 } : {}),
-    });
-  };
 
   return (
     <Link
       to="/title/$detailPath"
       params={{ detailPath: item.detailPath }}
-      onMouseEnter={() => {
-        window.clearTimeout(warmTimerRef.current);
-        warmTimerRef.current = window.setTimeout(triggerWarm, 180);
-      }}
-      onMouseLeave={() => window.clearTimeout(warmTimerRef.current)}
-      onTouchStart={triggerWarm}
       className={cn(
         "group relative flex flex-col overflow-hidden rounded-lg bg-surface/60 transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
         className,
@@ -210,7 +203,10 @@ export function AxisSubjectCard({
           <img
             src={item.cover}
             alt={item.title}
-            loading="lazy"
+            width={300}
+            height={450}
+            loading={priority ? "eager" : "lazy"}
+            fetchPriority={priority ? "high" : "auto"}
             decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
@@ -226,13 +222,13 @@ export function AxisSubjectCard({
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/25 opacity-80 transition-opacity group-hover:opacity-100" />
 
         <div className="absolute left-2 top-2 flex items-center gap-1">
-          <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
+          <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
             {item.type === "tv" ? "TV" : "Movie"}
           </span>
         </div>
 
         {Number.isFinite(ratingNum) && ratingNum > 0 && (
-          <div className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
+          <div className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold text-white">
             <Star className="size-3 fill-gold text-gold" />
             {ratingNum.toFixed(1)}
           </div>
@@ -255,18 +251,20 @@ export function AxisSubjectCard({
       </div>
     </Link>
   );
-}
+});
 
-export function AxisSubjectRail({
+export const AxisSubjectRail = memo(function AxisSubjectRail({
   title,
   items,
   action,
   loading = false,
+  priority = false,
 }: {
   title: string;
   items: AxisSubject[];
   action?: ReactNode;
   loading?: boolean;
+  priority?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -279,7 +277,7 @@ export function AxisSubjectRail({
   };
 
   return (
-    <section className="mx-auto max-w-[1600px] px-4 md:px-8">
+    <section className={cn("mx-auto max-w-[1600px] px-4 md:px-8", !priority && "cv-row")}>
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="font-display text-xl tracking-wide text-foreground sm:text-2xl">{title}</h2>
         <div className="flex items-center gap-2">
@@ -315,23 +313,24 @@ export function AxisSubjectRail({
                 key={i}
                 className="w-36 shrink-0 space-y-2 sm:w-44 md:w-48"
               >
-                <div className="aspect-[2/3] w-full animate-pulse rounded-lg bg-muted" />
-                <div className="h-3.5 w-3/4 animate-pulse rounded bg-muted" />
+                <div className="aspect-[2/3] w-full rounded-lg shimmer" />
+                <div className="h-3.5 w-3/4 rounded shimmer" />
               </div>
             ))
-          : items.map((item) => (
+          : items.map((item, idx) => (
               <AxisSubjectCard
                 key={item.subjectId || item.detailPath}
                 item={item}
+                priority={priority && idx < 5}
                 className="w-36 shrink-0 sm:w-44 md:w-48"
               />
             ))}
       </div>
     </section>
   );
-}
+});
 
-export function AxisSubjectGrid({
+export const AxisSubjectGrid = memo(function AxisSubjectGrid({
   items,
   loading = false,
   emptyMessage = "No titles found matching your filters.",
@@ -345,8 +344,8 @@ export function AxisSubjectGrid({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
         {Array.from({ length: 12 }).map((_, i) => (
           <div key={i} className="space-y-2">
-            <div className="aspect-[2/3] w-full animate-pulse rounded-lg bg-muted" />
-            <div className="h-3.5 w-3/4 animate-pulse rounded bg-muted" />
+            <div className="aspect-[2/3] w-full rounded-lg shimmer" />
+            <div className="h-3.5 w-3/4 rounded shimmer" />
           </div>
         ))}
       </div>
@@ -363,9 +362,13 @@ export function AxisSubjectGrid({
 
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-      {items.map((item) => (
-        <AxisSubjectCard key={item.subjectId || item.detailPath} item={item} />
+      {items.map((item, idx) => (
+        <AxisSubjectCard
+          key={item.subjectId || item.detailPath}
+          item={item}
+          priority={idx < 6}
+        />
       ))}
     </div>
   );
-}
+});

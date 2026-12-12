@@ -27,6 +27,7 @@ import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useAuth } from "@/hooks/use-auth";
+import { useMiniPlayer } from "@/hooks/use-mini-player";
 
 type WatchTitleSearch = {
   type?: "movie" | "tv" | undefined;
@@ -126,6 +127,7 @@ function WatchAxisTitlePage() {
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
+  const { consumeResumeHandoff } = useMiniPlayer();
   const isTv = search.type === "tv";
   const season = isTv ? search.season ?? 1 : undefined;
   const episode = isTv ? search.episode ?? 1 : undefined;
@@ -133,7 +135,24 @@ function WatchAxisTitlePage() {
   const backTo = `/title/${encodeURIComponent(backDetailPath)}`;
   const resumeKey = isTv ? `tv:${detailPath}:s${season}e${episode}` : `movie:${detailPath}`;
 
-  const initialResumeAt = useMemo(() => getLocalResumePosition(resumeKey), [resumeKey]);
+  const watchUrl = useMemo(() => {
+    const qs = new URLSearchParams();
+    if (isTv) {
+      qs.set("type", "tv");
+      qs.set("season", String(season ?? 1));
+      qs.set("episode", String(episode ?? 1));
+      if (search.maxEp) qs.set("maxEp", String(search.maxEp));
+    }
+    if (search.back) qs.set("back", search.back);
+    if (search.title) qs.set("title", search.title);
+    const suffix = qs.toString();
+    return `/watch/title/${encodeURIComponent(detailPath)}${suffix ? `?${suffix}` : ""}`;
+  }, [detailPath, isTv, season, episode, search.maxEp, search.back, search.title]);
+
+  const initialResumeAt = useMemo(
+    () => consumeResumeHandoff(watchUrl) ?? getLocalResumePosition(resumeKey),
+    [consumeResumeHandoff, watchUrl, resumeKey],
+  );
 
   const handleSaveProgress = useCallback(
     (pos: number, dur: number) => {
@@ -377,6 +396,7 @@ function WatchAxisTitlePage() {
       startAt={initialResumeAt}
       onProgress={handleSaveProgress}
       backTo={backTo}
+      watchUrl={watchUrl}
       directDownload={directDownload}
       nextHref={nextHref}
       preview={previewConfig}

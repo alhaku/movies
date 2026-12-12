@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Film, ListVideo, Loader2, Mic2, RefreshCw, Trophy } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchAxisHomeFn } from "@/lib/yocinema-axis.functions";
+import { fetchAxisHomeFn, type AxisHomeResponse } from "@/lib/yocinema-axis.functions";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -20,6 +20,35 @@ import {
 import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
+
+const AXIS_HOME_STORAGE_KEY = "ms_axis_home_snapshot_v1";
+const AXIS_HOME_STORAGE_MAX_AGE_MS = 30 * 60_000;
+
+function readCachedAxisHome(): { ok: true; data: AxisHomeResponse } | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.sessionStorage.getItem(AXIS_HOME_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: AxisHomeResponse } | null;
+    if (!parsed?.data || typeof parsed.savedAt !== "number") return undefined;
+    if (Date.now() - parsed.savedAt > AXIS_HOME_STORAGE_MAX_AGE_MS) return undefined;
+    return { ok: true, data: parsed.data };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedAxisHome(data: AxisHomeResponse): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      AXIS_HOME_STORAGE_KEY,
+      JSON.stringify({ savedAt: Date.now(), data }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const EMPTY_HOME: HomepageCatalog = {
   featured: null,
@@ -47,7 +76,16 @@ function hasCachedNonTranslatedPreference(queryClient: {
 export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
     if (typeof window !== "undefined") {
-      if (!hasCachedNonTranslatedPreference(context.queryClient)) {
+      if (hasCachedNonTranslatedPreference(context.queryClient)) {
+        preconnectKnownAxisCdn();
+        void context.queryClient
+          .prefetchQuery({
+            queryKey: ["axis-home"],
+            staleTime: 1000 * 60 * 10,
+            queryFn: () => fetchAxisHomeFn(),
+          })
+          .catch(() => null);
+      } else {
         void context.queryClient.prefetchQuery(homepageCatalogQuery()).catch(() => null);
       }
       return;
@@ -116,22 +154,31 @@ function NonTranslatedHomeView() {
 
   const homeQuery = useQuery({
     queryKey: ["axis-home"],
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 10,
+    gcTime: 1000 * 60 * 30,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchHome(),
+    placeholderData: () => readCachedAxisHome(),
+    queryFn: async () => {
+      const res = await fetchHome();
+      if (res.ok) writeCachedAxisHome(res.data);
+      return res;
+    },
   });
-
-  if (homeQuery.isLoading) {
-    return (
-      <div className="flex min-h-[70vh] flex-col items-center justify-center gap-3 pt-20">
-        <Loader2 className="size-8 animate-spin text-primary" />
-        <p className="text-sm text-muted-foreground">Loading Non-Translated Movies…</p>
-      </div>
-    );
-  }
 
   const homeRes = homeQuery.data;
   const home = homeRes?.ok ? homeRes.data : null;
+
+  if (homeQuery.isLoading && !home) {
+    return (
+      <div className="pb-14">
+        <div className="h-[62vh] w-full shimmer sm:h-[70vh]" />
+        <div className="relative z-10 mt-6 space-y-8">
+          <AxisSubjectRail title="Featured" items={[]} loading priority />
+          <AxisSubjectRail title="Popular Now" items={[]} loading />
+        </div>
+      </div>
+    );
+  }
 
   if (!home) {
     return (
@@ -266,6 +313,7 @@ function NonTranslatedHomeView() {
                 key={`rail-${idx}-${section.title}`}
                 title={section.title}
                 items={section.items}
+                priority={idx <= 1}
                 action={
                   section.rankingId ? (
                     <Link

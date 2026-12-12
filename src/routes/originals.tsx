@@ -145,7 +145,8 @@ function OriginalsPage() {
   const homeQuery = useQuery({
     queryKey: ["axis-home"],
     enabled: !isBrowseMode,
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 10,
+    gcTime: 1000 * 60 * 30,
     refetchOnWindowFocus: false,
     queryFn: () => fetchHome(),
   });
@@ -153,7 +154,8 @@ function OriginalsPage() {
   const filtersQuery = useQuery({
     queryKey: ["axis-filters"],
     enabled: isBrowseMode,
-    staleTime: 1000 * 60 * 30,
+    staleTime: 1000 * 60 * 60,
+    gcTime: 1000 * 60 * 60,
     refetchOnWindowFocus: false,
     queryFn: () => fetchFilters(),
   });
@@ -169,7 +171,8 @@ function OriginalsPage() {
   const searchQuery = useQuery({
     queryKey: ["axis-search", search.q ?? ""],
     enabled: Boolean(search.q),
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 8,
+    gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
     queryFn: () => fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "non-translated" } }),
   });
@@ -177,7 +180,8 @@ function OriginalsPage() {
   const trendingQuery = useQuery({
     queryKey: ["axis-trending", "non-translated"],
     enabled: isBrowseMode && !search.q && !search.rankingId && !search.query && !search.genre && !search.country && !search.year && !search.type,
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 8,
+    gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
     queryFn: () => fetchTrending({ data: { limit: 30, feedMode: "non-translated" } }),
   });
@@ -195,7 +199,8 @@ function OriginalsPage() {
     ],
     enabled: isBrowseMode && !search.q,
     initialPageParam: 1,
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 8,
+    gcTime: 1000 * 60 * 30,
     refetchOnWindowFocus: false,
     queryFn: ({ pageParam }) =>
       fetchBrowse({

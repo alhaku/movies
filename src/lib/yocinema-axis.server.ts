@@ -19,16 +19,16 @@ export const AXIS_ALLOWED_MEDIA_SUFFIXES = [
 ] as const;
 
 export const AXIS_CACHE_TTLS = {
-  homeMs: 5 * 60_000,
-  browseMs: 5 * 60_000,
-  trendingMs: 5 * 60_000,
+  homeMs: 10 * 60_000,
+  browseMs: 8 * 60_000,
+  trendingMs: 8 * 60_000,
   searchMs: 5 * 60_000,
-  filtersMs: 30 * 60_000,
+  filtersMs: 60 * 60_000,
   detailsMs: 30 * 60_000,
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
-  streamMs: 60_000,
-  streamStaleMs: 30_000,
+  streamMs: 90_000,
+  streamStaleMs: 45_000,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
@@ -1026,35 +1026,89 @@ export async function getAxisHome(): Promise<AxisHomeResponse> {
               .flatMap((s) => s.items.slice(0, 2))
               .slice(0, 8);
 
-      const stableBanners = await rewriteSubjectsWithStablePosters(resolvedBanners);
-      const stableSections = await Promise.all(
-        sections.map(async (sec) => {
-          if (sec.type === "categories" && sec.categories?.length) {
-            return {
-              ...sec,
-              categories: sec.categories.map((cat) =>
-                cat.image
-                  ? {
-                      ...cat,
-                      image: registerAndRewriteAxisPosterUrl({
-                        kind: "category",
-                        rawUrl: cat.image,
-                        stableSeed: `${cat.title}:${cat.query}`,
-                      }),
-                    }
-                  : cat,
-              ),
-            };
-          }
-          if (sec.items.length > 0) {
-            return {
-              ...sec,
-              items: await rewriteSubjectsWithStablePosters(sec.items),
-            };
-          }
-          return sec;
-        }),
-      );
+      // Single batched poster hydration across banners + ALL sections (eliminates N+1 Supabase DB queries)
+      const allHomeSubjects: AxisSubject[] = [
+        ...resolvedBanners,
+        ...sections.flatMap((sec) => (sec.items.length > 0 ? sec.items : [])),
+      ];
+      const allKeys: string[] = [];
+      for (const item of allHomeSubjects) {
+        if (item.cover && !item.cover.startsWith("/api/yocinema-axis/poster")) {
+          allKeys.push(
+            buildAxisPosterKey({
+              subjectId: item.subjectId,
+              detailPath: item.detailPath,
+              kind: "cover",
+              stableSeed: item.detailPath || item.title,
+            }),
+          );
+        }
+        if (item.bannerImage && !item.bannerImage.startsWith("/api/yocinema-axis/poster")) {
+          allKeys.push(
+            buildAxisPosterKey({
+              subjectId: item.subjectId,
+              detailPath: item.detailPath,
+              kind: "banner",
+              stableSeed: item.detailPath || item.title,
+            }),
+          );
+        }
+      }
+      await hydrateMirroredPosterUrls(allKeys);
+
+      const rewriteOne = (item: AxisSubject): AxisSubject => {
+        const stableCover = item.cover
+          ? registerAndRewriteAxisPosterUrl({
+              subjectId: item.subjectId,
+              detailPath: item.detailPath,
+              kind: "cover",
+              rawUrl: item.cover,
+              stableSeed: item.detailPath || item.title,
+            })
+          : "";
+        const stableBanner = item.bannerImage
+          ? registerAndRewriteAxisPosterUrl({
+              subjectId: item.subjectId,
+              detailPath: item.detailPath,
+              kind: "banner",
+              rawUrl: item.bannerImage,
+              stableSeed: item.detailPath || item.title,
+            })
+          : undefined;
+        return {
+          ...item,
+          cover: stableCover,
+          ...(stableBanner ? { bannerImage: stableBanner } : {}),
+        };
+      };
+
+      const stableBanners = resolvedBanners.map(rewriteOne);
+      const stableSections = sections.map((sec) => {
+        if (sec.type === "categories" && sec.categories?.length) {
+          return {
+            ...sec,
+            categories: sec.categories.map((cat) =>
+              cat.image
+                ? {
+                    ...cat,
+                    image: registerAndRewriteAxisPosterUrl({
+                      kind: "category",
+                      rawUrl: cat.image,
+                      stableSeed: `${cat.title}:${cat.query}`,
+                    }),
+                  }
+                : cat,
+            ),
+          };
+        }
+        if (sec.items.length > 0) {
+          return {
+            ...sec,
+            items: sec.items.map(rewriteOne),
+          };
+        }
+        return sec;
+      });
 
       return {
         bannerCount: stableBanners.length,
@@ -1063,7 +1117,7 @@ export async function getAxisHome(): Promise<AxisHomeResponse> {
         hasSportLive,
       };
     },
-    { ttlMs: AXIS_CACHE_TTLS.homeMs, staleTtlMs: 30 * 60_000 },
+    { ttlMs: AXIS_CACHE_TTLS.homeMs, staleTtlMs: 2 * 60 * 60_000 },
   );
 }
 

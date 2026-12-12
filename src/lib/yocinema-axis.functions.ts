@@ -325,17 +325,25 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
           .find(Boolean);
         const isNigeria = details.country.trim().toLowerCase() === "nigeria";
 
+        const relatedPromise = axis
+          .browseAxis({
+            ...(details.country ? { country: details.country } : {}),
+            ...(firstGenre ? { genre: firstGenre } : {}),
+            sort: "Hottest",
+            limit: 18,
+            feedMode: isNigeria ? "nigeria" : "non-translated",
+          })
+          .catch(() => null);
+
+        // Cap related-titles wait at 1.2s so slow recommendations never delay opening the movie page
+        const boundedRelated = Promise.race([
+          relatedPromise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_200)),
+        ]);
+
         const [seasons, relatedRes] = await Promise.all([
           isTv ? axis.getAxisSeasons(data.detailPath).catch(() => null) : Promise.resolve(null),
-          axis
-            .browseAxis({
-              ...(details.country ? { country: details.country } : {}),
-              ...(firstGenre ? { genre: firstGenre } : {}),
-              sort: "Hottest",
-              limit: 20,
-              feedMode: isNigeria ? "nigeria" : "non-translated",
-            })
-            .catch(() => null),
+          boundedRelated,
         ]);
 
         const moreLikeThis = (relatedRes?.results ?? [])
@@ -432,12 +440,30 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       };
     }
     const streamStartedAt = Date.now();
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
+    const [{ supabaseAdmin }, { verifyActiveSubscription, getRemainingPreviewSeconds }, axis] =
+      await Promise.all([
+        import("@/integrations/supabase/client.server"),
+        import("./access.server"),
+        import("./yocinema-axis.server"),
+      ]);
 
-    const [verification, rawPreviewRemaining] = await Promise.all([
+    // Overlap subscription/preview verification with upstream Axis stream resolution
+    // (provider preference was already strictly enforced above; stream is discarded if access is denied).
+    const streamPromise = axis
+      .getAxisStream({
+        detailPath: data.detailPath,
+        type: data.type,
+        season: data.season,
+        episode: data.episode,
+        forceRefresh: data.forceRefresh,
+      })
+      .then((value) => ({ ok: true as const, value }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+
+    const [verification, rawPreviewRemaining, streamOutcome] = await Promise.all([
       verifyActiveSubscription(supabaseAdmin, context.userId),
       getRemainingPreviewSeconds(supabaseAdmin, context.userId),
+      streamPromise,
     ]);
 
     const isPremium = verification.hasUnlimitedAccess;
@@ -459,16 +485,18 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       };
     }
 
-    try {
-      const axis = await import("./yocinema-axis.server");
-      const stream = await axis.getAxisStream({
-        detailPath: data.detailPath,
-        type: data.type,
-        season: data.season,
-        episode: data.episode,
-        forceRefresh: data.forceRefresh,
-      });
+    if (!streamOutcome.ok) {
+      const e = toSafeError(streamOutcome.error);
+      return {
+        ok: false,
+        reason: e.status === 429 ? "rate-limited" : e.status === 404 ? "not-available" : "provider-error",
+        message: e.message,
+        status: e.status,
+      };
+    }
 
+    try {
+      const stream = streamOutcome.value;
       const { qualities, best } = axis.pickPlayableQualities(stream);
       if (!best || !best.url) {
         return {

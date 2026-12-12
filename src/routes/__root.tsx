@@ -14,8 +14,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
+import { MiniPlayerProvider } from "@/hooks/use-mini-player";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
+import { FloatingMiniPlayer } from "@/components/ms/FloatingMiniPlayer";
 import { PromoWelcomePopup } from "@/components/ms/PromoWelcomePopup";
 import { WhatsAppCommunityPopup } from "@/components/ms/WhatsAppCommunityPopup";
 import { supabase } from "@/integrations/supabase/client";
@@ -459,18 +461,21 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <NavigationProgressBar />
-        <MaintenanceWatcher pathname={pathname} />
-        <CataloguePreferenceGuard pathname={pathname} />
-        {!bare && <SiteHeader />}
-        <main className="min-h-screen w-full overflow-x-clip">
-          {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-          <Outlet />
-        </main>
-        {!bare && <SiteFooter />}
-        {!isMaintenanceRoute && !isChooseCatalogueRoute && <WhatsAppCommunityPopup />}
-        {!isMaintenanceRoute && !isChooseCatalogueRoute && <PromoWelcomePopup />}
-        <Toaster richColors position="top-center" />
+        <MiniPlayerProvider>
+          <NavigationProgressBar />
+          <MaintenanceWatcher pathname={pathname} />
+          <CataloguePreferenceGuard pathname={pathname} />
+          {!bare && <SiteHeader />}
+          <main className="min-h-screen w-full overflow-x-clip">
+            {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+            <Outlet />
+          </main>
+          {!bare && <SiteFooter />}
+          {!isMaintenanceRoute && !isChooseCatalogueRoute && <WhatsAppCommunityPopup />}
+          {!isMaintenanceRoute && !isChooseCatalogueRoute && <PromoWelcomePopup />}
+          <FloatingMiniPlayer />
+          <Toaster richColors position="top-center" />
+        </MiniPlayerProvider>
       </AuthProvider>
     </QueryClientProvider>
   );

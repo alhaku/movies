@@ -53,7 +53,8 @@ GRANT ALL ON TABLE public.axis_poster_assets TO service_role;
 
 const POSTER_KEY_RE = /^[a-zA-Z0-9._-]{3,120}$/;
 const MAX_POSTER_MEMORY_ENTRIES = 4_000;
-const DB_OP_TIMEOUT_MS = 1_500;
+const DB_OP_TIMEOUT_MS = 550;
+const DB_POSTER_HYDRATE_TIMEOUT_MS = 400;
 const DB_STALE_WINDOW_MS = 24 * 60 * 60_000; // Serve stale DB snapshot up to 24h while refreshing in background
 const SUPABASE_POSTER_BUCKET = "axis-posters";
 const MAX_MIRROR_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB safety cap
@@ -157,7 +158,8 @@ export type AxisDbCacheReadResult<T> = {
 
 export async function readAxisCatalogDbCache<T>(cacheKey: string): Promise<AxisDbCacheReadResult<T>> {
   if (!isDbEnabled()) return { hit: false, fresh: false };
-  await ensureAxisDbTables();
+  // Trigger table bootstrap lazily in the background — never block catalog reads on DDL
+  void ensureAxisDbTables();
 
   return withTimeout(
     (async (): Promise<AxisDbCacheReadResult<T>> => {
@@ -408,7 +410,7 @@ export async function hydrateMirroredPosterUrls(posterKeys: string[]): Promise<M
   }
 
   if (missing.length === 0 || !isDbEnabled()) return resolved;
-  await ensureAxisDbTables();
+  void ensureAxisDbTables();
 
   await withTimeout(
     (async () => {
@@ -462,7 +464,7 @@ export async function hydrateMirroredPosterUrls(posterKeys: string[]): Promise<M
         markDbTransientlyUnavailable(err);
       }
     })(),
-    900,
+    DB_POSTER_HYDRATE_TIMEOUT_MS,
     undefined,
   );
 
@@ -480,7 +482,7 @@ export async function lookupAxisPosterAsset(
   }
 
   if (!isDbEnabled()) return cached ?? null;
-  await ensureAxisDbTables();
+  void ensureAxisDbTables();
 
   return withTimeout(
     (async () => {
