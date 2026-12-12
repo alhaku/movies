@@ -226,7 +226,10 @@ export function SiteHeader() {
                   ? "Switch to Translated Movies"
                   : "Switch to Non-Translated Movies"
               }
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-primary/40 bg-primary/15 px-2 text-[11px] font-semibold whitespace-nowrap text-foreground transition-colors hover:border-primary hover:bg-primary/25 disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-xs"
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-primary/40 bg-primary/15 px-2 text-[11px] font-semibold whitespace-nowrap text-foreground transition-colors hover:border-primary hover:bg-primary/25 disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-xs",
+                !switchingCatalogue && "animate-switch-blink hover:[animation-play-state:paused]",
+              )}
             >
               {switchingCatalogue ? (
                 <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />

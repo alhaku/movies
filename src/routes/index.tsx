@@ -2,13 +2,9 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Film, ListVideo, Loader2, Mic2, Radio, RefreshCw, Trophy } from "lucide-react";
+import { Film, ListVideo, Loader2, Mic2, RefreshCw, Trophy } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import {
-  fetchAxisHomeFn,
-  fetchAxisSportsFeedFn,
-  type AxisSportsMatch,
-} from "@/lib/yocinema-axis.functions";
+import { fetchAxisHomeFn } from "@/lib/yocinema-axis.functions";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -105,102 +101,6 @@ function useContinueWatching(enabled: boolean) {
   });
 }
 
-function formatSportsKickoffShort(iso: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleString(undefined, {
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return "";
-  }
-}
-
-function LiveSportsHomeStrip() {
-  const fetchFeed = useServerFn(fetchAxisSportsFeedFn);
-  const { data } = useQuery({
-    queryKey: ["axis-sports-home-strip"],
-    staleTime: 60_000,
-    gcTime: 5 * 60_000,
-    retry: false,
-    refetchOnWindowFocus: false,
-    queryFn: () => fetchFeed({ data: { days: 2 } }),
-  });
-
-  if (!data?.ok) return null;
-  const featured: AxisSportsMatch[] = [...data.live, ...data.fixtures].slice(0, 4);
-  if (featured.length === 0) return null;
-  const hasLive = data.live.length > 0;
-
-  return (
-    <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Live Sports">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 font-display text-lg tracking-wide text-foreground sm:text-xl">
-          {hasLive ? (
-            <Radio className="size-4 animate-pulse text-red-500" />
-          ) : (
-            <Trophy className="size-4 text-primary" />
-          )}
-          {hasLive ? `Live Sports (${data.live.length})` : "Upcoming Sports"}
-        </h2>
-        <Link to="/sports" className="text-xs text-muted-foreground hover:text-primary sm:text-sm">
-          See all sports
-        </Link>
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {featured.map((match) => {
-          const isLive = match.status === "live";
-          return (
-            <Link
-              key={match.id}
-              to="/sports/$matchId"
-              params={{ matchId: match.id }}
-              className={`group flex flex-col justify-between rounded-xl border bg-surface/90 p-3.5 transition-colors hover:border-primary/70 hover:bg-surface ${
-                isLive ? "border-red-500/45" : "border-border/80"
-              }`}
-            >
-              <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px]">
-                <span className="truncate font-medium text-muted-foreground">{match.league}</span>
-                {isLive ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-red-600/90 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                    <span className="size-1.5 animate-pulse rounded-full bg-white" />
-                    {match.timeDesc || "LIVE"}
-                  </span>
-                ) : (
-                  <span className="shrink-0 text-muted-foreground">
-                    {formatSportsKickoffShort(match.startTime)}
-                  </span>
-                )}
-              </div>
-              <div className="space-y-1.5 text-sm">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-foreground">
-                    {match.teams.home.name}
-                  </span>
-                  <span className="shrink-0 font-bold tabular-nums text-foreground">
-                    {match.teams.home.score !== null ? match.teams.home.score : "-"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-foreground">
-                    {match.teams.away.name}
-                  </span>
-                  <span className="shrink-0 font-bold tabular-nums text-foreground">
-                    {match.teams.away.score !== null ? match.teams.away.score : "-"}
-                  </span>
-                </div>
-              </div>
-            </Link>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
 
 /**
  * Non-Translated Home Experience — powered exclusively by YOCINEMA (axis.yocinema.dpdns.org).
@@ -322,8 +222,6 @@ function NonTranslatedHomeView() {
             </Link>
           </div>
         </section>
-
-        <LiveSportsHomeStrip />
 
         {/* Curated YOCINEMA Home Sections (Category Chips + Featured / Recommended Rails) */}
         {home.sections.map((section, idx) => {
