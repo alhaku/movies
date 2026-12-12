@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import {
+  getMemoryMirroredPosterUrl,
   isValidAxisPosterKey,
   lookupAxisPosterAsset,
   mirrorAxisPosterInBackground,
@@ -151,7 +152,15 @@ export async function handleAxisPosterRequest(
     return new Response(null, { status: 304, headers: buildPosterCacheHeaders(etag) });
   }
 
-  // 0. Instant L1 RAM cache hit (<1ms, zero DB or upstream round-trips)
+  // 0a. If already mirrored to permanent CDN (R2/Supabase Storage), redirect immediately (<1ms)
+  const memoryMirrored = getMemoryMirroredPosterUrl(posterKey);
+  if (memoryMirrored) {
+    const headers = buildPosterCacheHeaders(etag);
+    headers.set("Location", memoryMirrored);
+    return new Response(null, { status: 302, headers });
+  }
+
+  // 0b. Instant L1 RAM cache hit (<1ms, zero DB or upstream round-trips)
   const ramHit = readPosterRamCache(posterKey);
   if (ramHit) {
     const headers = buildPosterCacheHeaders(etag, ramHit.contentType);

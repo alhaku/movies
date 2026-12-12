@@ -229,13 +229,12 @@ describe("Direct CDN Streaming — HTTP Range verification, backoff & slow netwo
     expect(selectAdaptiveMp4Quality(renditions, { effectiveType: "4g", downlink: 12 })?.resolution).toBe(1080);
   });
 
-  it("enforces preload=metadata in VideoPlayer.tsx (never downloads videos prematurely)", () => {
+  it("uses preload=auto in VideoPlayer.tsx on explicit watch pages for immediate Range startup", () => {
     const playerSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/ms/VideoPlayer.tsx"),
       "utf8",
     );
-    expect(playerSrc).toContain('preload="metadata"');
-    expect(playerSrc).not.toContain('preload="auto"');
+    expect(playerSrc).toContain('preload="auto"');
   });
 });
 

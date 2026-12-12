@@ -926,6 +926,8 @@ export function VideoPlayer({
     }
 
     // Native MP4 (HTTP Range streaming) or Safari native HLS — zero hls.js download!
+    // Use aggressive preloading on explicit watch pages so browsers pipeline Range reads immediately.
+    v.preload = "auto";
     v.src = activeSrc;
     v.addEventListener("loadedmetadata", seek, { once: true });
     attemptPlayWithAudio(v);
@@ -1745,7 +1747,7 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
-        preload="metadata"
+        preload="auto"
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}

@@ -27,8 +27,8 @@ export const AXIS_CACHE_TTLS = {
   detailsMs: 30 * 60_000,
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
-  streamMs: 90_000,
-  streamStaleMs: 45_000,
+  streamMs: 5 * 60_000,
+  streamStaleMs: 2 * 60_000,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
@@ -537,7 +537,7 @@ async function axisFetchJson<T>(
       }
     } catch (err) {
       if (attempt <= retries) {
-        const backoff = Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+        const backoff = Math.min(2_500, 500 * Math.pow(2, attempt - 1));
         await new Promise((r) => setTimeout(r, backoff));
         continue;
       }
@@ -560,8 +560,8 @@ async function axisFetchJson<T>(
     if (RETRYABLE_STATUSES.has(res.status) && attempt <= retries) {
       const delayMs =
         res.status === 503 && retryAfterSec
-          ? Math.min(5_000, retryAfterSec * 1_000)
-          : Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+          ? Math.min(3_000, retryAfterSec * 1_000)
+          : Math.min(2_500, 500 * Math.pow(2, attempt - 1));
       await new Promise((r) => setTimeout(r, delayMs));
       continue;
     }
@@ -1456,7 +1456,10 @@ export async function getAxisStream(params: {
         params.type === "tv"
           ? `/api/tv/${encodeURIComponent(cleanPath)}?season=${season}&episode=${episode}`
           : `/api/movie/${encodeURIComponent(cleanPath)}`;
-      const raw = await axisFetchJson<Record<string, unknown>>(endpoint, { retries: 2 });
+      const raw = await axisFetchJson<Record<string, unknown>>(endpoint, {
+        retries: 1,
+        timeoutMs: 12_000,
+      });
       const qualities = (Array.isArray(raw["qualities"]) ? raw["qualities"] : [])
         .map(normalizeQuality)
         .filter((x): x is AxisQuality => Boolean(x));

@@ -402,13 +402,30 @@ export const getStream = createServerFn({ method: "POST" })
         message: "Movie streaming is currently unavailable.",
       };
     }
+    const streamStartedAt = Date.now();
+    const [
+      { assertProviderAccessForUserId },
+      { supabaseAdmin },
+      { verifyActiveSubscription, getRemainingPreviewSeconds },
+    ] = await Promise.all([
+      import("./content-preference.server"),
+      import("@/integrations/supabase/client.server"),
+      import("./access.server"),
+    ]);
+
+    // Start read-only subscription & preview checks in parallel with provider preference check
+    // (no SoftWatch/catalog/media lookup occurs until assertProviderAccessForUserId strictly passes).
+    const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
+    const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+
     try {
-      const { assertProviderAccessForUserId } = await import("./content-preference.server");
       await assertProviderAccessForUserId(context.userId, "translated", {
         requireChosen: true,
         contextLabel: "getStream",
       });
     } catch (err) {
+      void accessPromise.catch(() => null);
+      void previewPromise.catch(() => null);
       return {
         ok: false,
         reason: "provider-error",
@@ -418,9 +435,6 @@ export const getStream = createServerFn({ method: "POST" })
             : "Switch to Translated Movies in Settings to play this title.",
       };
     }
-    const streamStartedAt = Date.now();
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
 
     // Resolve slug or ID & published state in parallel with subscription, preview, media_sources, and watch_history checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
@@ -430,9 +444,6 @@ export const getStream = createServerFn({ method: "POST" })
     let movieMunowatchFallback: string | null = null;
     let movieMunowatchSeriesFallback: string | null = null;
     const episodeId: string | null = "episodeId" in data ? data.episodeId : null;
-
-    const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
-    const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
 
     type SlimMovieMeta = {
       id: string;
@@ -548,12 +559,15 @@ export const getStream = createServerFn({ method: "POST" })
         movieMeta = bundle.movie as SlimMovieMeta;
         resolvedMovieId = movieMeta.id;
         srcRes = { data: bundle.mediaSource };
-        historyRes = await supabaseAdmin
-          .from("watch_history")
-          .select("position_seconds, duration_seconds")
-          .eq("user_id", context.userId)
-          .eq("movie_id", resolvedMovieId)
-          .maybeSingle();
+        historyRes = await Promise.race([
+          supabaseAdmin
+            .from("watch_history")
+            .select("position_seconds, duration_seconds")
+            .eq("user_id", context.userId)
+            .eq("movie_id", resolvedMovieId)
+            .maybeSingle(),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 450)),
+        ]);
       } else if (liveResolved) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveResolved.hit.playingurl ?? null;

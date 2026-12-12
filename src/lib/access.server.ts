@@ -71,11 +71,52 @@ function isPromotionalSubscriptionRow(row: SubscriptionRow): boolean {
  * 4. Expired promotional access is automatically marked `"expired"` server-side,
  *    immediately removes premium access, and returns `reason: "promo-expired"`.
  */
+type ActiveSubscriptionCacheEntry = {
+  result: SubscriptionVerification;
+  expiresAtMs: number;
+};
+
+const ACTIVE_SUB_CACHE_TTL_MS = 20_000;
+const ACTIVE_SUB_CACHE_MAX_ENTRIES = 1_000;
+const activeSubscriptionCache = new Map<string, ActiveSubscriptionCacheEntry>();
+
+export function invalidateActiveSubscriptionCache(userId: string): void {
+  activeSubscriptionCache.delete(userId);
+}
+
+function cacheUnlimitedSubscription(userId: string, result: SubscriptionVerification, nowMs: number): void {
+  if (!result.hasUnlimitedAccess) return;
+  let ttlMs = ACTIVE_SUB_CACHE_TTL_MS;
+  if (result.expiresAt) {
+    const subExpMs = new Date(result.expiresAt).getTime();
+    if (!Number.isFinite(subExpMs) || subExpMs <= nowMs + 15_000) return;
+    ttlMs = Math.min(ttlMs, subExpMs - nowMs - 10_000);
+  }
+  if (ttlMs < 2_000) return;
+  if (activeSubscriptionCache.size >= ACTIVE_SUB_CACHE_MAX_ENTRIES) {
+    const oldest = activeSubscriptionCache.keys().next().value;
+    if (oldest !== undefined) activeSubscriptionCache.delete(oldest);
+  }
+  activeSubscriptionCache.set(userId, { result, expiresAtMs: nowMs + ttlMs });
+}
+
 export async function verifyActiveSubscription(
   admin: Admin,
   userId: string,
-  now = new Date(),
+  now?: Date,
 ): Promise<SubscriptionVerification> {
+  const canUseCache =
+    now === undefined && !(typeof process !== "undefined" && Boolean(process.env["VITEST"]));
+  const effectiveNow = now ?? new Date();
+  const nowMs = effectiveNow.getTime();
+
+  if (canUseCache) {
+    const cached = activeSubscriptionCache.get(userId);
+    if (cached && nowMs < cached.expiresAtMs) {
+      return cached.result;
+    }
+    if (cached) activeSubscriptionCache.delete(userId);
+  }
   // Query subscriptions with graceful fallback for mocks/older schemas without promo columns
   const fetchSubscriptions = async (): Promise<SubscriptionRow[]> => {
     try {
@@ -127,7 +168,7 @@ export async function verifyActiveSubscription(
   ]);
 
   if (isAdmin) {
-    return {
+    const adminResult: SubscriptionVerification = {
       hasUnlimitedAccess: true,
       reason: "admin",
       accessType: "admin",
@@ -137,9 +178,9 @@ export async function verifyActiveSubscription(
       expiresAt: null,
       paymentConfirmed: true,
     };
+    if (canUseCache) cacheUnlimitedSubscription(userId, adminResult, nowMs);
+    return adminResult;
   }
-
-  const nowMs = now.getTime();
 
   // Auto-mark any expired promotional records as `"expired"` asynchronously without blocking verification
   const staleRedemptions = promoRedemptions.filter(
@@ -209,7 +250,7 @@ export async function verifyActiveSubscription(
       (sub) => !sub.payment_id || confirmedPaymentIds.has(sub.payment_id),
     );
     if (validPaid) {
-      return {
+      const paidResult: SubscriptionVerification = {
         hasUnlimitedAccess: true,
         reason: "active",
         accessType: "paid",
@@ -219,6 +260,8 @@ export async function verifyActiveSubscription(
         expiresAt: validPaid.expires_at,
         paymentConfirmed: true,
       };
+      if (canUseCache) cacheUnlimitedSubscription(userId, paidResult, nowMs);
+      return paidResult;
     }
     unconfirmedPaidRow = paidInWindow[0] ?? null;
   }
@@ -236,7 +279,7 @@ export async function verifyActiveSubscription(
   });
 
   if (activePromoRedemption) {
-    return {
+    const promoResult: SubscriptionVerification = {
       hasUnlimitedAccess: true,
       reason: "promotional",
       accessType: "promotional",
@@ -246,6 +289,8 @@ export async function verifyActiveSubscription(
       expiresAt: activePromoRedemption.access_expires_at,
       paymentConfirmed: false,
     };
+    if (canUseCache) cacheUnlimitedSubscription(userId, promoResult, nowMs);
+    return promoResult;
   }
 
   const activePromoSub = promoSubRows.find((row) => {
@@ -265,7 +310,7 @@ export async function verifyActiveSubscription(
     const codeFromRef = activePromoSub.payment_reference?.startsWith("PROMO:")
       ? activePromoSub.payment_reference.slice(6)
       : null;
-    return {
+    const promoSubResult: SubscriptionVerification = {
       hasUnlimitedAccess: true,
       reason: "promotional",
       accessType: "promotional",
@@ -275,6 +320,8 @@ export async function verifyActiveSubscription(
       expiresAt: activePromoSub.expires_at,
       paymentConfirmed: false,
     };
+    if (canUseCache) cacheUnlimitedSubscription(userId, promoSubResult, nowMs);
+    return promoSubResult;
   }
 
   // 3. Unconfirmed payment pending
@@ -367,10 +414,12 @@ const previewGateCache = new Map<string, PreviewGateCacheEntry>();
 
 export function invalidatePreviewGateCache(userId: string): void {
   previewGateCache.delete(userId);
+  activeSubscriptionCache.delete(userId);
 }
 
 export function clearPreviewGateCache(): void {
   previewGateCache.clear();
+  activeSubscriptionCache.clear();
 }
 
 /**

@@ -15,6 +15,7 @@ import {
   consumePlayClickStart,
   getLocalResumePosition,
   preconnectKnownAxisCdn,
+  preconnectMediaOrigin,
   saveLocalResumePosition,
 } from "@/lib/stream-warm";
 import { previewHeartbeat } from "@/lib/stream.functions";
@@ -69,8 +70,8 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
     void context.queryClient
       .prefetchQuery({
         queryKey: ["axis-stream", params.detailPath, deps.type, deps.season ?? 0, deps.episode ?? 0, 0],
-        staleTime: 10_000,
-        gcTime: 15_000,
+        staleTime: 180_000,
+        gcTime: 300_000,
         queryFn: () =>
           getAxisPlaybackStreamFn({
             data: {
@@ -169,8 +170,8 @@ function WatchAxisTitlePage() {
   // 1. Request stream first (/api/movie or /api/tv)
   const streamQuery = useQuery({
     queryKey: ["axis-stream", detailPath, isTv ? "tv" : "movie", season ?? 0, episode ?? 0, refreshNonce],
-    staleTime: 10_000,
-    gcTime: 15_000,
+    staleTime: 180_000,
+    gcTime: 300_000,
     retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -185,6 +186,9 @@ function WatchAxisTitlePage() {
             forceRefresh: refreshNonce > 0,
           },
         });
+        if (res.ok && res.url.startsWith("https://")) {
+          preconnectMediaOrigin(res.url);
+        }
         const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
         setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
         if (!res.ok && (res.reason === "provider-error" || res.reason === "rate-limited")) {

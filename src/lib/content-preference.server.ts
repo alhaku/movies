@@ -82,7 +82,7 @@ type TestPreferenceStore = {
   set?: (userId: string, preference: ContentPreference) => Promise<void> | void;
 };
 
-const PREF_CACHE_TTL_MS = 30_000;
+const PREF_CACHE_TTL_MS = 5 * 60_000;
 const PREF_CACHE_MAX_ENTRIES = 2_000;
 
 const globalPrefState = globalThis as unknown as {
@@ -160,7 +160,6 @@ export async function getUserContentPreference(
     }
   }
 
-  await ensureContentPreferenceColumn();
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data, error } = await supabaseAdmin
     .from("profiles")
@@ -170,7 +169,7 @@ export async function getUserContentPreference(
 
   if (error) {
     if (isMissingColumnError(error)) {
-      // Retry bootstrap once in case the table was just created
+      // Bootstrap column only if missing so normal reads never wait on DDL
       globalPrefState.__msContentPrefBootstrapPromise = null;
       await ensureContentPreferenceColumn();
       return null;

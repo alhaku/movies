@@ -471,6 +471,11 @@ export async function hydrateMirroredPosterUrls(posterKeys: string[]): Promise<M
   return resolved;
 }
 
+export function getMemoryMirroredPosterUrl(posterKey: string): string | null {
+  if (!isValidAxisPosterKey(posterKey)) return null;
+  return getPosterMemory().get(posterKey)?.mirroredUrl ?? null;
+}
+
 export async function lookupAxisPosterAsset(
   posterKey: string,
 ): Promise<AxisPosterAssetRecord | null> {

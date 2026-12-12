@@ -13,7 +13,7 @@ type CachedAuthVerification = {
   expiresAtMs: number;
 };
 
-const AUTH_CACHE_TTL_MS = 30_000;
+const AUTH_CACHE_TTL_MS = 5 * 60_000;
 const AUTH_CACHE_MAX_ENTRIES = 500;
 const verifiedTokenCache = new Map<string, CachedAuthVerification>();
 

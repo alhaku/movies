@@ -133,10 +133,9 @@ describe("MovieStream streaming architecture static audit", () => {
     "utf8",
   );
 
-  it("uses native HTML5 <video preload='metadata' playsInline> and zero Blob / Supabase download() playback", () => {
-    expect(playerSrc).toContain('preload="metadata"');
+  it("uses native HTML5 <video preload='auto' playsInline> and zero Blob / Supabase download() playback", () => {
+    expect(playerSrc).toContain('preload="auto"');
     expect(playerSrc).toContain("playsInline");
-    expect(playerSrc).not.toContain('preload="auto"');
     expect(playerSrc).not.toContain("createObjectURL");
     expect(playerSrc).not.toContain("new Blob(");
     expect(playerSrc).not.toContain(".storage.from");

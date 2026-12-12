@@ -18,6 +18,7 @@ export type NetworkHint = {
   saveData?: boolean | undefined;
   effectiveType?: string | undefined;
   downlink?: number | undefined;
+  isMobile?: boolean | undefined;
 };
 
 export type QualityCandidate = {
@@ -52,22 +53,28 @@ export type PlaybackMetricPayload = {
 
 /** Reads browser Network Information hints safely (graceful fallback on Safari/Firefox). */
 export function readNetworkHint(): NetworkHint {
-  if (typeof navigator === "undefined") return {};
+  const isMobile = typeof window !== "undefined" ? window.innerWidth < 768 : undefined;
+  if (typeof navigator === "undefined") {
+    return isMobile !== undefined ? { isMobile } : {};
+  }
   const conn = (navigator as Navigator & {
     connection?: { saveData?: boolean; effectiveType?: string; downlink?: number };
   }).connection;
-  if (!conn) return {};
+  if (!conn) {
+    return isMobile !== undefined ? { isMobile } : {};
+  }
   return {
     saveData: Boolean(conn.saveData),
     effectiveType: typeof conn.effectiveType === "string" ? conn.effectiveType : undefined,
     downlink: typeof conn.downlink === "number" && Number.isFinite(conn.downlink) ? conn.downlink : undefined,
+    isMobile,
   };
 }
 
 /**
- * Selects an optimal starting MP4 quality based on available network bandwidth.
- * Caps automatic selection at maxAutoResolution (default 1080p; 720p for large Axis MP4s)
- * so multi-GB files never stall initial startup (users can still manually switch higher in the Quality menu).
+ * Selects an optimal starting MP4 quality based on available network bandwidth and device class.
+ * Starts slower/mobile connections (and oversized multi-hundred-MB MP4s) on lighter 360p/480p
+ * renditions for rapid playback startup; users can always manually switch higher in Settings.
  */
 export function selectAdaptiveMp4Quality<T extends QualityCandidate>(
   qualities: T[],
@@ -80,19 +87,39 @@ export function selectAdaptiveMp4Quality<T extends QualityCandidate>(
   let maxRes = Math.min(1080, Math.max(360, maxAutoResolution));
   const eff = (hint.effectiveType ?? "").toLowerCase();
   const dl = hint.downlink;
+  const isCappedDirectMp4 = maxAutoResolution <= 720;
 
-  if (hint.saveData || eff === "slow-2g" || eff === "2g") {
+  if (
+    hint.saveData ||
+    eff === "slow-2g" ||
+    eff === "2g" ||
+    (isCappedDirectMp4 && typeof dl === "number" && dl > 0 && dl < 1.5)
+  ) {
     maxRes = Math.min(maxRes, 360);
   } else if (
     eff === "3g" ||
-    (typeof dl === "number" && dl > 0 && dl < (maxAutoResolution <= 720 ? 3.0 : 1.8))
+    (typeof dl === "number" && dl > 0 && dl < (isCappedDirectMp4 ? 4.5 : 1.8)) ||
+    (isCappedDirectMp4 && hint.isMobile && !(typeof dl === "number" && dl >= 5))
   ) {
     maxRes = Math.min(maxRes, 480);
   } else if (typeof dl === "number" && dl > 0 && dl < 4.5) {
     maxRes = Math.min(maxRes, 720);
   }
 
-  const preferred = sortedDesc.find((q) => q.resolution > 0 && q.resolution <= maxRes);
+  let preferred = sortedDesc.find((q) => q.resolution > 0 && q.resolution <= maxRes);
+  // If an auto-picked 720p direct MP4 is huge (> 750 MB) and connection speed isn't confirmed fast (>= 8 Mbps),
+  // start on 480p instead so first-frame startup stays snappy.
+  if (
+    isCappedDirectMp4 &&
+    preferred &&
+    preferred.resolution >= 720 &&
+    typeof preferred.sizeMb === "number" &&
+    preferred.sizeMb > 750 &&
+    !(typeof dl === "number" && dl >= 8)
+  ) {
+    const lighter = sortedDesc.find((q) => q.resolution > 0 && q.resolution <= 480);
+    if (lighter) preferred = lighter;
+  }
   if (preferred) return preferred;
   // If every rendition exceeds maxRes, pick the lightest rendition available.
   return sortedDesc[sortedDesc.length - 1] ?? sortedDesc[0] ?? null;

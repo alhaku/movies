@@ -424,13 +424,33 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         message: "This title is not currently available.",
       };
     }
+    const streamStartedAt = Date.now();
+    const [
+      { assertProviderAccessForUserId },
+      { supabaseAdmin },
+      { verifyActiveSubscription, getRemainingPreviewSeconds },
+      axis,
+    ] = await Promise.all([
+      import("./content-preference.server"),
+      import("@/integrations/supabase/client.server"),
+      import("./access.server"),
+      import("./yocinema-axis.server"),
+    ]);
+
+    // Kick off read-only subscription/preview verification immediately in parallel with provider check
+    // (never touches any movie provider API until assertProviderAccessForUserId strictly succeeds).
+    const verificationPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
+    const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+
     try {
-      const { assertProviderAccessForUserId } = await import("./content-preference.server");
       await assertProviderAccessForUserId(context.userId, "non_translated", {
         requireChosen: true,
         contextLabel: "getAxisPlaybackStreamFn",
       });
     } catch (err) {
+      // Swallow background promise rejections if provider access was denied
+      void verificationPromise.catch(() => null);
+      void previewPromise.catch(() => null);
       const e = toSafeError(err);
       return {
         ok: false,
@@ -439,16 +459,8 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         status: e.status,
       };
     }
-    const streamStartedAt = Date.now();
-    const [{ supabaseAdmin }, { verifyActiveSubscription, getRemainingPreviewSeconds }, axis] =
-      await Promise.all([
-        import("@/integrations/supabase/client.server"),
-        import("./access.server"),
-        import("./yocinema-axis.server"),
-      ]);
 
-    // Overlap subscription/preview verification with upstream Axis stream resolution
-    // (provider preference was already strictly enforced above; stream is discarded if access is denied).
+    // Provider preference is strictly verified; now overlap Axis stream resolution with remaining checks
     const streamPromise = axis
       .getAxisStream({
         detailPath: data.detailPath,
@@ -461,8 +473,8 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       .catch((error: unknown) => ({ ok: false as const, error }));
 
     const [verification, rawPreviewRemaining, streamOutcome] = await Promise.all([
-      verifyActiveSubscription(supabaseAdmin, context.userId),
-      getRemainingPreviewSeconds(supabaseAdmin, context.userId),
+      verificationPromise,
+      previewPromise,
       streamPromise,
     ]);
 
