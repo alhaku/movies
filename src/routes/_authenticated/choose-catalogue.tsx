@@ -19,7 +19,7 @@ export const Route = createFileRoute("/_authenticated/choose-catalogue")({
       { title: "Choose Your Catalogue — MovieStream" },
       {
         name: "description",
-        content: "Select Translated Movies (SoftWatch) or Non-Translated Movies (YOCINEMA) on MovieStream.",
+        content: "Select Translated Movies or Non-Translated Movies on MovieStream.",
       },
     ],
   }),
@@ -53,7 +53,7 @@ function ChooseCataloguePage() {
     const ok = await setContentPreference(preference);
     if (!ok) return;
     const provider = CATALOGUE_PROVIDERS[preference];
-    toast.success(`${provider.title} selected (${provider.providerName}).`);
+    toast.success(`${provider.title} selected.`);
     const target = resolveSafePostSelectionHref(search.redirect, preference);
     await router.invalidate();
     await router.navigate({ href: target, replace: true });

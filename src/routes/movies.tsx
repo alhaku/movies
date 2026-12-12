@@ -88,7 +88,7 @@ function MoviesPage() {
     <>
       <PageHeader
         title="Movies"
-        subtitle="The full translated movie library on SoftWatch. Search or filter by genre, category, VJ, and year."
+        subtitle="The full translated movie library. Search or filter by genre, category, VJ, and year."
       />
       <MovieBrowser
         filters={filters}

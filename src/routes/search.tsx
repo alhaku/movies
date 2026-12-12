@@ -84,7 +84,7 @@ function NonTranslatedSearchView({
     <>
       <PageHeader
         title="Search Non-Translated"
-        subtitle="Search original-language movies, TV series, anime, and Nigerian cinema on YOCINEMA."
+        subtitle="Search original-language movies, TV series, anime, and Nigerian cinema."
       />
       <div className="mx-auto max-w-[1600px] space-y-6 px-4 pb-16 md:px-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -149,20 +149,20 @@ function NonTranslatedSearchView({
           <p className="text-sm text-muted-foreground">
             Showing <strong className="text-foreground">{filteredItems.length}</strong>{" "}
             {filteredItems.length === 1 ? "result" : "results"} for &ldquo;{trimmed}&rdquo; in
-            Non-Translated Movies (YOCINEMA)
+            Non-Translated Movies
           </p>
         )}
 
         {!trimmed && !isLoading && filteredItems.length > 0 && (
           <h2 className="font-display text-xl tracking-wide text-foreground">
-            Trending on YOCINEMA
+            Trending Now
           </h2>
         )}
 
         {isLoading ? (
           <div className="flex min-h-[35vh] items-center justify-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="size-5 animate-spin text-primary" />
-            <span>{trimmed ? "Searching YOCINEMA…" : "Loading trending titles…"}</span>
+            <span>{trimmed ? "Searching…" : "Loading trending titles…"}</span>
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="rounded-xl border border-border bg-surface/60 px-6 py-12 text-center">

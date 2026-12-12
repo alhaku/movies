@@ -297,7 +297,7 @@ export async function assertProviderAccessForUserId(
       code: "PROVIDER_MISMATCH",
       requiredProvider,
       currentPreference: saved,
-      message: `Your account is currently set to ${activeMeta.title} (${activeMeta.providerName}). Switch to ${targetMeta.title} (${targetMeta.providerName}) in Settings to access this content.`,
+      message: `Your account is currently set to ${activeMeta.title}. Switch to ${targetMeta.title} in Settings to access this content.`,
     });
   }
 

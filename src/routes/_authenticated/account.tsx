@@ -278,7 +278,7 @@ function Account() {
         const provider = CATALOGUE_PROVIDERS[nextPref];
         await router.invalidate();
         toast.success(
-          `Switched to ${provider.title} (${provider.providerName}). Your catalogue, search, and playback are updated.`,
+          `Switched to ${provider.title}. Your catalogue, search, and playback are updated.`,
         );
       }
     } finally {
@@ -538,9 +538,6 @@ function Account() {
                   Change
                 </Link>
               </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {CATALOGUE_PROVIDERS[contentPreference].providerLine}
-              </p>
             </div>
           )}
         </div>

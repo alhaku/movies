@@ -156,14 +156,14 @@ export function getProviderMismatchCopy(required: ContentPreference): {
     return {
       title: "Translated Movies Only",
       description:
-        "This content belongs to Translated Movies (Powered by SoftWatch). Your account is currently set to Non-Translated Movies (Powered by YOCINEMA).",
+        "This content belongs to Translated Movies. Your account is currently set to Non-Translated Movies.",
       switchLabel: "Switch to Translated Movies",
     };
   }
   return {
     title: "Non-Translated Movies Only",
     description:
-      "This content belongs to Non-Translated Movies (Powered by YOCINEMA). Your account is currently set to Translated Movies (Powered by SoftWatch).",
+      "This content belongs to Non-Translated Movies. Your account is currently set to Translated Movies.",
     switchLabel: "Switch to Non-Translated Movies",
   };
 }

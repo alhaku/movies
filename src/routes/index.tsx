@@ -225,7 +225,7 @@ function NonTranslatedHomeView() {
     return (
       <div className="flex min-h-[70vh] flex-col items-center justify-center gap-3 pt-20">
         <Loader2 className="size-8 animate-spin text-primary" />
-        <p className="text-sm text-muted-foreground">Loading Non-Translated Movies (YOCINEMA)…</p>
+        <p className="text-sm text-muted-foreground">Loading Non-Translated Movies…</p>
       </div>
     );
   }
@@ -237,12 +237,12 @@ function NonTranslatedHomeView() {
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 pt-20 text-center">
         <h1 className="font-display text-3xl text-foreground">
-          Couldn&apos;t load YOCINEMA Catalogue
+          Couldn&apos;t load Non-Translated Catalogue
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
           {homeRes && !homeRes.ok
             ? homeRes.error
-            : "The YOCINEMA non-translated catalog is temporarily busy. Please try again."}
+            : "The non-translated catalog is temporarily busy. Please try again."}
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-3">
           <Button
@@ -255,7 +255,7 @@ function NonTranslatedHomeView() {
           </Button>
           <Button asChild variant="glass">
             <Link to="/originals" search={{ view: "browse", type: "movie" }}>
-              Browse YOCINEMA
+              Browse Non-Translated
             </Link>
           </Button>
         </div>
@@ -268,8 +268,8 @@ function NonTranslatedHomeView() {
       <AxisHeroCarousel banners={home.banners} />
 
       <div className="relative z-10 mt-4 space-y-8 sm:-mt-8 md:space-y-10">
-        {/* Explore shortcuts (all strictly YOCINEMA) */}
-        <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore YOCINEMA">
+        {/* Explore shortcuts (Non-Translated catalogue) */}
+        <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore Non-Translated">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <Link
               to="/originals"
@@ -433,7 +433,7 @@ function TranslatedHomeView() {
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
         <h1 className="font-display text-3xl text-foreground">Couldn&apos;t load MovieStream</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          We couldn&apos;t reach the SoftWatch translated catalog right now. Please check your
+          We couldn&apos;t reach the translated catalog right now. Please check your
           connection and try again.
         </p>
         <Button

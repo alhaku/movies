@@ -135,7 +135,7 @@ export function SiteHeader() {
         await navigate({ to: "/", replace: true });
       }
       await router.invalidate();
-      toast.success(`Switched to ${nextMeta.title} (${nextMeta.providerName}).`);
+      toast.success(`Switched to ${nextMeta.title}.`);
     } finally {
       setSwitchingCatalogue(false);
     }
@@ -223,8 +223,8 @@ export function SiteHeader() {
               }
               title={
                 targetPreference === "translated"
-                  ? "Switch to Translated Movies (SoftWatch)"
-                  : "Switch to Non-Translated Movies (YOCINEMA)"
+                  ? "Switch to Translated Movies"
+                  : "Switch to Non-Translated Movies"
               }
               className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-primary/40 bg-primary/15 px-2 text-[11px] font-semibold whitespace-nowrap text-foreground transition-colors hover:border-primary hover:bg-primary/25 disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-xs"
             >
@@ -266,9 +266,7 @@ export function SiteHeader() {
                       ) : (
                         <Globe2 className="size-3 shrink-0" />
                       )}
-                      <span className="truncate">
-                        {activeProviderMeta.shortLabel} · {activeProviderMeta.providerName}
-                      </span>
+                      <span className="truncate">{activeProviderMeta.title}</span>
                     </div>
                   )}
                 </DropdownMenuLabel>
@@ -337,9 +335,7 @@ export function SiteHeader() {
                     ) : (
                       <Globe2 className="size-3 shrink-0" />
                     )}
-                    <span className="truncate">
-                      {activeProviderMeta.title} ({activeProviderMeta.providerName})
-                    </span>
+                    <span className="truncate">{activeProviderMeta.title}</span>
                   </p>
                 )}
               </div>

@@ -221,7 +221,7 @@ export function GlobalSearchBar() {
         {axisQuery.isFetching && items.length === 0 ? (
           <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin text-primary" />
-            <span>Searching YOCINEMA movies &amp; series…</span>
+            <span>Searching movies &amp; series…</span>
           </div>
         ) : items.length === 0 ? (
           <div className="px-4 py-5 text-center text-xs text-muted-foreground">

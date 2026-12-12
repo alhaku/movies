@@ -91,9 +91,13 @@ describe("Dual API Catalogue System — preference validation & provider metadat
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("axis-sports-live")).toBe(true);
   });
 
-  it("provides clear mismatch copy naming the required provider", () => {
-    expect(getProviderMismatchCopy("translated").description).toContain("SoftWatch");
-    expect(getProviderMismatchCopy("non_translated").description).toContain("YOCINEMA");
+  it("provides clear mismatch copy without exposing internal provider names to users", () => {
+    const translatedCopy = getProviderMismatchCopy("translated").description;
+    const nonTranslatedCopy = getProviderMismatchCopy("non_translated").description;
+    expect(translatedCopy).toContain("Translated Movies");
+    expect(nonTranslatedCopy).toContain("Non-Translated Movies");
+    expect(translatedCopy).not.toMatch(/SoftWatch|YOCINEMA/i);
+    expect(nonTranslatedCopy).not.toMatch(/SoftWatch|YOCINEMA/i);
   });
 });
 
