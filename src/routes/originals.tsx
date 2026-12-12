@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
-  ArrowLeft,
   Flame,
   Loader2,
   RefreshCw,
@@ -12,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PageBackButton } from "@/components/ms/PageHeader";
 import {
   AxisHeroCarousel,
   AxisSubjectGrid,
@@ -520,15 +520,9 @@ function OriginalsPage() {
   return (
     <div className="mx-auto max-w-[1600px] px-4 pb-16 pt-24 md:px-8">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => void navigate({ search: {} })}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-primary"
-          >
-            <ArrowLeft className="size-3.5" /> Back to Non-Translated Home
-          </button>
-          <h1 className="font-display text-3xl tracking-wide text-foreground sm:text-4xl">
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+          <PageBackButton fallbackTo="/" />
+          <h1 className="min-w-0 break-words font-display text-3xl leading-none tracking-wide text-foreground sm:text-5xl">
             {heading}
           </h1>
         </div>

@@ -50,7 +50,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MovieCard } from "@/components/ms/MovieCard";
 import { PasswordInput } from "@/components/ms/PasswordInput";
-import { Spinner } from "@/components/ms/PageHeader";
+import { PageBackButton, Spinner } from "@/components/ms/PageHeader";
 
 const VALID_ACCOUNT_TABS = ["continue", "watchlist", "history", "payments", "referrals", "devices", "settings", "profile"] as const;
 
@@ -326,12 +326,15 @@ function Account() {
   return (
     <div className="mx-auto max-w-6xl px-4 pb-10 pt-22 sm:pt-24 md:px-8 md:pt-28">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8 sm:gap-4">
-        <div className="min-w-0">
-          <p className="text-sm text-muted-foreground">Welcome back</p>
-          <h1 className="flex flex-wrap items-center gap-2 break-words text-3xl sm:gap-3 sm:text-5xl">
-            <span className="min-w-0 break-words">{profile.data?.full_name || "My account"}</span>
-            {active && <PremiumCrown className="text-2xl sm:text-4xl" />}
-          </h1>
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+          <PageBackButton fallbackTo="/" />
+          <div className="min-w-0">
+            <p className="text-sm text-muted-foreground">Welcome back</p>
+            <h1 className="flex flex-wrap items-center gap-2 break-words text-3xl leading-none sm:gap-3 sm:text-5xl">
+              <span className="min-w-0 break-words">{profile.data?.full_name || "My account"}</span>
+              {active && <PremiumCrown className="text-2xl sm:text-4xl" />}
+            </h1>
+          </div>
         </div>
         <Button variant="secondary" onClick={logout}><LogOut /> Log out</Button>
       </div>
