@@ -148,6 +148,14 @@ export const warmStreamSource = createServerFn({ method: "POST" })
       return { ok: false, preconnectOrigin: null, isHls: false };
     }
     try {
+      const { assertProviderAccessForCurrentRequest } = await import("./content-preference.server");
+      await assertProviderAccessForCurrentRequest("translated", {
+        contextLabel: "warmStreamSource",
+      });
+    } catch {
+      return { ok: false, preconnectOrigin: null, isHls: false };
+    }
+    try {
       const yo = await import("./yocinema.server");
       const { getServerEnv } = await import("./env.server");
       const { loadCachedEpisodeStreamBundle, loadCachedMovieStreamBundleById } = await import(
@@ -392,6 +400,22 @@ export const getStream = createServerFn({ method: "POST" })
         ok: false,
         reason: "not-found",
         message: "Movie streaming is currently unavailable.",
+      };
+    }
+    try {
+      const { assertProviderAccessForUserId } = await import("./content-preference.server");
+      await assertProviderAccessForUserId(context.userId, "translated", {
+        requireChosen: true,
+        contextLabel: "getStream",
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "provider-error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Switch to Translated Movies in Settings to play this title.",
       };
     }
     const streamStartedAt = Date.now();
@@ -1282,6 +1306,22 @@ export const getDownload = createServerFn({ method: "POST" })
         ok: false,
         reason: "not-available",
         message: "Movie downloads are currently unavailable.",
+      };
+    }
+    try {
+      const { assertProviderAccessForUserId } = await import("./content-preference.server");
+      await assertProviderAccessForUserId(context.userId, "translated", {
+        requireChosen: true,
+        contextLabel: "getDownload",
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "not-available",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Switch to Translated Movies in Settings to download this title.",
       };
     }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");

@@ -3,6 +3,11 @@ import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catal
 import { loadLiveMunowatchCatalog } from "@/lib/munowatch-live.server";
 import { getMunowatchAnalytics } from "@/lib/munowatch-sync.server";
 import { scrubMunowatchSecrets } from "@/lib/munowatch.server";
+import {
+  assertProviderAccessForCurrentRequest,
+  buildProviderDeniedJsonResponse,
+  ProviderAccessDeniedError,
+} from "@/lib/content-preference.server";
 
 function jsonResponse(payload: unknown, status = 200, cacheControl = "no-store"): Response {
   return new Response(JSON.stringify(payload), {
@@ -18,7 +23,7 @@ function jsonResponse(payload: unknown, status = 200, cacheControl = "no-store")
 export const Route = createFileRoute("/api/munowatch/stats")({
   server: {
     handlers: {
-      GET: async () => {
+      GET: async ({ request }) => {
         if (MUNOWATCH_API_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
           return jsonResponse(
             {
@@ -28,6 +33,18 @@ export const Route = createFileRoute("/api/munowatch/stats")({
             },
             410,
           );
+        }
+
+        try {
+          await assertProviderAccessForCurrentRequest("translated", {
+            request,
+            contextLabel: "/api/munowatch/stats",
+          });
+        } catch (err) {
+          if (err instanceof ProviderAccessDeniedError) {
+            return buildProviderDeniedJsonResponse(err);
+          }
+          throw err;
         }
 
         try {

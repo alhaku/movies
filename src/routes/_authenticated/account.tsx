@@ -1,8 +1,8 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { CalendarClock, CreditCard, Film, Gift, Heart, History, LogOut, MonitorSmartphone, RefreshCw, Ticket, User } from "lucide-react";
+import { ArrowRight, CalendarClock, CreditCard, Film, Gift, Globe2, Heart, History, Languages, LogOut, MonitorSmartphone, RefreshCw, Settings, Ticket, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
@@ -25,7 +25,13 @@ import { PremiumCrown } from "@/components/ms/Premium";
 import { PromoRedeemForm } from "@/components/ms/PromoRedeemForm";
 import { ReferAndEarnPanel } from "@/components/ms/ReferAndEarnPanel";
 import { MyDevicesPanel } from "@/components/ms/MyDevicesPanel";
-import { useSubscription } from "@/hooks/use-auth";
+import { CataloguePreferenceCards } from "@/components/ms/CatalogueSelectionScreen";
+import { useAuth, useSubscription } from "@/hooks/use-auth";
+import {
+  CATALOGUE_PROVIDERS,
+  PROVIDER_SCOPED_QUERY_KEYS,
+  type ContentPreference,
+} from "@/lib/content-preference";
 import { withAuthTimeout } from "@/lib/auth-guard";
 import {
   AlertDialog,
@@ -46,7 +52,7 @@ import { MovieCard } from "@/components/ms/MovieCard";
 import { PasswordInput } from "@/components/ms/PasswordInput";
 import { Spinner } from "@/components/ms/PageHeader";
 
-const VALID_ACCOUNT_TABS = ["continue", "watchlist", "history", "payments", "referrals", "devices", "profile"] as const;
+const VALID_ACCOUNT_TABS = ["continue", "watchlist", "history", "payments", "referrals", "devices", "settings", "profile"] as const;
 
 export const Route = createFileRoute("/_authenticated/account")({
   validateSearch: (s: Record<string, unknown>): { tab?: string | undefined } => {
@@ -66,7 +72,10 @@ function Account() {
   const { userId } = Route.useRouteContext();
   const search = Route.useSearch();
   const navigate = useNavigate();
+  const router = useRouter();
   const qc = useQueryClient();
+  const { contentPreference, setContentPreference } = useAuth();
+  const [switchingPreference, setSwitchingPreference] = useState<ContentPreference | null>(null);
   const { data: sub } = useSubscription();
   const fetchPromoStatus = useServerFn(getMyPromoStatusFn);
   const promoStatusQuery = useQuery({
@@ -260,6 +269,23 @@ function Account() {
     }
   }
 
+  async function handleSwitchCatalogue(nextPref: ContentPreference) {
+    if (switchingPreference || nextPref === contentPreference) return;
+    setSwitchingPreference(nextPref);
+    try {
+      const ok = await setContentPreference(nextPref);
+      if (ok) {
+        const provider = CATALOGUE_PROVIDERS[nextPref];
+        await router.invalidate();
+        toast.success(
+          `Switched to ${provider.title} (${provider.providerName}). Your catalogue, search, and playback are updated.`,
+        );
+      }
+    } finally {
+      setSwitchingPreference(null);
+    }
+  }
+
   async function logout() {
     try {
       const deviceId = await getOrCreateWebDeviceId();
@@ -278,11 +304,13 @@ function Account() {
       "promo-status",
       "viewing-access",
       "is-admin",
+      "content-preference",
       "stream",
       "stream-ep",
       "series-history",
       "my-devices",
       "my-referral-summary",
+      ...PROVIDER_SCOPED_QUERY_KEYS,
     ]);
     qc.removeQueries({
       predicate: (q) => Array.isArray(q.queryKey) && typeof q.queryKey[0] === "string" && userKeys.has(q.queryKey[0]),
@@ -488,6 +516,33 @@ function Account() {
           <p className="mt-2 truncate">{profile.data?.email}</p>
           <p className="text-sm text-muted-foreground">{profile.data?.phone || "No phone added"}</p>
           <p className="mt-2 text-xs text-muted-foreground">Member since {profile.data && formatDate(profile.data.created_at)}</p>
+          {contentPreference && (
+            <div className="mt-4 border-t border-border/80 pt-3">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                Active Catalogue
+              </p>
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                  {contentPreference === "translated" ? (
+                    <Languages className="size-4 text-primary" />
+                  ) : (
+                    <Globe2 className="size-4 text-primary" />
+                  )}
+                  {CATALOGUE_PROVIDERS[contentPreference].title}
+                </span>
+                <Link
+                  to="/account"
+                  search={{ tab: "settings" }}
+                  className="text-xs font-semibold text-primary hover:underline"
+                >
+                  Change
+                </Link>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {CATALOGUE_PROVIDERS[contentPreference].providerLine}
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -499,6 +554,7 @@ function Account() {
           <TabsTrigger value="payments" className="min-h-[40px] shrink-0"><CreditCard className="mr-1.5 size-4" />Payments</TabsTrigger>
           <TabsTrigger value="referrals" className="min-h-[40px] shrink-0"><Gift className="mr-1.5 size-4" />Refer &amp; Earn</TabsTrigger>
           <TabsTrigger value="devices" className="min-h-[40px] shrink-0"><MonitorSmartphone className="mr-1.5 size-4" />My Devices</TabsTrigger>
+          <TabsTrigger value="settings" className="min-h-[40px] shrink-0"><Settings className="mr-1.5 size-4" />Settings</TabsTrigger>
           <TabsTrigger value="profile" className="min-h-[40px] shrink-0"><User className="mr-1.5 size-4" />Profile</TabsTrigger>
         </TabsList>
 
@@ -635,6 +691,33 @@ function Account() {
 
         <TabsContent value="devices">
           <MyDevicesPanel onCurrentDeviceRemoved={() => { void logout(); }} />
+        </TabsContent>
+
+        <TabsContent value="settings">
+          <div className="space-y-5 rounded-2xl border border-border bg-surface p-4 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-2xl tracking-wide sm:text-3xl">
+                  Catalogue Preference
+                </h2>
+                <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+                  Choose which MovieStream catalogue powers your home screen, search, categories, recommendations, and playback. Switching updates immediately without logging you out.
+                </p>
+              </div>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/">
+                  Open Home <ArrowRight className="ml-1.5 size-4" />
+                </Link>
+              </Button>
+            </div>
+
+            <CataloguePreferenceCards
+              compact
+              selected={contentPreference}
+              busyPreference={switchingPreference}
+              onSelect={handleSwitchCatalogue}
+            />
+          </div>
         </TabsContent>
 
         <TabsContent value="profile">

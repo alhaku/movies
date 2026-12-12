@@ -25,6 +25,8 @@ import {
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
+import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
+import { useAuth } from "@/hooks/use-auth";
 
 type WatchTitleSearch = {
   type?: "movie" | "tv" | undefined;
@@ -60,27 +62,39 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
     episode: search.type === "tv" ? search.episode ?? 1 : undefined,
   }),
   loader: ({ context, params, deps }) => {
+    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
+    if (prefEntries.some(([, val]) => val === "translated")) return;
     preconnectKnownAxisCdn();
-    void context.queryClient.prefetchQuery({
-      queryKey: ["axis-stream", params.detailPath, deps.type, deps.season ?? 0, deps.episode ?? 0, 0],
-      staleTime: 10_000,
-      gcTime: 15_000,
-      queryFn: () =>
-        getAxisPlaybackStreamFn({
-          data: {
-            detailPath: params.detailPath,
-            type: deps.type,
-            ...(deps.type === "tv" ? { season: deps.season, episode: deps.episode } : {}),
-            forceRefresh: false,
-          },
-        }),
-    });
+    void context.queryClient
+      .prefetchQuery({
+        queryKey: ["axis-stream", params.detailPath, deps.type, deps.season ?? 0, deps.episode ?? 0, 0],
+        staleTime: 10_000,
+        gcTime: 15_000,
+        queryFn: () =>
+          getAxisPlaybackStreamFn({
+            data: {
+              detailPath: params.detailPath,
+              type: deps.type,
+              ...(deps.type === "tv" ? { season: deps.season, episode: deps.episode } : {}),
+              forceRefresh: false,
+            },
+          }),
+      })
+      .catch(() => null);
   },
   head: () => ({
     meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }],
   }),
-  component: WatchAxisTitlePage,
+  component: WatchAxisTitleGuard,
 });
+
+function WatchAxisTitleGuard() {
+  const { user, contentPreference } = useAuth();
+  if (user && contentPreference === "translated") {
+    return <ProviderRestrictedNotice required="non_translated" />;
+  }
+  return <WatchAxisTitlePage />;
+}
 
 function buildDownloadFilename(
   title: string,

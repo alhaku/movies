@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import {
   Calendar,
   Clapperboard,
@@ -16,6 +17,9 @@ import {
 } from "lucide-react";
 import { quickSearchQuery, type QuickSearchItem, type QuickSearchShortcut } from "@/lib/catalog";
 import { buildImageCandidateUrls, buildPosterFallbackUrl } from "@/lib/cdn";
+import { fetchAxisSearchFn, type AxisSubject } from "@/lib/yocinema-axis.functions";
+import { extractAxisYear } from "@/components/ms/AxisCatalog";
+import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -52,7 +56,33 @@ function SuggestionThumb({ item }: { item: QuickSearchItem }) {
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setIdx((n) => n + 1)}
-      className="h-12 w-8 shrink-0 rounded object-cover bg-muted"
+      className="h-12 w-8 shrink-0 rounded bg-muted object-cover"
+    />
+  );
+}
+
+function AxisSuggestionThumb({ item }: { item: AxisSubject }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [item.subjectId, item.cover]);
+
+  if (!item.cover || failed) {
+    return (
+      <div className="flex h-12 w-8 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground/60">
+        <Film className="size-4" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={item.cover}
+      alt={item.title}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-12 w-8 shrink-0 rounded bg-muted object-cover"
     />
   );
 }
@@ -73,6 +103,10 @@ function ShortcutIcon({ kind }: { kind: QuickSearchShortcut["kind"] }) {
 
 export function GlobalSearchBar() {
   const navigate = useNavigate();
+  const { user, contentPreference } = useAuth();
+  const isNonTranslated = Boolean(user && contentPreference === "non_translated");
+  const fetchAxisSearch = useServerFn(fetchAxisSearchFn);
+
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -87,9 +121,9 @@ export function GlobalSearchBar() {
       setDebouncedQuery("");
       return;
     }
-    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 120);
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), isNonTranslated ? 220 : 120);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, isNonTranslated]);
 
   // Close dropdown on outside click or Escape
   useEffect(() => {
@@ -140,10 +174,24 @@ export function GlobalSearchBar() {
     return () => window.clearTimeout(timer);
   }, [mobileOpen]);
 
-  const { data, isFetching } = useQuery({
+  // SoftWatch quick search (ONLY for translated preference or unauthenticated visitors)
+  const translatedQuery = useQuery({
     ...quickSearchQuery(debouncedQuery),
+    enabled: !isNonTranslated && debouncedQuery.length >= 1,
     placeholderData: keepPreviousData,
   });
+
+  // YOCINEMA quick search (ONLY for non_translated preference — covers international & Nigerian titles)
+  const axisQuery = useQuery({
+    queryKey: ["axis-search", "quick", debouncedQuery],
+    enabled: isNonTranslated && debouncedQuery.length >= 1,
+    staleTime: 1000 * 60 * 3,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+    queryFn: () => fetchAxisSearch({ data: { q: debouncedQuery, limit: 10, feedMode: "any" } }),
+  });
+
+  const isFetching = isNonTranslated ? axisQuery.isFetching : translatedQuery.isFetching;
 
   const submitSearch = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -158,8 +206,100 @@ export function GlobalSearchBar() {
     setMobileOpen(false);
   };
 
-  const renderDropdown = () => {
+  const placeholderText = isNonTranslated
+    ? "Search movies, series, anime, Nollywood…"
+    : "Search movies, series, genre, VJ, year…";
+
+  const renderNonTranslatedDropdown = () => {
     if (!debouncedQuery) return null;
+    const res = axisQuery.data;
+    const items: AxisSubject[] = res && res.ok ? res.results : [];
+    const totalMatches = res && res.ok ? res.total : 0;
+
+    return (
+      <div className="mt-2 overflow-hidden rounded-xl border border-border bg-background/98 shadow-2xl">
+        {axisQuery.isFetching && items.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" />
+            <span>Searching YOCINEMA movies &amp; series…</span>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="px-4 py-5 text-center text-xs text-muted-foreground">
+            No matches for &ldquo;{debouncedQuery}&rdquo;. Try another title or keyword.
+          </div>
+        ) : (
+          <div className="max-h-[60vh] divide-y divide-border/50 overflow-y-auto">
+            {items.map((item) => {
+              const year = extractAxisYear(item.releaseDate);
+              const ratingNum = Number(item.imdbRating);
+              return (
+                <Link
+                  key={`${item.subjectId}-${item.detailPath}`}
+                  to="/title/$detailPath"
+                  params={{ detailPath: item.detailPath }}
+                  onClick={handleSelectItem}
+                  className="flex items-center gap-3 px-3 py-2 transition-colors hover:bg-surface"
+                >
+                  <AxisSuggestionThumb item={item} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {item.title}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
+                          item.type === "tv"
+                            ? "bg-primary/20 text-primary"
+                            : "bg-muted text-muted-foreground",
+                        )}
+                      >
+                        {item.type === "tv" ? (
+                          <>
+                            <Tv className="size-2.5" /> Series
+                          </>
+                        ) : (
+                          <>
+                            <Clapperboard className="size-2.5" /> Movie
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                      {year && <span>{year}</span>}
+                      {ratingNum > 0 && (
+                        <span className="inline-flex items-center gap-0.5">
+                          <Star className="size-2.5 fill-gold text-gold" />
+                          {ratingNum.toFixed(1)}
+                        </span>
+                      )}
+                      {item.country && <span>{item.country}</span>}
+                      {item.genre && <span className="truncate">{item.genre}</span>}
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => submitSearch()}
+          className="flex w-full items-center justify-between border-t border-border bg-surface/80 px-3 py-2.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface"
+        >
+          <span className="truncate">See all results for &ldquo;{debouncedQuery}&rdquo;</span>
+          <span className="ml-2 shrink-0 text-muted-foreground">
+            {totalMatches > 0 ? `${totalMatches} found` : "Open search →"}
+          </span>
+        </button>
+      </div>
+    );
+  };
+
+  const renderTranslatedDropdown = () => {
+    if (!debouncedQuery) return null;
+    const data = translatedQuery.data;
     const items = data?.items ?? [];
     const shortcuts = data?.shortcuts ?? [];
     const totalMatches = data?.totalMatches ?? 0;
@@ -189,7 +329,7 @@ export function GlobalSearchBar() {
           </div>
         )}
 
-        {isFetching && items.length === 0 ? (
+        {translatedQuery.isFetching && items.length === 0 ? (
           <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin text-primary" />
             <span>Searching movies &amp; series…</span>
@@ -256,9 +396,7 @@ export function GlobalSearchBar() {
           onClick={() => submitSearch()}
           className="flex w-full items-center justify-between border-t border-border bg-surface/80 px-3 py-2.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface"
         >
-          <span className="truncate">
-            See all results for &ldquo;{debouncedQuery}&rdquo;
-          </span>
+          <span className="truncate">See all results for &ldquo;{debouncedQuery}&rdquo;</span>
           <span className="ml-2 shrink-0 text-muted-foreground">
             {totalMatches > 0 ? `${totalMatches} found` : "Open search →"}
           </span>
@@ -266,6 +404,9 @@ export function GlobalSearchBar() {
       </div>
     );
   };
+
+  const renderDropdown = () =>
+    isNonTranslated ? renderNonTranslatedDropdown() : renderTranslatedDropdown();
 
   return (
     <div ref={containerRef} className="relative flex items-center">
@@ -292,8 +433,8 @@ export function GlobalSearchBar() {
             setQuery(e.target.value);
             setOpen(true);
           }}
-          placeholder="Search movies, series, genre, VJ, year…"
-          aria-label="Search movies and series by title, genre, VJ, or year"
+          placeholder={placeholderText}
+          aria-label="Search movies and series"
           autoComplete="off"
           data-lpignore="true"
           data-1p-ignore="true"
@@ -359,7 +500,7 @@ export function GlobalSearchBar() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search movies, series, genre, VJ, year…"
+              placeholder={placeholderText}
               aria-label="Search movies and series"
               autoComplete="off"
               data-lpignore="true"

@@ -1,16 +1,20 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, type ComponentType } from "react";
 import {
   Clapperboard,
+  Film,
+  FolderTree,
   Gift,
-  Globe,
+  Globe2,
   Home,
+  Languages,
   LayoutDashboard,
   ListVideo,
   LogOut,
   Menu,
   MonitorSmartphone,
   Search,
+  Settings,
   Shield,
   Tags,
   Trophy,
@@ -36,26 +40,69 @@ import { supabase } from "@/integrations/supabase/client";
 import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
 import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import { withAuthTimeout } from "@/lib/auth-guard";
+import {
+  CATALOGUE_PROVIDERS,
+  PROVIDER_SCOPED_QUERY_KEYS,
+} from "@/lib/content-preference";
 import { cn } from "@/lib/utils";
 
-const NAV = [
-  { to: "/", label: "Home", icon: Home },
-  { to: "/movies", label: "Movies", icon: Clapperboard },
-  { to: "/series", label: "Series", icon: ListVideo },
-  { to: "/originals", label: "Non-Translated", icon: Globe },
-  { to: "/sports", label: "Sports", icon: Trophy },
-  { to: "/plans", label: "Plans", icon: Tags },
-] as const;
+type NavItem = {
+  key: string;
+  to: string;
+  search?: Record<string, string>;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  exact?: boolean;
+};
+
+const TRANSLATED_NAV: NavItem[] = [
+  { key: "home", to: "/", label: "Home", icon: Home, exact: true },
+  { key: "movies", to: "/movies", label: "Movies", icon: Clapperboard },
+  { key: "series", to: "/series", label: "Series", icon: ListVideo },
+  { key: "categories", to: "/categories", label: "Categories", icon: FolderTree },
+  { key: "plans", to: "/plans", label: "Plans", icon: Tags },
+];
+
+const NON_TRANSLATED_NAV: NavItem[] = [
+  { key: "home", to: "/", label: "Home", icon: Home, exact: true },
+  {
+    key: "movies",
+    to: "/originals",
+    search: { view: "browse", type: "movie" },
+    label: "Movies",
+    icon: Clapperboard,
+  },
+  {
+    key: "series",
+    to: "/originals",
+    search: { view: "browse", type: "tv" },
+    label: "Series",
+    icon: ListVideo,
+  },
+  { key: "nollywood", to: "/nollywood", label: "Nollywood", icon: Film },
+  { key: "sports", to: "/sports", label: "Sports", icon: Trophy },
+  { key: "plans", to: "/plans", label: "Plans", icon: Tags },
+];
 
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, contentPreference } = useAuth();
   const premium = usePremium();
   const [menuOpen, setMenuOpen] = useState(false);
   const close = () => setMenuOpen(false);
   const navigate = useNavigate();
   const qc = useQueryClient();
   const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
+
+  const navItems = useMemo<NavItem[]>(() => {
+    if (user && contentPreference === "non_translated") {
+      return NON_TRANSLATED_NAV;
+    }
+    return TRANSLATED_NAV;
+  }, [user, contentPreference]);
+
+  const activeProviderMeta =
+    user && contentPreference ? CATALOGUE_PROVIDERS[contentPreference] : null;
 
   useEffect(() => {
     const on = () => {
@@ -85,11 +132,13 @@ export function SiteHeader() {
       "promo-status",
       "viewing-access",
       "is-admin",
+      "content-preference",
       "stream",
       "stream-ep",
       "series-history",
       "my-devices",
       "my-referral-summary",
+      ...PROVIDER_SCOPED_QUERY_KEYS,
     ]);
     qc.removeQueries({
       predicate: (q) =>
@@ -111,11 +160,12 @@ export function SiteHeader() {
       <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-2 px-3 sm:gap-4 sm:px-4 md:px-8 lg:gap-6">
         <Logo className="shrink-0" />
         <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
-          {NAV.map((n) => (
+          {navItems.map((n) => (
             <Link
-              key={n.to}
+              key={n.key}
               to={n.to}
-              activeOptions={{ exact: n.to === "/", includeSearch: false }}
+              {...(n.search ? { search: n.search } : {})}
+              activeOptions={{ exact: Boolean(n.exact), includeSearch: Boolean(n.search) }}
               className="rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
               activeProps={{ className: "text-foreground font-semibold" }}
             >
@@ -138,14 +188,33 @@ export function SiteHeader() {
                   {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuLabel className="flex items-center gap-1.5 truncate">
-                  {premium && <PremiumCrown />}
-                  <span className="truncate">{user.email}</span>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuLabel className="space-y-1">
+                  <div className="flex items-center gap-1.5 truncate">
+                    {premium && <PremiumCrown />}
+                    <span className="truncate">{user.email}</span>
+                  </div>
+                  {activeProviderMeta && (
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                      {contentPreference === "translated" ? (
+                        <Languages className="size-3 shrink-0" />
+                      ) : (
+                        <Globe2 className="size-3 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {activeProviderMeta.shortLabel} · {activeProviderMeta.providerName}
+                      </span>
+                    </div>
+                  )}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => navigate({ to: "/account" })}>
                   <LayoutDashboard className="mr-2 size-4" /> My account
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => navigate({ to: "/account", search: { tab: "settings" } })}
+                >
+                  <Settings className="mr-2 size-4 text-primary" /> Catalogue Settings
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => navigate({ to: "/account", search: { tab: "referrals" } })}
@@ -196,17 +265,30 @@ export function SiteHeader() {
                     <span className="truncate">{user.email}</span>
                   </p>
                 )}
+                {activeProviderMeta && (
+                  <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                    {contentPreference === "translated" ? (
+                      <Languages className="size-3 shrink-0" />
+                    ) : (
+                      <Globe2 className="size-3 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {activeProviderMeta.title} ({activeProviderMeta.providerName})
+                    </span>
+                  </p>
+                )}
               </div>
               <nav
                 className="flex flex-1 flex-col gap-1 overflow-y-auto"
                 aria-label="Mobile navigation"
               >
-                {NAV.map((n) => (
+                {navItems.map((n) => (
                   <Link
                     onClick={close}
-                    key={n.to}
+                    key={n.key}
                     to={n.to}
-                    activeOptions={{ exact: n.to === "/", includeSearch: false }}
+                    {...(n.search ? { search: n.search } : {})}
+                    activeOptions={{ exact: Boolean(n.exact), includeSearch: Boolean(n.search) }}
                     className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     activeProps={{ className: "bg-accent text-foreground font-semibold" }}
                   >
@@ -235,6 +317,15 @@ export function SiteHeader() {
                     >
                       <LayoutDashboard className="size-4 shrink-0" />
                       My account
+                    </Link>
+                    <Link
+                      onClick={close}
+                      to="/account"
+                      search={{ tab: "settings" }}
+                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <Settings className="size-4 shrink-0 text-primary" />
+                      Catalogue Settings
                     </Link>
                     <Link
                       onClick={close}

@@ -62,7 +62,18 @@ const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
       request?.headers?.get("x-tsr-serverfn") === "true" || url.includes("/_serverFn");
     if (isServerFn) {
       const msg = error instanceof Error ? error.message : "Server function failed";
-      const status = msg.startsWith("Unauthorized") ? 401 : msg === "Forbidden" ? 403 : 500;
+      const explicitStatus =
+        error && typeof error === "object" && "status" in error && typeof error.status === "number"
+          ? error.status
+          : null;
+      const status =
+        explicitStatus === 403
+          ? 403
+          : msg.startsWith("Unauthorized")
+            ? 401
+            : msg === "Forbidden"
+              ? 403
+              : 500;
       return new Response(msg, {
         status,
         headers: { "content-type": "text/plain; charset=utf-8" },

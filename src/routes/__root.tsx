@@ -21,6 +21,7 @@ import { WhatsAppCommunityPopup } from "@/components/ms/WhatsAppCommunityPopup";
 import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
+import { isCatalogueSelectionExemptPath } from "@/lib/content-preference";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
 
@@ -286,6 +287,7 @@ const USER_SCOPED_QUERY_KEYS = new Set([
   "watchlist-has",
   "promo-status",
   "is-admin",
+  "content-preference",
   "stream",
   "stream-ep",
   "series-history",
@@ -303,6 +305,27 @@ function isClientMaintenanceExemptPath(pathname: string): boolean {
     pathname === "/admin" ||
     pathname.startsWith("/admin/")
   );
+}
+
+function CataloguePreferenceGuard({ pathname }: { pathname: string }) {
+  const router = useRouter();
+  const { user, loading, contentPreference, contentPreferenceLoading } = useAuth();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (typeof process !== "undefined" && process.env["VITEST"]) return;
+    if (loading || !user || contentPreferenceLoading) return;
+    if (contentPreference !== null) return;
+    if (isCatalogueSelectionExemptPath(pathname)) return;
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    void router.navigate({
+      to: "/choose-catalogue",
+      search: currentHref && currentHref !== "/" ? { redirect: currentHref } : {},
+      replace: true,
+    });
+  }, [user, loading, contentPreference, contentPreferenceLoading, pathname, router]);
+
+  return null;
 }
 
 function MaintenanceWatcher({ pathname }: { pathname: string }) {
@@ -388,8 +411,11 @@ function RootComponent() {
 
   const isMaintenanceRoute =
     pathname === "/maintenance" || pathname.startsWith("/maintenance/");
+  const isChooseCatalogueRoute =
+    pathname === "/choose-catalogue" || pathname.startsWith("/choose-catalogue/");
   const bare =
     isMaintenanceRoute ||
+    isChooseCatalogueRoute ||
     (hydrated && (pathname.startsWith("/watch") || pathname.startsWith("/admin")));
 
   useEffect(() => {
@@ -435,14 +461,15 @@ function RootComponent() {
       <AuthProvider>
         <NavigationProgressBar />
         <MaintenanceWatcher pathname={pathname} />
+        <CataloguePreferenceGuard pathname={pathname} />
         {!bare && <SiteHeader />}
         <main className="min-h-screen w-full overflow-x-clip">
           {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
           <Outlet />
         </main>
         {!bare && <SiteFooter />}
-        {!isMaintenanceRoute && <WhatsAppCommunityPopup />}
-        {!isMaintenanceRoute && <PromoWelcomePopup />}
+        {!isMaintenanceRoute && !isChooseCatalogueRoute && <WhatsAppCommunityPopup />}
+        {!isMaintenanceRoute && !isChooseCatalogueRoute && <PromoWelcomePopup />}
         <Toaster richColors position="top-center" />
       </AuthProvider>
     </QueryClientProvider>

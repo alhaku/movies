@@ -1,6 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { checkFreePreviewPlaybackAllowed, verifyActiveSubscription } from "@/lib/access.server";
 import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catalog";
+import {
+  assertProviderAccessForUserId,
+  buildProviderDeniedJsonResponse,
+  isProviderAccessDeniedError,
+} from "@/lib/content-preference.server";
 import { isAbortError } from "@/lib/error-capture";
 import {
   boundMunowatchProxyRange,
@@ -198,6 +203,17 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     );
   }
   const payload = verified.payload;
+
+  try {
+    await assertProviderAccessForUserId(payload.userId, "translated", {
+      requireChosen: true,
+      request,
+      contextLabel: "api.munowatch.play",
+    });
+  } catch (err) {
+    if (isProviderAccessDeniedError(err)) return buildProviderDeniedJsonResponse(err);
+    throw err;
+  }
 
   if (payload.isFreePreview) {
     const previewAllowed = await verifyCachedFreePreviewAllowed(payload.userId);

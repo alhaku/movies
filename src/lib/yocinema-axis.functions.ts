@@ -128,6 +128,11 @@ function toSafeError(err: unknown): { message: string; status: number } {
   };
 }
 
+async function assertNonTranslatedAccess(contextLabel: string): Promise<void> {
+  const { assertProviderAccessForCurrentRequest } = await import("./content-preference.server");
+  await assertProviderAccessForCurrentRequest("non_translated", { contextLabel });
+}
+
 export const fetchAxisHomeFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ ok: true; data: AxisHomeResponse } | { ok: false; error: string; status: number }> => {
     if (HIDE_AXIS_MOVIES) {
@@ -137,6 +142,7 @@ export const fetchAxisHomeFn = createServerFn({ method: "GET" }).handler(
       };
     }
     try {
+      await assertNonTranslatedAccess("fetchAxisHomeFn");
       const axis = await import("./yocinema-axis.server");
       const data = await axis.getAxisHome();
       return { ok: true, data };
@@ -156,6 +162,7 @@ export const fetchAxisFiltersFn = createServerFn({ method: "GET" }).handler(
       };
     }
     try {
+      await assertNonTranslatedAccess("fetchAxisFiltersFn");
       const axis = await import("./yocinema-axis.server");
       const data = await axis.getAxisFilters();
       return { ok: true, data };
@@ -179,6 +186,7 @@ export const fetchAxisTrendingFn = createServerFn({ method: "POST" })
       return { ok: true, items: [] };
     }
     try {
+      await assertNonTranslatedAccess("fetchAxisTrendingFn");
       const axis = await import("./yocinema-axis.server");
       const countryFilter = data.feedMode === "nigeria" ? "Nigeria" : null;
       const items = await axis.getAxisTrending(data.limit ?? 30, countryFilter);
@@ -219,6 +227,7 @@ export const fetchAxisBrowseFn = createServerFn({ method: "POST" })
         };
       }
       try {
+        await assertNonTranslatedAccess("fetchAxisBrowseFn");
         const axis = await import("./yocinema-axis.server");
         const res = await axis.browseAxis(data);
         return { ok: true, data: res };
@@ -248,6 +257,7 @@ export const fetchAxisSearchFn = createServerFn({ method: "POST" })
         return { ok: true, query: data.q, count: 0, total: 0, results: [] };
       }
       try {
+        await assertNonTranslatedAccess("fetchAxisSearchFn");
         const axis = await import("./yocinema-axis.server");
         const res = await axis.searchAxis(data);
         return { ok: true, ...res };
@@ -270,6 +280,7 @@ export const fetchAxisSuggestFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<{ ok: true; suggestions: AxisSearchSuggestion[] }> => {
     if (HIDE_AXIS_MOVIES) return { ok: true, suggestions: [] };
     try {
+      await assertNonTranslatedAccess("fetchAxisSuggestFn");
       const axis = await import("./yocinema-axis.server");
       const suggestions = await axis.suggestAxis(data.q, data.limit ?? 10);
       return { ok: true, suggestions };
@@ -304,6 +315,7 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
         };
       }
       try {
+        await assertNonTranslatedAccess("fetchAxisTitleDetailsFn");
         const axis = await import("./yocinema-axis.server");
         const details = await axis.getAxisDetails(data.detailPath);
         const isTv = details.type === "tv";
@@ -357,6 +369,7 @@ export const warmAxisStreamFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<{ ok: boolean; preconnectOrigin: string | null }> => {
     if (HIDE_AXIS_MOVIES) return { ok: false, preconnectOrigin: null };
     try {
+      await assertNonTranslatedAccess("warmAxisStreamFn");
       const axis = await import("./yocinema-axis.server");
       const stream = await axis.getAxisStream({
         detailPath: data.detailPath,
@@ -401,6 +414,21 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         ok: false,
         reason: "not-available",
         message: "This title is not currently available.",
+      };
+    }
+    try {
+      const { assertProviderAccessForUserId } = await import("./content-preference.server");
+      await assertProviderAccessForUserId(context.userId, "non_translated", {
+        requireChosen: true,
+        contextLabel: "getAxisPlaybackStreamFn",
+      });
+    } catch (err) {
+      const e = toSafeError(err);
+      return {
+        ok: false,
+        reason: "provider-error",
+        message: e.message,
+        status: e.status,
       };
     }
     const streamStartedAt = Date.now();
@@ -502,9 +530,14 @@ const captionsInput = z
 export const getAxisCaptionsFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => captionsInput.parse(d))
-  .handler(async ({ data }): Promise<{ ok: true; captions: AxisClientCaption[] }> => {
+  .handler(async ({ data, context }): Promise<{ ok: true; captions: AxisClientCaption[] }> => {
     if (HIDE_AXIS_MOVIES) return { ok: true, captions: [] };
     try {
+      const { assertProviderAccessForUserId } = await import("./content-preference.server");
+      await assertProviderAccessForUserId(context.userId, "non_translated", {
+        requireChosen: true,
+        contextLabel: "getAxisCaptionsFn",
+      });
       const axis = await import("./yocinema-axis.server");
       const res = await axis.getAxisCaptions(data);
       return {
@@ -540,6 +573,7 @@ export const fetchAxisSportsFeedFn = createServerFn({ method: "POST" })
   .handler(
     async ({ data }): Promise<AxisSportsFeedResult | { ok: false; error: string; status: number }> => {
       try {
+        await assertNonTranslatedAccess("fetchAxisSportsFeedFn");
         const axis = await import("./yocinema-axis.server");
         const [leaguesRes, liveRes, scheduleRes, mediaRes] = await Promise.allSettled([
           axis.getAxisSportsLeagues(),
@@ -613,6 +647,7 @@ export const fetchAxisSportsEventPublicFn = createServerFn({ method: "POST" })
       { ok: true; match: AxisSportsMatch } | { ok: false; error: string; status: number }
     > => {
       try {
+        await assertNonTranslatedAccess("fetchAxisSportsEventPublicFn");
         const axis = await import("./yocinema-axis.server");
         const match = await axis.getAxisSportsEvent(data.matchId);
         if (!match) {
@@ -640,6 +675,21 @@ export const getAxisSportsLivePlaybackFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => sportsEventInput.parse(d))
   .handler(async ({ data, context }): Promise<AxisSportsLivePlaybackResult> => {
+    try {
+      const { assertProviderAccessForUserId } = await import("./content-preference.server");
+      await assertProviderAccessForUserId(context.userId, "non_translated", {
+        requireChosen: true,
+        contextLabel: "getAxisSportsLivePlaybackFn",
+      });
+    } catch (err) {
+      const e = toSafeError(err);
+      return {
+        ok: false,
+        reason: "provider-error",
+        message: e.message,
+        status: e.status,
+      };
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { verifyActiveSubscription, getRemainingPreviewSeconds } = await import("./access.server");
 

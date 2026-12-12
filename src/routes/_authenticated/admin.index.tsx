@@ -3,8 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { lazy, memo, Suspense } from "react";
 import {
+  CheckCircle2,
   DollarSign,
   Globe,
+  Globe2,
+  Languages,
   Radio,
   RefreshCw,
   Shield,
@@ -167,6 +170,28 @@ function Overview() {
         <Stat label="Active subscribers" value={data.active} icon={UserCheck} />
         <Stat label="Expired subscriptions" value={data.expired} icon={UserX} />
         <Stat label="Total revenue" value={formatUGX(data.revenue)} icon={DollarSign} />
+      </div>
+      <div className="space-y-3">
+        <h2 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+          Catalogue Preferences
+        </h2>
+        <div className="grid gap-3 sm:grid-cols-3 sm:gap-4">
+          <Stat
+            label="Total translated users (SoftWatch)"
+            value={data.cataloguePreferences?.translatedUsers ?? 0}
+            icon={Languages}
+          />
+          <Stat
+            label="Total non-translated users (YOCINEMA)"
+            value={data.cataloguePreferences?.nonTranslatedUsers ?? 0}
+            icon={Globe2}
+          />
+          <Stat
+            label="Users with catalogue preferences"
+            value={data.cataloguePreferences?.usersWithPreference ?? 0}
+            icon={CheckCircle2}
+          />
+        </div>
       </div>
       <Suspense fallback={<ChartsSkeleton />}>
         <AdminOverviewCharts days={data.days} topMovies={data.top} />

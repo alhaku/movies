@@ -23,14 +23,23 @@ import {
   getAxisSportsLivePlaybackFn,
   type AxisSportsClip,
 } from "@/lib/yocinema-axis.functions";
+import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/sports/$matchId")({
   head: () => ({
     meta: [{ title: "Match Center — MovieStream Sports" }],
   }),
-  component: SportsMatchPage,
+  component: SportsMatchGuard,
 });
+
+function SportsMatchGuard() {
+  const { user, contentPreference } = useAuth();
+  if (user && contentPreference === "translated") {
+    return <ProviderRestrictedNotice required="non_translated" />;
+  }
+  return <SportsMatchPage />;
+}
 
 function formatKickoff(iso: string): string {
   if (!iso) return "";

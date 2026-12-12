@@ -21,7 +21,9 @@ import {
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
+import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
+import { useAuth } from "@/hooks/use-auth";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
 
 const episodeDetailQuery = (id: string) =>
@@ -35,18 +37,30 @@ const episodeDetailQuery = (id: string) =>
 
 export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
   loader: ({ context, params }) => {
+    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
+    if (prefEntries.some(([, val]) => val === "non_translated")) return;
     preconnectKnownVideoCdn();
-    void context.queryClient.prefetchQuery(episodeDetailQuery(params.id));
-    void context.queryClient.prefetchQuery({
-      queryKey: ["stream-ep", params.id, 0],
-      staleTime: 120_000,
-      gcTime: 180_000,
-      queryFn: () => getStream({ data: { episodeId: params.id } }),
-    });
+    void context.queryClient.prefetchQuery(episodeDetailQuery(params.id)).catch(() => null);
+    void context.queryClient
+      .prefetchQuery({
+        queryKey: ["stream-ep", params.id, 0],
+        staleTime: 120_000,
+        gcTime: 180_000,
+        queryFn: () => getStream({ data: { episodeId: params.id } }),
+      })
+      .catch(() => null);
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
-  component: WatchEpisode,
+  component: WatchEpisodeGuard,
 });
+
+function WatchEpisodeGuard() {
+  const { user, contentPreference } = useAuth();
+  if (user && contentPreference === "non_translated") {
+    return <ProviderRestrictedNotice required="translated" />;
+  }
+  return <WatchEpisode />;
+}
 
 function WatchEpisode() {
   const { id } = Route.useParams();

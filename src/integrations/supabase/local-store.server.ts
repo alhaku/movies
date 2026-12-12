@@ -966,6 +966,7 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
       phone: String(meta["phone"] ?? ""),
       email,
       avatar_url: null,
+      content_preference: null,
       created_at: now,
       updated_at: now,
     });

@@ -7,6 +7,11 @@ import {
 } from "@/lib/download.server";
 import { resolveMobileBearerUser } from "@/lib/mobile-auth.server";
 import { logSecurityEvent } from "@/lib/security-log.server";
+import {
+  assertProviderAccessForUserId,
+  buildProviderDeniedJsonResponse,
+  isProviderAccessDeniedError,
+} from "@/lib/content-preference.server";
 import { StrictUuidSchema } from "@/lib/validation.server";
 
 async function handleDownload(request: Request): Promise<Response> {
@@ -38,6 +43,16 @@ async function handleDownload(request: Request): Promise<Response> {
         JSON.stringify({ error: "Invalid or expired download link. Please tap Download again." }),
         { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
       );
+    }
+    try {
+      await assertProviderAccessForUserId(payload.userId, "translated", {
+        requireChosen: true,
+        request,
+        contextLabel: "api.download.ticket",
+      });
+    } catch (err) {
+      if (isProviderAccessDeniedError(err)) return buildProviderDeniedJsonResponse(err);
+      throw err;
     }
     const target: DownloadTarget = payload.movieId
       ? { movieId: payload.movieId }
@@ -80,6 +95,17 @@ async function handleDownload(request: Request): Promise<Response> {
       status: 400,
       headers: { "content-type": "application/json", "cache-control": "no-store" },
     });
+  }
+
+  try {
+    await assertProviderAccessForUserId(authUser.userId, "translated", {
+      requireChosen: true,
+      request,
+      contextLabel: "api.download.bearer",
+    });
+  } catch (err) {
+    if (isProviderAccessDeniedError(err)) return buildProviderDeniedJsonResponse(err);
+    throw err;
   }
 
   const target: DownloadTarget =

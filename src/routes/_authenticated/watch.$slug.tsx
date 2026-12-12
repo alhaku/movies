@@ -22,30 +22,44 @@ import {
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
+import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
+import { useAuth } from "@/hooks/use-auth";
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
   loader: ({ context, params }) => {
+    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
+    if (prefEntries.some(([, val]) => val === "non_translated")) return;
     preconnectKnownVideoCdn();
-    void context.queryClient.prefetchQuery(movieQuery(params.slug));
+    void context.queryClient.prefetchQuery(movieQuery(params.slug)).catch(() => null);
     const cachedMovie = getMoviePreview(params.slug);
     const verifiedMovieId =
       cachedMovie?.slug === params.slug && cachedMovie.id ? cachedMovie.id : null;
-    void context.queryClient.prefetchQuery({
-      queryKey: ["stream", params.slug, 0],
-      staleTime: 120_000,
-      gcTime: 180_000,
-      queryFn: () =>
-        getStream({
-          data: verifiedMovieId
-            ? { movieId: verifiedMovieId, movieSlug: params.slug }
-            : { movieSlug: params.slug },
-        }),
-    });
+    void context.queryClient
+      .prefetchQuery({
+        queryKey: ["stream", params.slug, 0],
+        staleTime: 120_000,
+        gcTime: 180_000,
+        queryFn: () =>
+          getStream({
+            data: verifiedMovieId
+              ? { movieId: verifiedMovieId, movieSlug: params.slug }
+              : { movieSlug: params.slug },
+          }),
+      })
+      .catch(() => null);
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
-  component: WatchMovie,
+  component: WatchMovieGuard,
 });
+
+function WatchMovieGuard() {
+  const { user, contentPreference } = useAuth();
+  if (user && contentPreference === "non_translated") {
+    return <ProviderRestrictedNotice required="translated" />;
+  }
+  return <WatchMovie />;
+}
 
 function WatchMovie() {
   const { slug } = Route.useParams();

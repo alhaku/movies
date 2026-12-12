@@ -35,6 +35,11 @@ import {
 const ROW_CAP = 14;
 const HOMEPAGE_CATEGORY_ROWS_CAP = 10;
 
+async function assertTranslatedAccess(contextLabel: string): Promise<void> {
+  const { assertProviderAccessForCurrentRequest } = await import("./content-preference.server");
+  await assertProviderAccessForCurrentRequest("translated", { contextLabel });
+}
+
 /** Returns the primary YoCinema API category/genre name used when sorting movies by category. */
 export function getPrimaryYocinemaCategory(movie: Movie): string {
   const first = movie.genres
@@ -618,6 +623,7 @@ function buildFacetsFromItems(items: SearchableFields[]): CatalogFacetSet {
 /** Curated, capped homepage payload grouped by YoCinema API categories (~60-150 slim movies instead of 490+ full rows). */
 export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomepageCatalog> => {
+    await assertTranslatedAccess("fetchHomepageCatalog");
     if (HIDE_ALL_PUBLIC_CATALOG) {
       return {
         featured: null,
@@ -739,6 +745,7 @@ const catalogSearchSchema = paginatedSchema.extend({
 export const fetchCatalogSearch = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => catalogSearchSchema.parse(d ?? {}))
   .handler(async ({ data }): Promise<CatalogSearchResult> => {
+    await assertTranslatedAccess("fetchCatalogSearch");
     const limit = data.limit ?? 24;
     if (HIDE_ALL_PUBLIC_CATALOG) {
       return {
@@ -943,6 +950,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
 export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ q: z.string().min(1).max(120) }).parse(d))
   .handler(async ({ data }): Promise<QuickSearchResult> => {
+    await assertTranslatedAccess("fetchQuickSearchSuggestions");
     if (HIDE_ALL_PUBLIC_CATALOG) return { items: [], shortcuts: [], totalMatches: 0 };
     const { catalogCache } = await import("./cache.server");
     const q = data.q.trim().toLowerCase();
@@ -1136,6 +1144,7 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
 export const fetchPaginatedMovies = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => paginatedSchema.parse(d ?? {}))
   .handler(async ({ data }): Promise<PaginatedMoviesResult> => {
+    await assertTranslatedAccess("fetchPaginatedMovies");
     const limit = data.limit ?? 24;
     if (HIDE_ALL_PUBLIC_CATALOG) {
       return {
@@ -1261,6 +1270,7 @@ export const fetchSimilarMovies = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }): Promise<Movie[]> => {
+    await assertTranslatedAccess("fetchSimilarMovies");
     if (HIDE_ALL_PUBLIC_CATALOG) return [];
     const { catalogCache } = await import("./cache.server");
     const key = `catalog:similar:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.movieId}:${[...data.genreIds].sort().join(",")}:${[...data.yocinemaIds].sort().join(",")}`;
@@ -1291,6 +1301,7 @@ export const fetchSimilarMovies = createServerFn({ method: "POST" })
 /** Pre-aggregated category, genre, VJ, and year counts + cover art across ALL published movies & series. */
 export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
   async (): Promise<CatalogSummary> => {
+    await assertTranslatedAccess("fetchCatalogSummary");
     if (HIDE_ALL_PUBLIC_CATALOG) {
       return { categories: [], genres: [], vjs: [], years: [] };
     }
@@ -1468,12 +1479,16 @@ export const fetchCatalogSummary = createServerFn({ method: "GET" }).handler(
 );
 
 export const fetchCatalogMovies = createServerFn({ method: "GET" }).handler(
-  async (): Promise<Movie[]> => getCachedSlimMovies(),
+  async (): Promise<Movie[]> => {
+    await assertTranslatedAccess("fetchCatalogMovies");
+    return getCachedSlimMovies();
+  },
 );
 
 export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ slug: z.string().min(1) }).parse(d))
   .handler(async ({ data }): Promise<Movie | null> => {
+    await assertTranslatedAccess("fetchCatalogMovieBySlug");
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
     const { catalogCache } = await import("./cache.server");
     return catalogCache.getOrLoad(
@@ -1531,6 +1546,7 @@ export const fetchCatalogCategories = createServerFn({ method: "GET" }).handler(
 });
 
 export const fetchCatalogSeriesList = createServerFn({ method: "GET" }).handler(async () => {
+  await assertTranslatedAccess("fetchCatalogSeriesList");
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
   const cacheKey = `catalog:series:list:v3:${CATALOG_PROVIDER_CACHE_SCOPE}`;
@@ -1584,6 +1600,7 @@ export const fetchCatalogSeriesBySlug = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ slug: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
+    await assertTranslatedAccess("fetchCatalogSeriesBySlug");
     const { catalogCache } = await import("./cache.server");
     const cacheKey = `catalog:series:v3:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`;
     const result = await catalogCache.getOrLoad(
@@ -1604,6 +1621,7 @@ export const fetchCatalogEpisodeById = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ id: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
+    await assertTranslatedAccess("fetchCatalogEpisodeById");
     const { catalogCache } = await import("./cache.server");
     const cacheKey = `catalog:episode:v3:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.id}`;
     const result = await catalogCache.getOrLoad(

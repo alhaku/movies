@@ -4,11 +4,15 @@ import { Calendar, Mic2 } from "lucide-react";
 import { catalogSummaryQuery } from "@/lib/catalog";
 import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { PageHeader } from "@/components/ms/PageHeader";
+import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
+import { useAuth } from "@/hooks/use-auth";
 
 export const Route = createFileRoute("/categories")({
   loader: async ({ context }) => {
     if (typeof window !== "undefined") {
-      void context.queryClient.prefetchQuery(catalogSummaryQuery());
+      const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
+      if (prefEntries.some(([, val]) => val === "non_translated")) return;
+      void context.queryClient.prefetchQuery(catalogSummaryQuery()).catch(() => null);
       return;
     }
     await context.queryClient.ensureQueryData(catalogSummaryQuery()).catch(() => null);
@@ -28,8 +32,16 @@ export const Route = createFileRoute("/categories")({
       },
     ],
   }),
-  component: CategoriesPage,
+  component: CategoriesPageGuard,
 });
+
+function CategoriesPageGuard() {
+  const { user, contentPreference } = useAuth();
+  if (user && contentPreference === "non_translated") {
+    return <ProviderRestrictedNotice required="translated" />;
+  }
+  return <CategoriesPage />;
+}
 
 function Tile({
   title,

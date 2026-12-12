@@ -52,9 +52,10 @@ export const getAdminOverviewFn = createServerFn({ method: "GET" })
     const { adminStatsCache } = await import("./cache.server");
 
     return adminStatsCache.getOrLoad(
-      "overview:v1",
+      "overview:v2",
       async () => {
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { getContentPreferenceStats } = await import("./content-preference.server");
         const nowMs = Date.now();
         const fourteenDaysAgoIso = new Date(nowMs - 14 * 86_400_000).toISOString();
 
@@ -65,6 +66,7 @@ export const getAdminOverviewFn = createServerFn({ method: "GET" })
           confirmedPayments,
           topMoviesRes,
           auditRes,
+          cataloguePreferences,
         ] = await Promise.all([
           supabaseAdmin.from("profiles").select("id", { count: "exact", head: true }),
           fetchProjectedRowsBatched<{ created_at: string | null }>((from, to) =>
@@ -100,6 +102,11 @@ export const getAdminOverviewFn = createServerFn({ method: "GET" })
             .select("id, actor_email, action, target_type, target_id, aal, created_at")
             .order("created_at", { ascending: false })
             .limit(12),
+          getContentPreferenceStats().catch(() => ({
+            translatedUsers: 0,
+            nonTranslatedUsers: 0,
+            usersWithPreference: 0,
+          })),
         ]);
 
         const summary = aggregateOverviewStats({
@@ -115,6 +122,7 @@ export const getAdminOverviewFn = createServerFn({ method: "GET" })
           active: summary.active,
           expired: summary.expired,
           revenue: summary.revenue,
+          cataloguePreferences,
           days: summary.days,
           top: topMoviesRes.data ?? [],
           recentAuditLogs: (auditRes?.data ?? []) as Array<{

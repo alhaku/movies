@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catalog";
+import {
+  assertProviderAccessForCurrentRequest,
+  buildProviderDeniedJsonResponse,
+  isProviderAccessDeniedError,
+} from "@/lib/content-preference.server";
 import { fetchLiveMunowatchSeriesBySlugOrId } from "@/lib/munowatch-live.server";
 import { scrubMunowatchSecrets } from "@/lib/munowatch.server";
 
@@ -19,7 +24,7 @@ function jsonResponse(payload: unknown, status = 200, cacheControl = "no-store")
 export const Route = createFileRoute("/api/munowatch/series/$code")({
   server: {
     handlers: {
-      GET: async ({ params }) => {
+      GET: async ({ params, request }) => {
         if (MUNOWATCH_API_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
           return jsonResponse(
             {
@@ -29,6 +34,16 @@ export const Route = createFileRoute("/api/munowatch/series/$code")({
             },
             410,
           );
+        }
+
+        try {
+          await assertProviderAccessForCurrentRequest("translated", {
+            request,
+            contextLabel: "api.munowatch.series",
+          });
+        } catch (err) {
+          if (isProviderAccessDeniedError(err)) return buildProviderDeniedJsonResponse(err);
+          throw err;
         }
 
         const rawCode = String(params.code ?? "").trim();

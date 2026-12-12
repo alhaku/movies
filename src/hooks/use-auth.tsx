@@ -9,12 +9,20 @@ import {
   type ReactNode,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { verifyDeviceSessionFn } from "@/lib/devices.functions";
 import { claimReferralAtSignupFn } from "@/lib/referrals.functions";
+import {
+  getMyContentPreferenceFn,
+  setMyContentPreferenceFn,
+} from "@/lib/content-preference.functions";
+import {
+  PROVIDER_SCOPED_QUERY_KEYS,
+  type ContentPreference,
+} from "@/lib/content-preference";
 import {
   getSafeSessionSnapshot,
   isSessionUsable,
@@ -36,6 +44,9 @@ type AuthCtx = {
   error: string | null;
   isAdmin: boolean;
   isAdminLoading: boolean;
+  contentPreference: ContentPreference | null;
+  contentPreferenceLoading: boolean;
+  setContentPreference: (preference: ContentPreference) => Promise<boolean>;
   refreshAuth: () => Promise<boolean>;
 };
 
@@ -47,15 +58,21 @@ const Ctx = createContext<AuthCtx>({
   error: null,
   isAdmin: false,
   isAdminLoading: false,
+  contentPreference: null,
+  contentPreferenceLoading: false,
+  setContentPreference: async () => false,
   refreshAuth: async () => false,
 });
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const verifyDeviceFn = useServerFn(verifyDeviceSessionFn);
   const claimRefFn = useServerFn(claimReferralAtSignupFn);
+  const getPrefFn = useServerFn(getMyContentPreferenceFn);
+  const setPrefFn = useServerFn(setMyContentPreferenceFn);
   const lastVerifiedUserRef = useRef<string | null>(null);
 
   const refreshAuth = useCallback(async (): Promise<boolean> => {
@@ -207,6 +224,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
 
   const isAdminLoading = Boolean(userId) && (isAdminPending || !isAdminFetched);
+
+  const {
+    data: contentPreferenceData,
+    isPending: isPrefPending,
+    isFetched: isPrefFetched,
+  } = useQuery({
+    queryKey: ["content-preference", userId],
+    enabled: !!userId && !(typeof process !== "undefined" && process.env["VITEST"]),
+    staleTime: 1000 * 60 * 5,
+    refetchOnWindowFocus: false,
+    retry: 1,
+    queryFn: async () => {
+      const res = await getPrefFn();
+      return res?.preference ?? null;
+    },
+  });
+
+  const contentPreference: ContentPreference | null = userId
+    ? (contentPreferenceData ?? null)
+    : null;
+  const contentPreferenceLoading =
+    Boolean(userId) &&
+    !(typeof process !== "undefined" && process.env["VITEST"]) &&
+    (isPrefPending || !isPrefFetched);
+
+  const setContentPreference = useCallback(
+    async (preference: ContentPreference): Promise<boolean> => {
+      if (!userId) {
+        toast.error("Please sign in to choose your catalogue.");
+        return false;
+      }
+      try {
+        const res = await setPrefFn({ data: { preference } });
+        const saved = res?.preference ?? preference;
+        queryClient.setQueryData(["content-preference", userId], saved);
+        // Clear all provider-specific cached queries so switching catalogues takes effect immediately without logging out.
+        queryClient.removeQueries({
+          predicate: (q) => {
+            const head = Array.isArray(q.queryKey) ? q.queryKey[0] : null;
+            return typeof head === "string" && PROVIDER_SCOPED_QUERY_KEYS.has(head);
+          },
+        });
+        return true;
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Could not save your catalogue preference. Please try again.",
+        );
+        return false;
+      }
+    },
+    [userId, setPrefFn, queryClient],
+  );
+
   const syncedAdminTokenRef = useRef<string | null>(null);
   const maintenanceKickLockRef = useRef<string | null>(null);
   const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
@@ -363,9 +433,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       error,
       isAdmin: !!user && isAdmin,
       isAdminLoading,
+      contentPreference,
+      contentPreferenceLoading,
+      setContentPreference,
       refreshAuth,
     }),
-    [usableSession, user, loading, status, error, isAdmin, isAdminLoading, refreshAuth],
+    [
+      usableSession,
+      user,
+      loading,
+      status,
+      error,
+      isAdmin,
+      isAdminLoading,
+      contentPreference,
+      contentPreferenceLoading,
+      setContentPreference,
+      refreshAuth,
+    ],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

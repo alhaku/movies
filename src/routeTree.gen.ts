@@ -12,32 +12,90 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as AboutRouteImport } from './routes/about'
+import { Route as AppRouteImport } from './routes/app'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as CategoriesRouteImport } from './routes/categories'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as HelpRouteImport } from './routes/help'
+import { Route as MaintenanceRouteImport } from './routes/maintenance'
 import { Route as MoviesRouteImport } from './routes/movies'
+import { Route as MunowatchRouteImport } from './routes/munowatch'
+import { Route as NollywoodRouteImport } from './routes/nollywood'
+import { Route as OriginalsRouteImport } from './routes/originals'
 import { Route as PlansRouteImport } from './routes/plans'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SeriesRouteImport } from './routes/series'
+import { Route as SportsRouteImport } from './routes/sports'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as AuthenticatedChooseCatalogueRouteImport } from './routes/_authenticated/choose-catalogue'
+import { Route as AuthenticatedReferralsRouteImport } from './routes/_authenticated/referrals'
+import { Route as ApiAuthRouteImport } from './routes/api/auth'
+import { Route as ApiDownloadRouteImport } from './routes/api/download'
+import { Route as ApiLocalDbRouteImport } from './routes/api/local-db'
+import { Route as ApiPosterRouteImport } from './routes/api/poster'
+import { Route as ApiVitalsRouteImport } from './routes/api/vitals'
 import { Route as MovieSlugRouteImport } from './routes/movie.$slug'
 import { Route as SeriesSlugRouteImport } from './routes/series.$slug'
+import { Route as SportsMatchIdRouteImport } from './routes/sports.$matchId'
+import { Route as TitleDetailPathRouteImport } from './routes/title.$detailPath'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
+import { Route as AuthenticatedAdminAndroidAppRouteImport } from './routes/_authenticated/admin.android-app'
 import { Route as AuthenticatedAdminCategoriesRouteImport } from './routes/_authenticated/admin.categories'
+import { Route as AuthenticatedAdminDevicesRouteImport } from './routes/_authenticated/admin.devices'
+import { Route as AuthenticatedAdminMaintenanceRouteImport } from './routes/_authenticated/admin.maintenance'
 import { Route as AuthenticatedAdminMoviesRouteImport } from './routes/_authenticated/admin.movies'
+import { Route as AuthenticatedAdminMunowatchRouteImport } from './routes/_authenticated/admin.munowatch'
+import { Route as AuthenticatedAdminNonTranslatedRouteImport } from './routes/_authenticated/admin.non-translated'
 import { Route as AuthenticatedAdminPaymentsRouteImport } from './routes/_authenticated/admin.payments'
+import { Route as AuthenticatedAdminPerformanceRouteImport } from './routes/_authenticated/admin.performance'
 import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
+import { Route as AuthenticatedAdminPromoCodesRouteImport } from './routes/_authenticated/admin.promo-codes'
+import { Route as AuthenticatedAdminReferralsRouteImport } from './routes/_authenticated/admin.referrals'
+import { Route as AuthenticatedAdminSecurityRouteImport } from './routes/_authenticated/admin.security'
 import { Route as AuthenticatedAdminSeriesRouteImport } from './routes/_authenticated/admin.series'
+import { Route as AuthenticatedAdminStreamingRouteImport } from './routes/_authenticated/admin.streaming'
 import { Route as AuthenticatedAdminUsersRouteImport } from './routes/_authenticated/admin.users'
+import { Route as AuthenticatedAdminYocinemaRouteImport } from './routes/_authenticated/admin.yocinema'
 import { Route as AuthenticatedCheckoutPlanRouteImport } from './routes/_authenticated/checkout.$plan'
 import { Route as AuthenticatedWatchSlugRouteImport } from './routes/_authenticated/watch.$slug'
+import { Route as ApiAppDownloadRouteImport } from './routes/api/app/download'
+import { Route as ApiCronMunowatchSyncRouteImport } from './routes/api/cron/munowatch-sync'
+import { Route as ApiCronReconcilePaymentsRouteImport } from './routes/api/cron/reconcile-payments'
+import { Route as ApiCronYocinemaSyncRouteImport } from './routes/api/cron/yocinema-sync'
+import { Route as ApiMaintenanceAdminSessionRouteImport } from './routes/api/maintenance/admin-session'
+import { Route as ApiMaintenanceStatusRouteImport } from './routes/api/maintenance/status'
+import { Route as ApiMobileAccountRouteImport } from './routes/api/mobile/account'
+import { Route as ApiMobileAppUpdateRouteImport } from './routes/api/mobile/app-update'
+import { Route as ApiMobileAuthRouteImport } from './routes/api/mobile/auth'
+import { Route as ApiMobileCatalogRouteImport } from './routes/api/mobile/catalog'
+import { Route as ApiMobileDevicesRouteImport } from './routes/api/mobile/devices'
+import { Route as ApiMobileDownloadRouteImport } from './routes/api/mobile/download'
+import { Route as ApiMobileHealthRouteImport } from './routes/api/mobile/health'
+import { Route as ApiMobilePaymentsRouteImport } from './routes/api/mobile/payments'
+import { Route as ApiMobilePreviewHeartbeatRouteImport } from './routes/api/mobile/preview-heartbeat'
+import { Route as ApiMobileReferralsRouteImport } from './routes/api/mobile/referrals'
+import { Route as ApiMobileStreamRouteImport } from './routes/api/mobile/stream'
+import { Route as ApiMoviesPlaybackFailureRouteImport } from './routes/api/movies/playback-failure'
+import { Route as ApiMunowatchChannelsRouteImport } from './routes/api/munowatch/channels'
+import { Route as ApiMunowatchPlayRouteImport } from './routes/api/munowatch/play'
+import { Route as ApiMunowatchStatsRouteImport } from './routes/api/munowatch/stats'
+import { Route as ApiPreviewBeatRouteImport } from './routes/api/preview/beat'
+import { Route as ApiYocinemaAxisPosterRouteImport } from './routes/api/yocinema-axis/poster'
+import { Route as ApiYocinemaAxisSubtitleRouteImport } from './routes/api/yocinema-axis/subtitle'
+import { Route as ApiYocinemaDownloadRouteImport } from './routes/api/yocinema/download'
+import { Route as ApiYocinemaImageRouteImport } from './routes/api/yocinema/image'
+import { Route as ApiYocinemaPlayRouteImport } from './routes/api/yocinema/play'
 import { Route as AuthenticatedWatchEpisodeIdRouteImport } from './routes/_authenticated/watch.episode.$id'
+import { Route as AuthenticatedWatchTitleDetailPathRouteImport } from './routes/_authenticated/watch.title.$detailPath'
+import { Route as ApiMoviesIdPlaybackRouteImport } from './routes/api/movies/$id.playback'
+import { Route as ApiMunowatchMovieIdRouteImport } from './routes/api/munowatch/movie.$id'
+import { Route as ApiMunowatchSeriesCodeRouteImport } from './routes/api/munowatch/series.$code'
 import { Route as ApiPublicMarzpayWebhookRouteImport } from './routes/api/public/marzpay/webhook'
 
 const IndexRoute = IndexRouteImport.update({
@@ -52,6 +110,11 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
 const AboutRoute = AboutRouteImport.update({
   id: '/about',
   path: '/about',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppRoute = AppRouteImport.update({
+  id: '/app',
+  path: '/app',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthRoute = AuthRouteImport.update({
@@ -79,9 +142,29 @@ const HelpRoute = HelpRouteImport.update({
   path: '/help',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MaintenanceRoute = MaintenanceRouteImport.update({
+  id: '/maintenance',
+  path: '/maintenance',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MoviesRoute = MoviesRouteImport.update({
   id: '/movies',
   path: '/movies',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MunowatchRoute = MunowatchRouteImport.update({
+  id: '/munowatch',
+  path: '/munowatch',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NollywoodRoute = NollywoodRouteImport.update({
+  id: '/nollywood',
+  path: '/nollywood',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OriginalsRoute = OriginalsRouteImport.update({
+  id: '/originals',
+  path: '/originals',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PlansRoute = PlansRouteImport.update({
@@ -92,6 +175,11 @@ const PlansRoute = PlansRouteImport.update({
 const PrivacyRoute = PrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RegisterRoute = RegisterRouteImport.update({
+  id: '/register',
+  path: '/register',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
@@ -109,6 +197,11 @@ const SeriesRoute = SeriesRouteImport.update({
   path: '/series',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SportsRoute = SportsRouteImport.update({
+  id: '/sports',
+  path: '/sports',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TermsRoute = TermsRouteImport.update({
   id: '/terms',
   path: '/terms',
@@ -124,6 +217,42 @@ const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   path: '/admin',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedChooseCatalogueRoute =
+  AuthenticatedChooseCatalogueRouteImport.update({
+    id: '/choose-catalogue',
+    path: '/choose-catalogue',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedReferralsRoute = AuthenticatedReferralsRouteImport.update({
+  id: '/referrals',
+  path: '/referrals',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const ApiAuthRoute = ApiAuthRouteImport.update({
+  id: '/api/auth',
+  path: '/api/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDownloadRoute = ApiDownloadRouteImport.update({
+  id: '/api/download',
+  path: '/api/download',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiLocalDbRoute = ApiLocalDbRouteImport.update({
+  id: '/api/local-db',
+  path: '/api/local-db',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPosterRoute = ApiPosterRouteImport.update({
+  id: '/api/poster',
+  path: '/api/poster',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiVitalsRoute = ApiVitalsRouteImport.update({
+  id: '/api/vitals',
+  path: '/api/vitals',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MovieSlugRoute = MovieSlugRouteImport.update({
   id: '/movie/$slug',
   path: '/movie/$slug',
@@ -134,15 +263,43 @@ const SeriesSlugRoute = SeriesSlugRouteImport.update({
   path: '/$slug',
   getParentRoute: () => SeriesRoute,
 } as any)
+const SportsMatchIdRoute = SportsMatchIdRouteImport.update({
+  id: '/$matchId',
+  path: '/$matchId',
+  getParentRoute: () => SportsRoute,
+} as any)
+const TitleDetailPathRoute = TitleDetailPathRouteImport.update({
+  id: '/title/$detailPath',
+  path: '/title/$detailPath',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedAdminIndexRoute = AuthenticatedAdminIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminAndroidAppRoute =
+  AuthenticatedAdminAndroidAppRouteImport.update({
+    id: '/android-app',
+    path: '/android-app',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminCategoriesRoute =
   AuthenticatedAdminCategoriesRouteImport.update({
     id: '/categories',
     path: '/categories',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminDevicesRoute =
+  AuthenticatedAdminDevicesRouteImport.update({
+    id: '/devices',
+    path: '/devices',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminMaintenanceRoute =
+  AuthenticatedAdminMaintenanceRouteImport.update({
+    id: '/maintenance',
+    path: '/maintenance',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
 const AuthenticatedAdminMoviesRoute =
@@ -151,10 +308,28 @@ const AuthenticatedAdminMoviesRoute =
     path: '/movies',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminMunowatchRoute =
+  AuthenticatedAdminMunowatchRouteImport.update({
+    id: '/munowatch',
+    path: '/munowatch',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminNonTranslatedRoute =
+  AuthenticatedAdminNonTranslatedRouteImport.update({
+    id: '/non-translated',
+    path: '/non-translated',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminPaymentsRoute =
   AuthenticatedAdminPaymentsRouteImport.update({
     id: '/payments',
     path: '/payments',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminPerformanceRoute =
+  AuthenticatedAdminPerformanceRouteImport.update({
+    id: '/performance',
+    path: '/performance',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
 const AuthenticatedAdminPlansRoute = AuthenticatedAdminPlansRouteImport.update({
@@ -162,10 +337,34 @@ const AuthenticatedAdminPlansRoute = AuthenticatedAdminPlansRouteImport.update({
   path: '/plans',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminPromoCodesRoute =
+  AuthenticatedAdminPromoCodesRouteImport.update({
+    id: '/promo-codes',
+    path: '/promo-codes',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminReferralsRoute =
+  AuthenticatedAdminReferralsRouteImport.update({
+    id: '/referrals',
+    path: '/referrals',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminSecurityRoute =
+  AuthenticatedAdminSecurityRouteImport.update({
+    id: '/security',
+    path: '/security',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminSeriesRoute =
   AuthenticatedAdminSeriesRouteImport.update({
     id: '/series',
     path: '/series',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminStreamingRoute =
+  AuthenticatedAdminStreamingRouteImport.update({
+    id: '/streaming',
+    path: '/streaming',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
 const AuthenticatedAdminUsersRoute = AuthenticatedAdminUsersRouteImport.update({
@@ -173,6 +372,12 @@ const AuthenticatedAdminUsersRoute = AuthenticatedAdminUsersRouteImport.update({
   path: '/users',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminYocinemaRoute =
+  AuthenticatedAdminYocinemaRouteImport.update({
+    id: '/yocinema',
+    path: '/yocinema',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedCheckoutPlanRoute =
   AuthenticatedCheckoutPlanRouteImport.update({
     id: '/checkout/$plan',
@@ -184,12 +389,172 @@ const AuthenticatedWatchSlugRoute = AuthenticatedWatchSlugRouteImport.update({
   path: '/watch/$slug',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const ApiAppDownloadRoute = ApiAppDownloadRouteImport.update({
+  id: '/api/app/download',
+  path: '/api/app/download',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCronMunowatchSyncRoute = ApiCronMunowatchSyncRouteImport.update({
+  id: '/api/cron/munowatch-sync',
+  path: '/api/cron/munowatch-sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCronReconcilePaymentsRoute =
+  ApiCronReconcilePaymentsRouteImport.update({
+    id: '/api/cron/reconcile-payments',
+    path: '/api/cron/reconcile-payments',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiCronYocinemaSyncRoute = ApiCronYocinemaSyncRouteImport.update({
+  id: '/api/cron/yocinema-sync',
+  path: '/api/cron/yocinema-sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMaintenanceAdminSessionRoute =
+  ApiMaintenanceAdminSessionRouteImport.update({
+    id: '/api/maintenance/admin-session',
+    path: '/api/maintenance/admin-session',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiMaintenanceStatusRoute = ApiMaintenanceStatusRouteImport.update({
+  id: '/api/maintenance/status',
+  path: '/api/maintenance/status',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileAccountRoute = ApiMobileAccountRouteImport.update({
+  id: '/api/mobile/account',
+  path: '/api/mobile/account',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileAppUpdateRoute = ApiMobileAppUpdateRouteImport.update({
+  id: '/api/mobile/app-update',
+  path: '/api/mobile/app-update',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileAuthRoute = ApiMobileAuthRouteImport.update({
+  id: '/api/mobile/auth',
+  path: '/api/mobile/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileCatalogRoute = ApiMobileCatalogRouteImport.update({
+  id: '/api/mobile/catalog',
+  path: '/api/mobile/catalog',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileDevicesRoute = ApiMobileDevicesRouteImport.update({
+  id: '/api/mobile/devices',
+  path: '/api/mobile/devices',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileDownloadRoute = ApiMobileDownloadRouteImport.update({
+  id: '/api/mobile/download',
+  path: '/api/mobile/download',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileHealthRoute = ApiMobileHealthRouteImport.update({
+  id: '/api/mobile/health',
+  path: '/api/mobile/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobilePaymentsRoute = ApiMobilePaymentsRouteImport.update({
+  id: '/api/mobile/payments',
+  path: '/api/mobile/payments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobilePreviewHeartbeatRoute =
+  ApiMobilePreviewHeartbeatRouteImport.update({
+    id: '/api/mobile/preview-heartbeat',
+    path: '/api/mobile/preview-heartbeat',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiMobileReferralsRoute = ApiMobileReferralsRouteImport.update({
+  id: '/api/mobile/referrals',
+  path: '/api/mobile/referrals',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMobileStreamRoute = ApiMobileStreamRouteImport.update({
+  id: '/api/mobile/stream',
+  path: '/api/mobile/stream',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMoviesPlaybackFailureRoute =
+  ApiMoviesPlaybackFailureRouteImport.update({
+    id: '/api/movies/playback-failure',
+    path: '/api/movies/playback-failure',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiMunowatchChannelsRoute = ApiMunowatchChannelsRouteImport.update({
+  id: '/api/munowatch/channels',
+  path: '/api/munowatch/channels',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMunowatchPlayRoute = ApiMunowatchPlayRouteImport.update({
+  id: '/api/munowatch/play',
+  path: '/api/munowatch/play',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMunowatchStatsRoute = ApiMunowatchStatsRouteImport.update({
+  id: '/api/munowatch/stats',
+  path: '/api/munowatch/stats',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPreviewBeatRoute = ApiPreviewBeatRouteImport.update({
+  id: '/api/preview/beat',
+  path: '/api/preview/beat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiYocinemaAxisPosterRoute = ApiYocinemaAxisPosterRouteImport.update({
+  id: '/api/yocinema-axis/poster',
+  path: '/api/yocinema-axis/poster',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiYocinemaAxisSubtitleRoute = ApiYocinemaAxisSubtitleRouteImport.update({
+  id: '/api/yocinema-axis/subtitle',
+  path: '/api/yocinema-axis/subtitle',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiYocinemaDownloadRoute = ApiYocinemaDownloadRouteImport.update({
+  id: '/api/yocinema/download',
+  path: '/api/yocinema/download',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiYocinemaImageRoute = ApiYocinemaImageRouteImport.update({
+  id: '/api/yocinema/image',
+  path: '/api/yocinema/image',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiYocinemaPlayRoute = ApiYocinemaPlayRouteImport.update({
+  id: '/api/yocinema/play',
+  path: '/api/yocinema/play',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedWatchEpisodeIdRoute =
   AuthenticatedWatchEpisodeIdRouteImport.update({
     id: '/watch/episode/$id',
     path: '/watch/episode/$id',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedWatchTitleDetailPathRoute =
+  AuthenticatedWatchTitleDetailPathRouteImport.update({
+    id: '/watch/title/$detailPath',
+    path: '/watch/title/$detailPath',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const ApiMoviesIdPlaybackRoute = ApiMoviesIdPlaybackRouteImport.update({
+  id: '/api/movies/$id/playback',
+  path: '/api/movies/$id/playback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMunowatchMovieIdRoute = ApiMunowatchMovieIdRouteImport.update({
+  id: '/api/munowatch/movie/$id',
+  path: '/api/munowatch/movie/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMunowatchSeriesCodeRoute = ApiMunowatchSeriesCodeRouteImport.update({
+  id: '/api/munowatch/series/$code',
+  path: '/api/munowatch/series/$code',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicMarzpayWebhookRoute = ApiPublicMarzpayWebhookRouteImport.update({
   id: '/api/public/marzpay/webhook',
   path: '/api/public/marzpay/webhook',
@@ -199,62 +564,178 @@ const ApiPublicMarzpayWebhookRoute = ApiPublicMarzpayWebhookRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/app': typeof AppRoute
   '/auth': typeof AuthRoute
   '/categories': typeof CategoriesRoute
   '/contact': typeof ContactRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/help': typeof HelpRoute
+  '/maintenance': typeof MaintenanceRoute
   '/movies': typeof MoviesRoute
+  '/munowatch': typeof MunowatchRoute
+  '/nollywood': typeof NollywoodRoute
+  '/originals': typeof OriginalsRoute
   '/plans': typeof PlansRoute
   '/privacy': typeof PrivacyRoute
+  '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
+  '/sports': typeof SportsRouteWithChildren
   '/terms': typeof TermsRoute
   '/account': typeof AuthenticatedAccountRoute
   '/admin': typeof AuthenticatedAdminRouteWithChildren
+  '/choose-catalogue': typeof AuthenticatedChooseCatalogueRoute
+  '/referrals': typeof AuthenticatedReferralsRoute
+  '/api/auth': typeof ApiAuthRoute
+  '/api/download': typeof ApiDownloadRoute
+  '/api/local-db': typeof ApiLocalDbRoute
+  '/api/poster': typeof ApiPosterRoute
+  '/api/vitals': typeof ApiVitalsRoute
   '/movie/$slug': typeof MovieSlugRoute
   '/series/$slug': typeof SeriesSlugRoute
+  '/sports/$matchId': typeof SportsMatchIdRoute
+  '/title/$detailPath': typeof TitleDetailPathRoute
+  '/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
   '/admin/categories': typeof AuthenticatedAdminCategoriesRoute
+  '/admin/devices': typeof AuthenticatedAdminDevicesRoute
+  '/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
   '/admin/movies': typeof AuthenticatedAdminMoviesRoute
+  '/admin/munowatch': typeof AuthenticatedAdminMunowatchRoute
+  '/admin/non-translated': typeof AuthenticatedAdminNonTranslatedRoute
   '/admin/payments': typeof AuthenticatedAdminPaymentsRoute
+  '/admin/performance': typeof AuthenticatedAdminPerformanceRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
+  '/admin/promo-codes': typeof AuthenticatedAdminPromoCodesRoute
+  '/admin/referrals': typeof AuthenticatedAdminReferralsRoute
+  '/admin/security': typeof AuthenticatedAdminSecurityRoute
   '/admin/series': typeof AuthenticatedAdminSeriesRoute
+  '/admin/streaming': typeof AuthenticatedAdminStreamingRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
+  '/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/api/app/download': typeof ApiAppDownloadRoute
+  '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
+  '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
+  '/api/cron/yocinema-sync': typeof ApiCronYocinemaSyncRoute
+  '/api/maintenance/admin-session': typeof ApiMaintenanceAdminSessionRoute
+  '/api/maintenance/status': typeof ApiMaintenanceStatusRoute
+  '/api/mobile/account': typeof ApiMobileAccountRoute
+  '/api/mobile/app-update': typeof ApiMobileAppUpdateRoute
+  '/api/mobile/auth': typeof ApiMobileAuthRoute
+  '/api/mobile/catalog': typeof ApiMobileCatalogRoute
+  '/api/mobile/devices': typeof ApiMobileDevicesRoute
+  '/api/mobile/download': typeof ApiMobileDownloadRoute
+  '/api/mobile/health': typeof ApiMobileHealthRoute
+  '/api/mobile/payments': typeof ApiMobilePaymentsRoute
+  '/api/mobile/preview-heartbeat': typeof ApiMobilePreviewHeartbeatRoute
+  '/api/mobile/referrals': typeof ApiMobileReferralsRoute
+  '/api/mobile/stream': typeof ApiMobileStreamRoute
+  '/api/movies/playback-failure': typeof ApiMoviesPlaybackFailureRoute
+  '/api/munowatch/channels': typeof ApiMunowatchChannelsRoute
+  '/api/munowatch/play': typeof ApiMunowatchPlayRoute
+  '/api/munowatch/stats': typeof ApiMunowatchStatsRoute
+  '/api/preview/beat': typeof ApiPreviewBeatRoute
+  '/api/yocinema-axis/poster': typeof ApiYocinemaAxisPosterRoute
+  '/api/yocinema-axis/subtitle': typeof ApiYocinemaAxisSubtitleRoute
+  '/api/yocinema/download': typeof ApiYocinemaDownloadRoute
+  '/api/yocinema/image': typeof ApiYocinemaImageRoute
+  '/api/yocinema/play': typeof ApiYocinemaPlayRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
   '/watch/episode/$id': typeof AuthenticatedWatchEpisodeIdRoute
+  '/watch/title/$detailPath': typeof AuthenticatedWatchTitleDetailPathRoute
+  '/api/movies/$id/playback': typeof ApiMoviesIdPlaybackRoute
+  '/api/munowatch/movie/$id': typeof ApiMunowatchMovieIdRoute
+  '/api/munowatch/series/$code': typeof ApiMunowatchSeriesCodeRoute
   '/api/public/marzpay/webhook': typeof ApiPublicMarzpayWebhookRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/app': typeof AppRoute
   '/auth': typeof AuthRoute
   '/categories': typeof CategoriesRoute
   '/contact': typeof ContactRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/help': typeof HelpRoute
+  '/maintenance': typeof MaintenanceRoute
   '/movies': typeof MoviesRoute
+  '/munowatch': typeof MunowatchRoute
+  '/nollywood': typeof NollywoodRoute
+  '/originals': typeof OriginalsRoute
   '/plans': typeof PlansRoute
   '/privacy': typeof PrivacyRoute
+  '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
+  '/sports': typeof SportsRouteWithChildren
   '/terms': typeof TermsRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/choose-catalogue': typeof AuthenticatedChooseCatalogueRoute
+  '/referrals': typeof AuthenticatedReferralsRoute
+  '/api/auth': typeof ApiAuthRoute
+  '/api/download': typeof ApiDownloadRoute
+  '/api/local-db': typeof ApiLocalDbRoute
+  '/api/poster': typeof ApiPosterRoute
+  '/api/vitals': typeof ApiVitalsRoute
   '/movie/$slug': typeof MovieSlugRoute
   '/series/$slug': typeof SeriesSlugRoute
+  '/sports/$matchId': typeof SportsMatchIdRoute
+  '/title/$detailPath': typeof TitleDetailPathRoute
+  '/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
   '/admin/categories': typeof AuthenticatedAdminCategoriesRoute
+  '/admin/devices': typeof AuthenticatedAdminDevicesRoute
+  '/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
   '/admin/movies': typeof AuthenticatedAdminMoviesRoute
+  '/admin/munowatch': typeof AuthenticatedAdminMunowatchRoute
+  '/admin/non-translated': typeof AuthenticatedAdminNonTranslatedRoute
   '/admin/payments': typeof AuthenticatedAdminPaymentsRoute
+  '/admin/performance': typeof AuthenticatedAdminPerformanceRoute
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
+  '/admin/promo-codes': typeof AuthenticatedAdminPromoCodesRoute
+  '/admin/referrals': typeof AuthenticatedAdminReferralsRoute
+  '/admin/security': typeof AuthenticatedAdminSecurityRoute
   '/admin/series': typeof AuthenticatedAdminSeriesRoute
+  '/admin/streaming': typeof AuthenticatedAdminStreamingRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
+  '/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/api/app/download': typeof ApiAppDownloadRoute
+  '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
+  '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
+  '/api/cron/yocinema-sync': typeof ApiCronYocinemaSyncRoute
+  '/api/maintenance/admin-session': typeof ApiMaintenanceAdminSessionRoute
+  '/api/maintenance/status': typeof ApiMaintenanceStatusRoute
+  '/api/mobile/account': typeof ApiMobileAccountRoute
+  '/api/mobile/app-update': typeof ApiMobileAppUpdateRoute
+  '/api/mobile/auth': typeof ApiMobileAuthRoute
+  '/api/mobile/catalog': typeof ApiMobileCatalogRoute
+  '/api/mobile/devices': typeof ApiMobileDevicesRoute
+  '/api/mobile/download': typeof ApiMobileDownloadRoute
+  '/api/mobile/health': typeof ApiMobileHealthRoute
+  '/api/mobile/payments': typeof ApiMobilePaymentsRoute
+  '/api/mobile/preview-heartbeat': typeof ApiMobilePreviewHeartbeatRoute
+  '/api/mobile/referrals': typeof ApiMobileReferralsRoute
+  '/api/mobile/stream': typeof ApiMobileStreamRoute
+  '/api/movies/playback-failure': typeof ApiMoviesPlaybackFailureRoute
+  '/api/munowatch/channels': typeof ApiMunowatchChannelsRoute
+  '/api/munowatch/play': typeof ApiMunowatchPlayRoute
+  '/api/munowatch/stats': typeof ApiMunowatchStatsRoute
+  '/api/preview/beat': typeof ApiPreviewBeatRoute
+  '/api/yocinema-axis/poster': typeof ApiYocinemaAxisPosterRoute
+  '/api/yocinema-axis/subtitle': typeof ApiYocinemaAxisSubtitleRoute
+  '/api/yocinema/download': typeof ApiYocinemaDownloadRoute
+  '/api/yocinema/image': typeof ApiYocinemaImageRoute
+  '/api/yocinema/play': typeof ApiYocinemaPlayRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
   '/watch/episode/$id': typeof AuthenticatedWatchEpisodeIdRoute
+  '/watch/title/$detailPath': typeof AuthenticatedWatchTitleDetailPathRoute
+  '/api/movies/$id/playback': typeof ApiMoviesIdPlaybackRoute
+  '/api/munowatch/movie/$id': typeof ApiMunowatchMovieIdRoute
+  '/api/munowatch/series/$code': typeof ApiMunowatchSeriesCodeRoute
   '/api/public/marzpay/webhook': typeof ApiPublicMarzpayWebhookRoute
 }
 export interface FileRoutesById {
@@ -262,32 +743,90 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/about': typeof AboutRoute
+  '/app': typeof AppRoute
   '/auth': typeof AuthRoute
   '/categories': typeof CategoriesRoute
   '/contact': typeof ContactRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/help': typeof HelpRoute
+  '/maintenance': typeof MaintenanceRoute
   '/movies': typeof MoviesRoute
+  '/munowatch': typeof MunowatchRoute
+  '/nollywood': typeof NollywoodRoute
+  '/originals': typeof OriginalsRoute
   '/plans': typeof PlansRoute
   '/privacy': typeof PrivacyRoute
+  '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
+  '/sports': typeof SportsRouteWithChildren
   '/terms': typeof TermsRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRouteWithChildren
+  '/_authenticated/choose-catalogue': typeof AuthenticatedChooseCatalogueRoute
+  '/_authenticated/referrals': typeof AuthenticatedReferralsRoute
+  '/api/auth': typeof ApiAuthRoute
+  '/api/download': typeof ApiDownloadRoute
+  '/api/local-db': typeof ApiLocalDbRoute
+  '/api/poster': typeof ApiPosterRoute
+  '/api/vitals': typeof ApiVitalsRoute
   '/movie/$slug': typeof MovieSlugRoute
   '/series/$slug': typeof SeriesSlugRoute
+  '/sports/$matchId': typeof SportsMatchIdRoute
+  '/title/$detailPath': typeof TitleDetailPathRoute
+  '/_authenticated/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
   '/_authenticated/admin/categories': typeof AuthenticatedAdminCategoriesRoute
+  '/_authenticated/admin/devices': typeof AuthenticatedAdminDevicesRoute
+  '/_authenticated/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
   '/_authenticated/admin/movies': typeof AuthenticatedAdminMoviesRoute
+  '/_authenticated/admin/munowatch': typeof AuthenticatedAdminMunowatchRoute
+  '/_authenticated/admin/non-translated': typeof AuthenticatedAdminNonTranslatedRoute
   '/_authenticated/admin/payments': typeof AuthenticatedAdminPaymentsRoute
+  '/_authenticated/admin/performance': typeof AuthenticatedAdminPerformanceRoute
   '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
+  '/_authenticated/admin/promo-codes': typeof AuthenticatedAdminPromoCodesRoute
+  '/_authenticated/admin/referrals': typeof AuthenticatedAdminReferralsRoute
+  '/_authenticated/admin/security': typeof AuthenticatedAdminSecurityRoute
   '/_authenticated/admin/series': typeof AuthenticatedAdminSeriesRoute
+  '/_authenticated/admin/streaming': typeof AuthenticatedAdminStreamingRoute
   '/_authenticated/admin/users': typeof AuthenticatedAdminUsersRoute
+  '/_authenticated/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/_authenticated/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/_authenticated/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/api/app/download': typeof ApiAppDownloadRoute
+  '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
+  '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
+  '/api/cron/yocinema-sync': typeof ApiCronYocinemaSyncRoute
+  '/api/maintenance/admin-session': typeof ApiMaintenanceAdminSessionRoute
+  '/api/maintenance/status': typeof ApiMaintenanceStatusRoute
+  '/api/mobile/account': typeof ApiMobileAccountRoute
+  '/api/mobile/app-update': typeof ApiMobileAppUpdateRoute
+  '/api/mobile/auth': typeof ApiMobileAuthRoute
+  '/api/mobile/catalog': typeof ApiMobileCatalogRoute
+  '/api/mobile/devices': typeof ApiMobileDevicesRoute
+  '/api/mobile/download': typeof ApiMobileDownloadRoute
+  '/api/mobile/health': typeof ApiMobileHealthRoute
+  '/api/mobile/payments': typeof ApiMobilePaymentsRoute
+  '/api/mobile/preview-heartbeat': typeof ApiMobilePreviewHeartbeatRoute
+  '/api/mobile/referrals': typeof ApiMobileReferralsRoute
+  '/api/mobile/stream': typeof ApiMobileStreamRoute
+  '/api/movies/playback-failure': typeof ApiMoviesPlaybackFailureRoute
+  '/api/munowatch/channels': typeof ApiMunowatchChannelsRoute
+  '/api/munowatch/play': typeof ApiMunowatchPlayRoute
+  '/api/munowatch/stats': typeof ApiMunowatchStatsRoute
+  '/api/preview/beat': typeof ApiPreviewBeatRoute
+  '/api/yocinema-axis/poster': typeof ApiYocinemaAxisPosterRoute
+  '/api/yocinema-axis/subtitle': typeof ApiYocinemaAxisSubtitleRoute
+  '/api/yocinema/download': typeof ApiYocinemaDownloadRoute
+  '/api/yocinema/image': typeof ApiYocinemaImageRoute
+  '/api/yocinema/play': typeof ApiYocinemaPlayRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
   '/_authenticated/watch/episode/$id': typeof AuthenticatedWatchEpisodeIdRoute
+  '/_authenticated/watch/title/$detailPath': typeof AuthenticatedWatchTitleDetailPathRoute
+  '/api/movies/$id/playback': typeof ApiMoviesIdPlaybackRoute
+  '/api/munowatch/movie/$id': typeof ApiMunowatchMovieIdRoute
+  '/api/munowatch/series/$code': typeof ApiMunowatchSeriesCodeRoute
   '/api/public/marzpay/webhook': typeof ApiPublicMarzpayWebhookRoute
 }
 export interface FileRouteTypes {
@@ -295,94 +834,268 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/about'
+    | '/app'
     | '/auth'
     | '/categories'
     | '/contact'
     | '/forgot-password'
     | '/help'
+    | '/maintenance'
     | '/movies'
+    | '/munowatch'
+    | '/nollywood'
+    | '/originals'
     | '/plans'
     | '/privacy'
+    | '/register'
     | '/reset-password'
     | '/search'
     | '/series'
+    | '/sports'
     | '/terms'
     | '/account'
     | '/admin'
+    | '/choose-catalogue'
+    | '/referrals'
+    | '/api/auth'
+    | '/api/download'
+    | '/api/local-db'
+    | '/api/poster'
+    | '/api/vitals'
     | '/movie/$slug'
     | '/series/$slug'
+    | '/sports/$matchId'
+    | '/title/$detailPath'
+    | '/admin/android-app'
     | '/admin/categories'
+    | '/admin/devices'
+    | '/admin/maintenance'
     | '/admin/movies'
+    | '/admin/munowatch'
+    | '/admin/non-translated'
     | '/admin/payments'
+    | '/admin/performance'
     | '/admin/plans'
+    | '/admin/promo-codes'
+    | '/admin/referrals'
+    | '/admin/security'
     | '/admin/series'
+    | '/admin/streaming'
     | '/admin/users'
+    | '/admin/yocinema'
     | '/checkout/$plan'
     | '/watch/$slug'
+    | '/api/app/download'
+    | '/api/cron/munowatch-sync'
+    | '/api/cron/reconcile-payments'
+    | '/api/cron/yocinema-sync'
+    | '/api/maintenance/admin-session'
+    | '/api/maintenance/status'
+    | '/api/mobile/account'
+    | '/api/mobile/app-update'
+    | '/api/mobile/auth'
+    | '/api/mobile/catalog'
+    | '/api/mobile/devices'
+    | '/api/mobile/download'
+    | '/api/mobile/health'
+    | '/api/mobile/payments'
+    | '/api/mobile/preview-heartbeat'
+    | '/api/mobile/referrals'
+    | '/api/mobile/stream'
+    | '/api/movies/playback-failure'
+    | '/api/munowatch/channels'
+    | '/api/munowatch/play'
+    | '/api/munowatch/stats'
+    | '/api/preview/beat'
+    | '/api/yocinema-axis/poster'
+    | '/api/yocinema-axis/subtitle'
+    | '/api/yocinema/download'
+    | '/api/yocinema/image'
+    | '/api/yocinema/play'
     | '/admin/'
     | '/watch/episode/$id'
+    | '/watch/title/$detailPath'
+    | '/api/movies/$id/playback'
+    | '/api/munowatch/movie/$id'
+    | '/api/munowatch/series/$code'
     | '/api/public/marzpay/webhook'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/about'
+    | '/app'
     | '/auth'
     | '/categories'
     | '/contact'
     | '/forgot-password'
     | '/help'
+    | '/maintenance'
     | '/movies'
+    | '/munowatch'
+    | '/nollywood'
+    | '/originals'
     | '/plans'
     | '/privacy'
+    | '/register'
     | '/reset-password'
     | '/search'
     | '/series'
+    | '/sports'
     | '/terms'
     | '/account'
+    | '/choose-catalogue'
+    | '/referrals'
+    | '/api/auth'
+    | '/api/download'
+    | '/api/local-db'
+    | '/api/poster'
+    | '/api/vitals'
     | '/movie/$slug'
     | '/series/$slug'
+    | '/sports/$matchId'
+    | '/title/$detailPath'
+    | '/admin/android-app'
     | '/admin/categories'
+    | '/admin/devices'
+    | '/admin/maintenance'
     | '/admin/movies'
+    | '/admin/munowatch'
+    | '/admin/non-translated'
     | '/admin/payments'
+    | '/admin/performance'
     | '/admin/plans'
+    | '/admin/promo-codes'
+    | '/admin/referrals'
+    | '/admin/security'
     | '/admin/series'
+    | '/admin/streaming'
     | '/admin/users'
+    | '/admin/yocinema'
     | '/checkout/$plan'
     | '/watch/$slug'
+    | '/api/app/download'
+    | '/api/cron/munowatch-sync'
+    | '/api/cron/reconcile-payments'
+    | '/api/cron/yocinema-sync'
+    | '/api/maintenance/admin-session'
+    | '/api/maintenance/status'
+    | '/api/mobile/account'
+    | '/api/mobile/app-update'
+    | '/api/mobile/auth'
+    | '/api/mobile/catalog'
+    | '/api/mobile/devices'
+    | '/api/mobile/download'
+    | '/api/mobile/health'
+    | '/api/mobile/payments'
+    | '/api/mobile/preview-heartbeat'
+    | '/api/mobile/referrals'
+    | '/api/mobile/stream'
+    | '/api/movies/playback-failure'
+    | '/api/munowatch/channels'
+    | '/api/munowatch/play'
+    | '/api/munowatch/stats'
+    | '/api/preview/beat'
+    | '/api/yocinema-axis/poster'
+    | '/api/yocinema-axis/subtitle'
+    | '/api/yocinema/download'
+    | '/api/yocinema/image'
+    | '/api/yocinema/play'
     | '/admin'
     | '/watch/episode/$id'
+    | '/watch/title/$detailPath'
+    | '/api/movies/$id/playback'
+    | '/api/munowatch/movie/$id'
+    | '/api/munowatch/series/$code'
     | '/api/public/marzpay/webhook'
   id:
     | '__root__'
     | '/'
     | '/_authenticated'
     | '/about'
+    | '/app'
     | '/auth'
     | '/categories'
     | '/contact'
     | '/forgot-password'
     | '/help'
+    | '/maintenance'
     | '/movies'
+    | '/munowatch'
+    | '/nollywood'
+    | '/originals'
     | '/plans'
     | '/privacy'
+    | '/register'
     | '/reset-password'
     | '/search'
     | '/series'
+    | '/sports'
     | '/terms'
     | '/_authenticated/account'
     | '/_authenticated/admin'
+    | '/_authenticated/choose-catalogue'
+    | '/_authenticated/referrals'
+    | '/api/auth'
+    | '/api/download'
+    | '/api/local-db'
+    | '/api/poster'
+    | '/api/vitals'
     | '/movie/$slug'
     | '/series/$slug'
+    | '/sports/$matchId'
+    | '/title/$detailPath'
+    | '/_authenticated/admin/android-app'
     | '/_authenticated/admin/categories'
+    | '/_authenticated/admin/devices'
+    | '/_authenticated/admin/maintenance'
     | '/_authenticated/admin/movies'
+    | '/_authenticated/admin/munowatch'
+    | '/_authenticated/admin/non-translated'
     | '/_authenticated/admin/payments'
+    | '/_authenticated/admin/performance'
     | '/_authenticated/admin/plans'
+    | '/_authenticated/admin/promo-codes'
+    | '/_authenticated/admin/referrals'
+    | '/_authenticated/admin/security'
     | '/_authenticated/admin/series'
+    | '/_authenticated/admin/streaming'
     | '/_authenticated/admin/users'
+    | '/_authenticated/admin/yocinema'
     | '/_authenticated/checkout/$plan'
     | '/_authenticated/watch/$slug'
+    | '/api/app/download'
+    | '/api/cron/munowatch-sync'
+    | '/api/cron/reconcile-payments'
+    | '/api/cron/yocinema-sync'
+    | '/api/maintenance/admin-session'
+    | '/api/maintenance/status'
+    | '/api/mobile/account'
+    | '/api/mobile/app-update'
+    | '/api/mobile/auth'
+    | '/api/mobile/catalog'
+    | '/api/mobile/devices'
+    | '/api/mobile/download'
+    | '/api/mobile/health'
+    | '/api/mobile/payments'
+    | '/api/mobile/preview-heartbeat'
+    | '/api/mobile/referrals'
+    | '/api/mobile/stream'
+    | '/api/movies/playback-failure'
+    | '/api/munowatch/channels'
+    | '/api/munowatch/play'
+    | '/api/munowatch/stats'
+    | '/api/preview/beat'
+    | '/api/yocinema-axis/poster'
+    | '/api/yocinema-axis/subtitle'
+    | '/api/yocinema/download'
+    | '/api/yocinema/image'
+    | '/api/yocinema/play'
     | '/_authenticated/admin/'
     | '/_authenticated/watch/episode/$id'
+    | '/_authenticated/watch/title/$detailPath'
+    | '/api/movies/$id/playback'
+    | '/api/munowatch/movie/$id'
+    | '/api/munowatch/series/$code'
     | '/api/public/marzpay/webhook'
   fileRoutesById: FileRoutesById
 }
@@ -390,19 +1103,62 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AboutRoute: typeof AboutRoute
+  AppRoute: typeof AppRoute
   AuthRoute: typeof AuthRoute
   CategoriesRoute: typeof CategoriesRoute
   ContactRoute: typeof ContactRoute
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   HelpRoute: typeof HelpRoute
+  MaintenanceRoute: typeof MaintenanceRoute
   MoviesRoute: typeof MoviesRoute
+  MunowatchRoute: typeof MunowatchRoute
+  NollywoodRoute: typeof NollywoodRoute
+  OriginalsRoute: typeof OriginalsRoute
   PlansRoute: typeof PlansRoute
   PrivacyRoute: typeof PrivacyRoute
+  RegisterRoute: typeof RegisterRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SearchRoute: typeof SearchRoute
   SeriesRoute: typeof SeriesRouteWithChildren
+  SportsRoute: typeof SportsRouteWithChildren
   TermsRoute: typeof TermsRoute
+  ApiAuthRoute: typeof ApiAuthRoute
+  ApiDownloadRoute: typeof ApiDownloadRoute
+  ApiLocalDbRoute: typeof ApiLocalDbRoute
+  ApiPosterRoute: typeof ApiPosterRoute
+  ApiVitalsRoute: typeof ApiVitalsRoute
   MovieSlugRoute: typeof MovieSlugRoute
+  TitleDetailPathRoute: typeof TitleDetailPathRoute
+  ApiAppDownloadRoute: typeof ApiAppDownloadRoute
+  ApiCronMunowatchSyncRoute: typeof ApiCronMunowatchSyncRoute
+  ApiCronReconcilePaymentsRoute: typeof ApiCronReconcilePaymentsRoute
+  ApiCronYocinemaSyncRoute: typeof ApiCronYocinemaSyncRoute
+  ApiMaintenanceAdminSessionRoute: typeof ApiMaintenanceAdminSessionRoute
+  ApiMaintenanceStatusRoute: typeof ApiMaintenanceStatusRoute
+  ApiMobileAccountRoute: typeof ApiMobileAccountRoute
+  ApiMobileAppUpdateRoute: typeof ApiMobileAppUpdateRoute
+  ApiMobileAuthRoute: typeof ApiMobileAuthRoute
+  ApiMobileCatalogRoute: typeof ApiMobileCatalogRoute
+  ApiMobileDevicesRoute: typeof ApiMobileDevicesRoute
+  ApiMobileDownloadRoute: typeof ApiMobileDownloadRoute
+  ApiMobileHealthRoute: typeof ApiMobileHealthRoute
+  ApiMobilePaymentsRoute: typeof ApiMobilePaymentsRoute
+  ApiMobilePreviewHeartbeatRoute: typeof ApiMobilePreviewHeartbeatRoute
+  ApiMobileReferralsRoute: typeof ApiMobileReferralsRoute
+  ApiMobileStreamRoute: typeof ApiMobileStreamRoute
+  ApiMoviesPlaybackFailureRoute: typeof ApiMoviesPlaybackFailureRoute
+  ApiMunowatchChannelsRoute: typeof ApiMunowatchChannelsRoute
+  ApiMunowatchPlayRoute: typeof ApiMunowatchPlayRoute
+  ApiMunowatchStatsRoute: typeof ApiMunowatchStatsRoute
+  ApiPreviewBeatRoute: typeof ApiPreviewBeatRoute
+  ApiYocinemaAxisPosterRoute: typeof ApiYocinemaAxisPosterRoute
+  ApiYocinemaAxisSubtitleRoute: typeof ApiYocinemaAxisSubtitleRoute
+  ApiYocinemaDownloadRoute: typeof ApiYocinemaDownloadRoute
+  ApiYocinemaImageRoute: typeof ApiYocinemaImageRoute
+  ApiYocinemaPlayRoute: typeof ApiYocinemaPlayRoute
+  ApiMoviesIdPlaybackRoute: typeof ApiMoviesIdPlaybackRoute
+  ApiMunowatchMovieIdRoute: typeof ApiMunowatchMovieIdRoute
+  ApiMunowatchSeriesCodeRoute: typeof ApiMunowatchSeriesCodeRoute
   ApiPublicMarzpayWebhookRoute: typeof ApiPublicMarzpayWebhookRoute
 }
 
@@ -427,6 +1183,13 @@ declare module '@tanstack/react-router' {
       path: '/about'
       fullPath: '/about'
       preLoaderRoute: typeof AboutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/app': {
+      id: '/app'
+      path: '/app'
+      fullPath: '/app'
+      preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth': {
@@ -464,11 +1227,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HelpRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/maintenance': {
+      id: '/maintenance'
+      path: '/maintenance'
+      fullPath: '/maintenance'
+      preLoaderRoute: typeof MaintenanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/movies': {
       id: '/movies'
       path: '/movies'
       fullPath: '/movies'
       preLoaderRoute: typeof MoviesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/munowatch': {
+      id: '/munowatch'
+      path: '/munowatch'
+      fullPath: '/munowatch'
+      preLoaderRoute: typeof MunowatchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/nollywood': {
+      id: '/nollywood'
+      path: '/nollywood'
+      fullPath: '/nollywood'
+      preLoaderRoute: typeof NollywoodRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/originals': {
+      id: '/originals'
+      path: '/originals'
+      fullPath: '/originals'
+      preLoaderRoute: typeof OriginalsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/plans': {
@@ -483,6 +1274,13 @@ declare module '@tanstack/react-router' {
       path: '/privacy'
       fullPath: '/privacy'
       preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/register': {
+      id: '/register'
+      path: '/register'
+      fullPath: '/register'
+      preLoaderRoute: typeof RegisterRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/reset-password': {
@@ -506,6 +1304,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SeriesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sports': {
+      id: '/sports'
+      path: '/sports'
+      fullPath: '/sports'
+      preLoaderRoute: typeof SportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/terms': {
       id: '/terms'
       path: '/terms'
@@ -527,6 +1332,55 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/choose-catalogue': {
+      id: '/_authenticated/choose-catalogue'
+      path: '/choose-catalogue'
+      fullPath: '/choose-catalogue'
+      preLoaderRoute: typeof AuthenticatedChooseCatalogueRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/referrals': {
+      id: '/_authenticated/referrals'
+      path: '/referrals'
+      fullPath: '/referrals'
+      preLoaderRoute: typeof AuthenticatedReferralsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/api/auth': {
+      id: '/api/auth'
+      path: '/api/auth'
+      fullPath: '/api/auth'
+      preLoaderRoute: typeof ApiAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/download': {
+      id: '/api/download'
+      path: '/api/download'
+      fullPath: '/api/download'
+      preLoaderRoute: typeof ApiDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/local-db': {
+      id: '/api/local-db'
+      path: '/api/local-db'
+      fullPath: '/api/local-db'
+      preLoaderRoute: typeof ApiLocalDbRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/poster': {
+      id: '/api/poster'
+      path: '/api/poster'
+      fullPath: '/api/poster'
+      preLoaderRoute: typeof ApiPosterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/vitals': {
+      id: '/api/vitals'
+      path: '/api/vitals'
+      fullPath: '/api/vitals'
+      preLoaderRoute: typeof ApiVitalsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/movie/$slug': {
       id: '/movie/$slug'
       path: '/movie/$slug'
@@ -541,11 +1395,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SeriesSlugRouteImport
       parentRoute: typeof SeriesRoute
     }
+    '/sports/$matchId': {
+      id: '/sports/$matchId'
+      path: '/$matchId'
+      fullPath: '/sports/$matchId'
+      preLoaderRoute: typeof SportsMatchIdRouteImport
+      parentRoute: typeof SportsRoute
+    }
+    '/title/$detailPath': {
+      id: '/title/$detailPath'
+      path: '/title/$detailPath'
+      fullPath: '/title/$detailPath'
+      preLoaderRoute: typeof TitleDetailPathRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/admin/': {
       id: '/_authenticated/admin/'
       path: '/'
       fullPath: '/admin/'
       preLoaderRoute: typeof AuthenticatedAdminIndexRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/android-app': {
+      id: '/_authenticated/admin/android-app'
+      path: '/android-app'
+      fullPath: '/admin/android-app'
+      preLoaderRoute: typeof AuthenticatedAdminAndroidAppRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
     '/_authenticated/admin/categories': {
@@ -555,11 +1430,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminCategoriesRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/devices': {
+      id: '/_authenticated/admin/devices'
+      path: '/devices'
+      fullPath: '/admin/devices'
+      preLoaderRoute: typeof AuthenticatedAdminDevicesRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/maintenance': {
+      id: '/_authenticated/admin/maintenance'
+      path: '/maintenance'
+      fullPath: '/admin/maintenance'
+      preLoaderRoute: typeof AuthenticatedAdminMaintenanceRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/movies': {
       id: '/_authenticated/admin/movies'
       path: '/movies'
       fullPath: '/admin/movies'
       preLoaderRoute: typeof AuthenticatedAdminMoviesRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/munowatch': {
+      id: '/_authenticated/admin/munowatch'
+      path: '/munowatch'
+      fullPath: '/admin/munowatch'
+      preLoaderRoute: typeof AuthenticatedAdminMunowatchRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/non-translated': {
+      id: '/_authenticated/admin/non-translated'
+      path: '/non-translated'
+      fullPath: '/admin/non-translated'
+      preLoaderRoute: typeof AuthenticatedAdminNonTranslatedRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
     '/_authenticated/admin/payments': {
@@ -569,11 +1472,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminPaymentsRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/performance': {
+      id: '/_authenticated/admin/performance'
+      path: '/performance'
+      fullPath: '/admin/performance'
+      preLoaderRoute: typeof AuthenticatedAdminPerformanceRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/plans': {
       id: '/_authenticated/admin/plans'
       path: '/plans'
       fullPath: '/admin/plans'
       preLoaderRoute: typeof AuthenticatedAdminPlansRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/promo-codes': {
+      id: '/_authenticated/admin/promo-codes'
+      path: '/promo-codes'
+      fullPath: '/admin/promo-codes'
+      preLoaderRoute: typeof AuthenticatedAdminPromoCodesRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/referrals': {
+      id: '/_authenticated/admin/referrals'
+      path: '/referrals'
+      fullPath: '/admin/referrals'
+      preLoaderRoute: typeof AuthenticatedAdminReferralsRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/security': {
+      id: '/_authenticated/admin/security'
+      path: '/security'
+      fullPath: '/admin/security'
+      preLoaderRoute: typeof AuthenticatedAdminSecurityRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
     '/_authenticated/admin/series': {
@@ -583,11 +1514,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminSeriesRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/streaming': {
+      id: '/_authenticated/admin/streaming'
+      path: '/streaming'
+      fullPath: '/admin/streaming'
+      preLoaderRoute: typeof AuthenticatedAdminStreamingRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/users': {
       id: '/_authenticated/admin/users'
       path: '/users'
       fullPath: '/admin/users'
       preLoaderRoute: typeof AuthenticatedAdminUsersRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/yocinema': {
+      id: '/_authenticated/admin/yocinema'
+      path: '/yocinema'
+      fullPath: '/admin/yocinema'
+      preLoaderRoute: typeof AuthenticatedAdminYocinemaRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
     '/_authenticated/checkout/$plan': {
@@ -604,12 +1549,229 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedWatchSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/api/app/download': {
+      id: '/api/app/download'
+      path: '/api/app/download'
+      fullPath: '/api/app/download'
+      preLoaderRoute: typeof ApiAppDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/munowatch-sync': {
+      id: '/api/cron/munowatch-sync'
+      path: '/api/cron/munowatch-sync'
+      fullPath: '/api/cron/munowatch-sync'
+      preLoaderRoute: typeof ApiCronMunowatchSyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/reconcile-payments': {
+      id: '/api/cron/reconcile-payments'
+      path: '/api/cron/reconcile-payments'
+      fullPath: '/api/cron/reconcile-payments'
+      preLoaderRoute: typeof ApiCronReconcilePaymentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/yocinema-sync': {
+      id: '/api/cron/yocinema-sync'
+      path: '/api/cron/yocinema-sync'
+      fullPath: '/api/cron/yocinema-sync'
+      preLoaderRoute: typeof ApiCronYocinemaSyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/maintenance/admin-session': {
+      id: '/api/maintenance/admin-session'
+      path: '/api/maintenance/admin-session'
+      fullPath: '/api/maintenance/admin-session'
+      preLoaderRoute: typeof ApiMaintenanceAdminSessionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/maintenance/status': {
+      id: '/api/maintenance/status'
+      path: '/api/maintenance/status'
+      fullPath: '/api/maintenance/status'
+      preLoaderRoute: typeof ApiMaintenanceStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/account': {
+      id: '/api/mobile/account'
+      path: '/api/mobile/account'
+      fullPath: '/api/mobile/account'
+      preLoaderRoute: typeof ApiMobileAccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/app-update': {
+      id: '/api/mobile/app-update'
+      path: '/api/mobile/app-update'
+      fullPath: '/api/mobile/app-update'
+      preLoaderRoute: typeof ApiMobileAppUpdateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/auth': {
+      id: '/api/mobile/auth'
+      path: '/api/mobile/auth'
+      fullPath: '/api/mobile/auth'
+      preLoaderRoute: typeof ApiMobileAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/catalog': {
+      id: '/api/mobile/catalog'
+      path: '/api/mobile/catalog'
+      fullPath: '/api/mobile/catalog'
+      preLoaderRoute: typeof ApiMobileCatalogRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/devices': {
+      id: '/api/mobile/devices'
+      path: '/api/mobile/devices'
+      fullPath: '/api/mobile/devices'
+      preLoaderRoute: typeof ApiMobileDevicesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/download': {
+      id: '/api/mobile/download'
+      path: '/api/mobile/download'
+      fullPath: '/api/mobile/download'
+      preLoaderRoute: typeof ApiMobileDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/health': {
+      id: '/api/mobile/health'
+      path: '/api/mobile/health'
+      fullPath: '/api/mobile/health'
+      preLoaderRoute: typeof ApiMobileHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/payments': {
+      id: '/api/mobile/payments'
+      path: '/api/mobile/payments'
+      fullPath: '/api/mobile/payments'
+      preLoaderRoute: typeof ApiMobilePaymentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/preview-heartbeat': {
+      id: '/api/mobile/preview-heartbeat'
+      path: '/api/mobile/preview-heartbeat'
+      fullPath: '/api/mobile/preview-heartbeat'
+      preLoaderRoute: typeof ApiMobilePreviewHeartbeatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/referrals': {
+      id: '/api/mobile/referrals'
+      path: '/api/mobile/referrals'
+      fullPath: '/api/mobile/referrals'
+      preLoaderRoute: typeof ApiMobileReferralsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mobile/stream': {
+      id: '/api/mobile/stream'
+      path: '/api/mobile/stream'
+      fullPath: '/api/mobile/stream'
+      preLoaderRoute: typeof ApiMobileStreamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/movies/playback-failure': {
+      id: '/api/movies/playback-failure'
+      path: '/api/movies/playback-failure'
+      fullPath: '/api/movies/playback-failure'
+      preLoaderRoute: typeof ApiMoviesPlaybackFailureRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/munowatch/channels': {
+      id: '/api/munowatch/channels'
+      path: '/api/munowatch/channels'
+      fullPath: '/api/munowatch/channels'
+      preLoaderRoute: typeof ApiMunowatchChannelsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/munowatch/play': {
+      id: '/api/munowatch/play'
+      path: '/api/munowatch/play'
+      fullPath: '/api/munowatch/play'
+      preLoaderRoute: typeof ApiMunowatchPlayRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/munowatch/stats': {
+      id: '/api/munowatch/stats'
+      path: '/api/munowatch/stats'
+      fullPath: '/api/munowatch/stats'
+      preLoaderRoute: typeof ApiMunowatchStatsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/preview/beat': {
+      id: '/api/preview/beat'
+      path: '/api/preview/beat'
+      fullPath: '/api/preview/beat'
+      preLoaderRoute: typeof ApiPreviewBeatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/yocinema-axis/poster': {
+      id: '/api/yocinema-axis/poster'
+      path: '/api/yocinema-axis/poster'
+      fullPath: '/api/yocinema-axis/poster'
+      preLoaderRoute: typeof ApiYocinemaAxisPosterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/yocinema-axis/subtitle': {
+      id: '/api/yocinema-axis/subtitle'
+      path: '/api/yocinema-axis/subtitle'
+      fullPath: '/api/yocinema-axis/subtitle'
+      preLoaderRoute: typeof ApiYocinemaAxisSubtitleRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/yocinema/download': {
+      id: '/api/yocinema/download'
+      path: '/api/yocinema/download'
+      fullPath: '/api/yocinema/download'
+      preLoaderRoute: typeof ApiYocinemaDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/yocinema/image': {
+      id: '/api/yocinema/image'
+      path: '/api/yocinema/image'
+      fullPath: '/api/yocinema/image'
+      preLoaderRoute: typeof ApiYocinemaImageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/yocinema/play': {
+      id: '/api/yocinema/play'
+      path: '/api/yocinema/play'
+      fullPath: '/api/yocinema/play'
+      preLoaderRoute: typeof ApiYocinemaPlayRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/watch/episode/$id': {
       id: '/_authenticated/watch/episode/$id'
       path: '/watch/episode/$id'
       fullPath: '/watch/episode/$id'
       preLoaderRoute: typeof AuthenticatedWatchEpisodeIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/watch/title/$detailPath': {
+      id: '/_authenticated/watch/title/$detailPath'
+      path: '/watch/title/$detailPath'
+      fullPath: '/watch/title/$detailPath'
+      preLoaderRoute: typeof AuthenticatedWatchTitleDetailPathRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/api/movies/$id/playback': {
+      id: '/api/movies/$id/playback'
+      path: '/api/movies/$id/playback'
+      fullPath: '/api/movies/$id/playback'
+      preLoaderRoute: typeof ApiMoviesIdPlaybackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/munowatch/movie/$id': {
+      id: '/api/munowatch/movie/$id'
+      path: '/api/munowatch/movie/$id'
+      fullPath: '/api/munowatch/movie/$id'
+      preLoaderRoute: typeof ApiMunowatchMovieIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/munowatch/series/$code': {
+      id: '/api/munowatch/series/$code'
+      path: '/api/munowatch/series/$code'
+      fullPath: '/api/munowatch/series/$code'
+      preLoaderRoute: typeof ApiMunowatchSeriesCodeRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/public/marzpay/webhook': {
       id: '/api/public/marzpay/webhook'
@@ -622,22 +1784,44 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthenticatedAdminRouteChildren {
+  AuthenticatedAdminAndroidAppRoute: typeof AuthenticatedAdminAndroidAppRoute
   AuthenticatedAdminCategoriesRoute: typeof AuthenticatedAdminCategoriesRoute
+  AuthenticatedAdminDevicesRoute: typeof AuthenticatedAdminDevicesRoute
+  AuthenticatedAdminMaintenanceRoute: typeof AuthenticatedAdminMaintenanceRoute
   AuthenticatedAdminMoviesRoute: typeof AuthenticatedAdminMoviesRoute
+  AuthenticatedAdminMunowatchRoute: typeof AuthenticatedAdminMunowatchRoute
+  AuthenticatedAdminNonTranslatedRoute: typeof AuthenticatedAdminNonTranslatedRoute
   AuthenticatedAdminPaymentsRoute: typeof AuthenticatedAdminPaymentsRoute
+  AuthenticatedAdminPerformanceRoute: typeof AuthenticatedAdminPerformanceRoute
   AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
+  AuthenticatedAdminPromoCodesRoute: typeof AuthenticatedAdminPromoCodesRoute
+  AuthenticatedAdminReferralsRoute: typeof AuthenticatedAdminReferralsRoute
+  AuthenticatedAdminSecurityRoute: typeof AuthenticatedAdminSecurityRoute
   AuthenticatedAdminSeriesRoute: typeof AuthenticatedAdminSeriesRoute
+  AuthenticatedAdminStreamingRoute: typeof AuthenticatedAdminStreamingRoute
   AuthenticatedAdminUsersRoute: typeof AuthenticatedAdminUsersRoute
+  AuthenticatedAdminYocinemaRoute: typeof AuthenticatedAdminYocinemaRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
 }
 
 const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
+  AuthenticatedAdminAndroidAppRoute: AuthenticatedAdminAndroidAppRoute,
   AuthenticatedAdminCategoriesRoute: AuthenticatedAdminCategoriesRoute,
+  AuthenticatedAdminDevicesRoute: AuthenticatedAdminDevicesRoute,
+  AuthenticatedAdminMaintenanceRoute: AuthenticatedAdminMaintenanceRoute,
   AuthenticatedAdminMoviesRoute: AuthenticatedAdminMoviesRoute,
+  AuthenticatedAdminMunowatchRoute: AuthenticatedAdminMunowatchRoute,
+  AuthenticatedAdminNonTranslatedRoute: AuthenticatedAdminNonTranslatedRoute,
   AuthenticatedAdminPaymentsRoute: AuthenticatedAdminPaymentsRoute,
+  AuthenticatedAdminPerformanceRoute: AuthenticatedAdminPerformanceRoute,
   AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
+  AuthenticatedAdminPromoCodesRoute: AuthenticatedAdminPromoCodesRoute,
+  AuthenticatedAdminReferralsRoute: AuthenticatedAdminReferralsRoute,
+  AuthenticatedAdminSecurityRoute: AuthenticatedAdminSecurityRoute,
   AuthenticatedAdminSeriesRoute: AuthenticatedAdminSeriesRoute,
+  AuthenticatedAdminStreamingRoute: AuthenticatedAdminStreamingRoute,
   AuthenticatedAdminUsersRoute: AuthenticatedAdminUsersRoute,
+  AuthenticatedAdminYocinemaRoute: AuthenticatedAdminYocinemaRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
 }
 
@@ -647,17 +1831,24 @@ const AuthenticatedAdminRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRouteWithChildren
+  AuthenticatedChooseCatalogueRoute: typeof AuthenticatedChooseCatalogueRoute
+  AuthenticatedReferralsRoute: typeof AuthenticatedReferralsRoute
   AuthenticatedCheckoutPlanRoute: typeof AuthenticatedCheckoutPlanRoute
   AuthenticatedWatchSlugRoute: typeof AuthenticatedWatchSlugRoute
   AuthenticatedWatchEpisodeIdRoute: typeof AuthenticatedWatchEpisodeIdRoute
+  AuthenticatedWatchTitleDetailPathRoute: typeof AuthenticatedWatchTitleDetailPathRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
   AuthenticatedAdminRoute: AuthenticatedAdminRouteWithChildren,
+  AuthenticatedChooseCatalogueRoute: AuthenticatedChooseCatalogueRoute,
+  AuthenticatedReferralsRoute: AuthenticatedReferralsRoute,
   AuthenticatedCheckoutPlanRoute: AuthenticatedCheckoutPlanRoute,
   AuthenticatedWatchSlugRoute: AuthenticatedWatchSlugRoute,
   AuthenticatedWatchEpisodeIdRoute: AuthenticatedWatchEpisodeIdRoute,
+  AuthenticatedWatchTitleDetailPathRoute:
+    AuthenticatedWatchTitleDetailPathRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
@@ -674,23 +1865,77 @@ const SeriesRouteChildren: SeriesRouteChildren = {
 const SeriesRouteWithChildren =
   SeriesRoute._addFileChildren(SeriesRouteChildren)
 
+interface SportsRouteChildren {
+  SportsMatchIdRoute: typeof SportsMatchIdRoute
+}
+
+const SportsRouteChildren: SportsRouteChildren = {
+  SportsMatchIdRoute: SportsMatchIdRoute,
+}
+
+const SportsRouteWithChildren =
+  SportsRoute._addFileChildren(SportsRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AboutRoute: AboutRoute,
+  AppRoute: AppRoute,
   AuthRoute: AuthRoute,
   CategoriesRoute: CategoriesRoute,
   ContactRoute: ContactRoute,
   ForgotPasswordRoute: ForgotPasswordRoute,
   HelpRoute: HelpRoute,
+  MaintenanceRoute: MaintenanceRoute,
   MoviesRoute: MoviesRoute,
+  MunowatchRoute: MunowatchRoute,
+  NollywoodRoute: NollywoodRoute,
+  OriginalsRoute: OriginalsRoute,
   PlansRoute: PlansRoute,
   PrivacyRoute: PrivacyRoute,
+  RegisterRoute: RegisterRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SearchRoute: SearchRoute,
   SeriesRoute: SeriesRouteWithChildren,
+  SportsRoute: SportsRouteWithChildren,
   TermsRoute: TermsRoute,
+  ApiAuthRoute: ApiAuthRoute,
+  ApiDownloadRoute: ApiDownloadRoute,
+  ApiLocalDbRoute: ApiLocalDbRoute,
+  ApiPosterRoute: ApiPosterRoute,
+  ApiVitalsRoute: ApiVitalsRoute,
   MovieSlugRoute: MovieSlugRoute,
+  TitleDetailPathRoute: TitleDetailPathRoute,
+  ApiAppDownloadRoute: ApiAppDownloadRoute,
+  ApiCronMunowatchSyncRoute: ApiCronMunowatchSyncRoute,
+  ApiCronReconcilePaymentsRoute: ApiCronReconcilePaymentsRoute,
+  ApiCronYocinemaSyncRoute: ApiCronYocinemaSyncRoute,
+  ApiMaintenanceAdminSessionRoute: ApiMaintenanceAdminSessionRoute,
+  ApiMaintenanceStatusRoute: ApiMaintenanceStatusRoute,
+  ApiMobileAccountRoute: ApiMobileAccountRoute,
+  ApiMobileAppUpdateRoute: ApiMobileAppUpdateRoute,
+  ApiMobileAuthRoute: ApiMobileAuthRoute,
+  ApiMobileCatalogRoute: ApiMobileCatalogRoute,
+  ApiMobileDevicesRoute: ApiMobileDevicesRoute,
+  ApiMobileDownloadRoute: ApiMobileDownloadRoute,
+  ApiMobileHealthRoute: ApiMobileHealthRoute,
+  ApiMobilePaymentsRoute: ApiMobilePaymentsRoute,
+  ApiMobilePreviewHeartbeatRoute: ApiMobilePreviewHeartbeatRoute,
+  ApiMobileReferralsRoute: ApiMobileReferralsRoute,
+  ApiMobileStreamRoute: ApiMobileStreamRoute,
+  ApiMoviesPlaybackFailureRoute: ApiMoviesPlaybackFailureRoute,
+  ApiMunowatchChannelsRoute: ApiMunowatchChannelsRoute,
+  ApiMunowatchPlayRoute: ApiMunowatchPlayRoute,
+  ApiMunowatchStatsRoute: ApiMunowatchStatsRoute,
+  ApiPreviewBeatRoute: ApiPreviewBeatRoute,
+  ApiYocinemaAxisPosterRoute: ApiYocinemaAxisPosterRoute,
+  ApiYocinemaAxisSubtitleRoute: ApiYocinemaAxisSubtitleRoute,
+  ApiYocinemaDownloadRoute: ApiYocinemaDownloadRoute,
+  ApiYocinemaImageRoute: ApiYocinemaImageRoute,
+  ApiYocinemaPlayRoute: ApiYocinemaPlayRoute,
+  ApiMoviesIdPlaybackRoute: ApiMoviesIdPlaybackRoute,
+  ApiMunowatchMovieIdRoute: ApiMunowatchMovieIdRoute,
+  ApiMunowatchSeriesCodeRoute: ApiMunowatchSeriesCodeRoute,
   ApiPublicMarzpayWebhookRoute: ApiPublicMarzpayWebhookRoute,
 }
 export const routeTree = rootRouteImport

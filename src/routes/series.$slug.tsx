@@ -17,14 +17,17 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ms/PageHeader";
 import { BackButton } from "@/components/ms/BackButton";
 import { DownloadButton } from "@/components/ms/Premium";
+import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 
 export const Route = createFileRoute("/series/$slug")({
   loader: async ({ context, params }) => {
     if (typeof window !== "undefined") {
+      const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
+      if (prefEntries.some(([, val]) => val === "non_translated")) return null;
       const cached =
         context.queryClient.getQueryData(seriesQuery(params.slug).queryKey) ??
         getSeriesPreview(params.slug);
-      void context.queryClient.prefetchQuery(seriesQuery(params.slug));
+      void context.queryClient.prefetchQuery(seriesQuery(params.slug)).catch(() => null);
       return cached ? { title: cached.title, description: cached.description } : null;
     }
     const s = await context.queryClient.ensureQueryData(seriesQuery(params.slug));
@@ -43,8 +46,16 @@ export const Route = createFileRoute("/series/$slug")({
       : [{ title: "Series — MovieStream" }],
   }),
   pendingComponent: Spinner,
-  component: SeriesDetails,
+  component: SeriesDetailsGuard,
 });
+
+function SeriesDetailsGuard() {
+  const { user, contentPreference } = useAuth();
+  if (user && contentPreference === "non_translated") {
+    return <ProviderRestrictedNotice required="translated" />;
+  }
+  return <SeriesDetails />;
+}
 
 function SeriesDetails() {
   const { slug } = Route.useParams();
