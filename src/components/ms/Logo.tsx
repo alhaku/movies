@@ -27,11 +27,11 @@ export function Logo({ className }: { className?: string }) {
       to="/"
       activeOptions={{ exact: true, includeSearch: false }}
       activeProps={{ className: "" }}
-      className={cn("flex items-center gap-2.5", className)}
+      className={cn("flex items-center gap-1.5 sm:gap-2.5", className)}
       aria-label="MovieStream home"
     >
-      <LogoMark />
-      <span className="font-display text-2xl leading-none tracking-wider">
+      <LogoMark className="size-7 sm:size-8" />
+      <span className="font-display text-xl leading-none tracking-wider sm:text-2xl">
         Movie<span className="text-primary">Stream</span>
       </span>
     </Link>

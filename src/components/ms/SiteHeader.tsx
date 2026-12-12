@@ -1,6 +1,7 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import {
+  ArrowLeftRight,
   Clapperboard,
   Film,
   FolderTree,
@@ -10,6 +11,7 @@ import {
   Languages,
   LayoutDashboard,
   ListVideo,
+  Loader2,
   LogOut,
   Menu,
   MonitorSmartphone,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
 import { Logo } from "./Logo";
 import { GlobalSearchBar } from "./GlobalSearchBar";
 import { Button } from "@/components/ui/button";
@@ -43,6 +46,9 @@ import { withAuthTimeout } from "@/lib/auth-guard";
 import {
   CATALOGUE_PROVIDERS,
   PROVIDER_SCOPED_QUERY_KEYS,
+  isNonTranslatedOnlyPath,
+  isTranslatedOnlyPath,
+  type ContentPreference,
 } from "@/lib/content-preference";
 import { cn } from "@/lib/utils";
 
@@ -86,11 +92,16 @@ const NON_TRANSLATED_NAV: NavItem[] = [
 
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
-  const { user, isAdmin, contentPreference } = useAuth();
+  const { user, isAdmin, contentPreference, setContentPreference } = useAuth();
   const premium = usePremium();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [switchingCatalogue, setSwitchingCatalogue] = useState(false);
   const close = () => setMenuOpen(false);
   const navigate = useNavigate();
+  const router = useRouter();
+  const pathname = useRouterState({
+    select: (s) => (s.resolvedLocation ?? s.location).pathname,
+  });
   const qc = useQueryClient();
   const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
 
@@ -103,6 +114,32 @@ export function SiteHeader() {
 
   const activeProviderMeta =
     user && contentPreference ? CATALOGUE_PROVIDERS[contentPreference] : null;
+  const targetPreference: ContentPreference | null =
+    user && contentPreference
+      ? contentPreference === "translated"
+        ? "non_translated"
+        : "translated"
+      : null;
+
+  async function handleQuickSwitchCatalogue() {
+    if (!targetPreference || switchingCatalogue) return;
+    setSwitchingCatalogue(true);
+    try {
+      const ok = await setContentPreference(targetPreference);
+      if (!ok) return;
+      const nextMeta = CATALOGUE_PROVIDERS[targetPreference];
+      const onIncompatibleRoute =
+        (targetPreference === "translated" && isNonTranslatedOnlyPath(pathname)) ||
+        (targetPreference === "non_translated" && isTranslatedOnlyPath(pathname));
+      if (onIncompatibleRoute) {
+        await navigate({ to: "/", replace: true });
+      }
+      await router.invalidate();
+      toast.success(`Switched to ${nextMeta.title} (${nextMeta.providerName}).`);
+    } finally {
+      setSwitchingCatalogue(false);
+    }
+  }
 
   useEffect(() => {
     const on = () => {
@@ -173,7 +210,35 @@ export function SiteHeader() {
             </Link>
           ))}
         </nav>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+          {targetPreference && (
+            <button
+              type="button"
+              disabled={switchingCatalogue}
+              onClick={() => void handleQuickSwitchCatalogue()}
+              aria-label={
+                targetPreference === "translated"
+                  ? "Switch to Translated Movies"
+                  : "Switch to Non-Translated Movies"
+              }
+              title={
+                targetPreference === "translated"
+                  ? "Switch to Translated Movies (SoftWatch)"
+                  : "Switch to Non-Translated Movies (YOCINEMA)"
+              }
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-primary/40 bg-primary/15 px-2 text-[11px] font-semibold whitespace-nowrap text-foreground transition-colors hover:border-primary hover:bg-primary/25 disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 sm:gap-1.5 sm:px-3 sm:text-xs"
+            >
+              {switchingCatalogue ? (
+                <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
+              ) : (
+                <ArrowLeftRight className="size-3.5 shrink-0 text-primary" />
+              )}
+              <span>
+                <span className="hidden sm:inline lg:hidden xl:inline">Switch to </span>
+                {targetPreference === "translated" ? "Translated" : "Non-Translated"}
+              </span>
+            </button>
+          )}
           <GlobalSearchBar />
           {user ? (
             <DropdownMenu>
@@ -182,7 +247,7 @@ export function SiteHeader() {
                   variant="glass"
                   size="icon"
                   aria-label="Account menu"
-                  className="relative size-10"
+                  className="relative size-9 sm:size-10"
                 >
                   <User className="size-5" />
                   {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
@@ -249,7 +314,7 @@ export function SiteHeader() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-10 lg:hidden"
+                className="size-9 sm:size-10 lg:hidden"
                 aria-label="Open menu"
               >
                 <Menu className="size-5" />

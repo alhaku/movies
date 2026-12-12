@@ -474,7 +474,7 @@ export function GlobalSearchBar() {
         size="icon"
         aria-label="Search movies and series"
         aria-expanded={mobileOpen}
-        className="size-10 md:hidden"
+        className="size-9 sm:size-10 md:hidden"
         onClick={() => setMobileOpen((prev) => !prev)}
       >
         {mobileOpen ? <X className="size-5" /> : <Search className="size-5" />}
