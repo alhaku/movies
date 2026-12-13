@@ -1,14 +1,18 @@
-// Server-only Dedicated Bunny Stream Mirror service.
-// Uses EXCLUSIVELY `BUNNY_MIRROR_*` environment variables (separate from primary `BUNNY_STREAM_*`)
-// so translated catalog titles can be hosted & transcoded to fast adaptive HLS in a dedicated
-// Bunny Stream library and automatically preferred during playback without proxying video bytes.
+// Server-only Fully Automatic Dedicated Bunny Stream Mirror Service.
+// Uses EXCLUSIVELY `BUNNY_MIRROR_*` environment variables (isolated from primary `BUNNY_STREAM_*`)
+// to automatically mirror translated movies & episodes into a dedicated Bunny Stream library
+// for fast adaptive HLS playback—with ZERO manual uploads and multi-layer duplicate prevention:
+//   1. Catalog-level deduplication by normalized title/episode (`dedupe_key`) & normalized URL hash (`source_url_hash`).
+//   2. Live Bunny Stream library reconciliation (adopts existing Bunny videos instead of re-uploading).
+//   3. Atomic PostgreSQL unique claim (`23505` guard) BEFORE calling Bunny `/videos/fetch` so even
+//      concurrent server containers or viewer play triggers can NEVER upload the same movie twice.
 //
 // SECURITY:
-// - Never import in client bundles; never return BUNNY_MIRROR_API_KEY or BUNNY_MIRROR_TOKEN_AUTH_KEY.
-// - Enforces strict public HTTPS URL validation (blocks loopback/private/link-local hosts) before
-//   calling Bunny's server-side `/videos/fetch` API.
-// - Database queries use parameterized Supabase client builders; table RLS restricts access to service_role.
+// - Server-only module; never returns BUNNY_MIRROR_API_KEY or BUNNY_MIRROR_TOKEN_AUTH_KEY.
+// - Enforces strict public HTTPS URL validation (blocks loopback/private/link-local hosts).
+// - Uses parameterized Supabase queries; table RLS restricts access to service_role.
 
+import crypto from "node:crypto";
 import {
   buildBunnyEmbedPlaybackUrl,
   buildBunnySignedCdnUrl,
@@ -42,6 +46,8 @@ export type BunnyMirrorRecord = {
   duration_seconds: number | null;
   available_resolutions: string | null;
   source_url_host: string | null;
+  dedupe_key: string | null;
+  source_url_hash: string | null;
   last_error: string | null;
   created_at: string;
   updated_at: string;
@@ -70,6 +76,35 @@ export type BunnyMirrorConnectionStatus = {
   message: string;
 };
 
+export type BunnyMirrorAutoTickResult = {
+  ok: boolean;
+  skippedReason?: string;
+  trigger: "boot" | "scheduled" | "cron";
+  syncedChecked: number;
+  syncedReady: number;
+  adoptedExistingCount: number;
+  duplicatesSkippedCount: number;
+  activeEncodingCount: number;
+  enqueuedCount: number;
+  failedCount: number;
+  remainingEstimate: number;
+  finishedAt: string;
+};
+
+export type BunnyMirrorAutoStatus = {
+  enabled: boolean;
+  configured: boolean;
+  schedulerRunning: boolean;
+  runningNow: boolean;
+  intervalSeconds: number;
+  maxConcurrent: number;
+  lastRunAt: string | null;
+  lastResult: BunnyMirrorAutoTickResult | null;
+  totalAutoEnqueued: number;
+  totalAdoptedExisting: number;
+  totalDuplicatesPrevented: number;
+};
+
 export const BUNNY_STREAM_MIRRORS_SETUP_SQL = `
 CREATE TABLE IF NOT EXISTS public.bunny_stream_mirrors (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -90,34 +125,74 @@ CREATE TABLE IF NOT EXISTS public.bunny_stream_mirrors (
   duration_seconds integer NULL,
   available_resolutions text NULL,
   source_url_host text NULL,
+  dedupe_key text NULL,
+  source_url_hash text NULL,
   last_error text NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (external_id, media_type)
 );
+ALTER TABLE public.bunny_stream_mirrors
+  ADD COLUMN IF NOT EXISTS dedupe_key text NULL,
+  ADD COLUMN IF NOT EXISTS source_url_hash text NULL;
 CREATE INDEX IF NOT EXISTS bunny_stream_mirrors_status_idx
   ON public.bunny_stream_mirrors (status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS bunny_stream_mirrors_video_idx
   ON public.bunny_stream_mirrors (bunny_library_id, bunny_video_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bunny_stream_mirrors_dedupe_key_uidx
+  ON public.bunny_stream_mirrors (dedupe_key)
+  WHERE dedupe_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS bunny_stream_mirrors_source_hash_uidx
+  ON public.bunny_stream_mirrors (source_url_hash)
+  WHERE source_url_hash IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS bunny_stream_mirrors_lib_video_uidx
+  ON public.bunny_stream_mirrors (bunny_library_id, bunny_video_id)
+  WHERE bunny_video_id NOT LIKE 'pending:%';
 ALTER TABLE public.bunny_stream_mirrors ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.bunny_stream_mirrors FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.bunny_stream_mirrors TO service_role;
 `;
 
-const CACHE_TTL_MS = 2 * 60_000; // 2m positive & negative lookup cache (invalidated on admin writes)
+const CACHE_TTL_MS = 2 * 60_000;
 const LOOKUP_TIMEOUT_MS = 900;
 const BUNNY_API_TIMEOUT_MS = 12_000;
 const MAX_CACHE_ENTRIES = 5_000;
+const FAILED_RETRY_COOLDOWN_MS = 6 * 60 * 60_000; // 6h cooldown before auto-retrying a failed upstream URL
+const STALE_PENDING_CLAIM_MS = 5 * 60_000; // Clean up orphaned pending:* claims after 5m
+const BUNNY_LIBRARY_LIST_CACHE_TTL_MS = 5 * 60_000; // Cache existing Bunny library titles for 5m
+const PENDING_VIDEO_PREFIX = "pending:";
 
 type CacheEntry = {
   record: BunnyMirrorRecord | null;
   expiresAtMs: number;
 };
 
+type ExistingBunnyVideoSummary = {
+  guid: string;
+  title: string;
+  status: number;
+  encodeProgress: number;
+  length: number;
+  availableResolutions: string;
+};
+
 const globalMirrorState = globalThis as unknown as {
   __msBunnyMirrorCache?: Map<string, CacheEntry>;
   __msBunnyMirrorBootstrapPromise?: Promise<boolean> | null;
   __msBunnyMirrorDbUnavailableUntilMs?: number;
+  __msBunnyMirrorAutoSchedulerStarted?: boolean;
+  __msBunnyMirrorAutoInFlight?: Promise<BunnyMirrorAutoTickResult> | null;
+  __msBunnyMirrorAutoLastRunAt?: string | null;
+  __msBunnyMirrorAutoLastResult?: BunnyMirrorAutoTickResult | null;
+  __msBunnyMirrorAutoTotalEnqueued?: number;
+  __msBunnyMirrorAutoTotalAdopted?: number;
+  __msBunnyMirrorAutoTotalDupesPrevented?: number;
+  __msBunnyMirrorInFlightKeys?: Set<string>;
+  __msBunnyLibraryIndexCache?: {
+    libraryId: string;
+    byNormalizedTitle: Map<string, ExistingBunnyVideoSummary>;
+    fetchedAtMs: number;
+  } | null;
 };
 
 function getCache(): Map<string, CacheEntry> {
@@ -135,11 +210,21 @@ function getCache(): Map<string, CacheEntry> {
   return map;
 }
 
+function getInFlightKeys(): Set<string> {
+  if (!globalMirrorState.__msBunnyMirrorInFlightKeys) {
+    globalMirrorState.__msBunnyMirrorInFlightKeys = new Set();
+  }
+  return globalMirrorState.__msBunnyMirrorInFlightKeys;
+}
+
 function cacheKey(externalId: string, mediaType: BunnyMirrorMediaType): string {
   return `${mediaType}:${externalId.trim()}`;
 }
 
-export function invalidateBunnyMirrorCache(externalId?: string, mediaType?: BunnyMirrorMediaType): void {
+export function invalidateBunnyMirrorCache(
+  externalId?: string,
+  mediaType?: BunnyMirrorMediaType,
+): void {
   const cache = getCache();
   if (externalId && mediaType) {
     cache.delete(cacheKey(externalId, mediaType));
@@ -147,6 +232,82 @@ export function invalidateBunnyMirrorCache(externalId?: string, mediaType?: Bunn
   }
   cache.clear();
 }
+
+// =============================================================================
+// Deterministic Deduplication Fingerprints
+// =============================================================================
+
+function slugNormalize(raw: string | null | undefined): string {
+  return (raw ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** Builds the canonical display title stored in Bunny Stream for a movie or episode. */
+export function buildBunnyMirrorDisplayTitle(params: {
+  mediaType: BunnyMirrorMediaType;
+  title: string;
+  seriesTitle?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+}): string {
+  const base =
+    params.mediaType === "episode" && params.seriesTitle?.trim()
+      ? `${params.seriesTitle.trim()} S${String(params.seasonNumber ?? 1).padStart(2, "0")}E${String(params.episodeNumber ?? 1).padStart(2, "0")} - ${params.title.trim()}`
+      : params.title.trim();
+  return base.slice(0, 180);
+}
+
+/** Normalizes a Bunny Stream video title so existing videos in the library are reliably matched. */
+export function normalizeBunnyTitleForMatch(title: string | null | undefined): string {
+  return slugNormalize(title);
+}
+
+/**
+ * Deterministic deduplication key per logical movie/episode.
+ * Ensures the same movie/episode (even if listed under two different catalog IDs) can never be uploaded twice.
+ */
+export function buildBunnyMirrorDedupeKey(params: {
+  mediaType: BunnyMirrorMediaType;
+  title: string;
+  seriesTitle?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+  vjName?: string | null;
+}): string {
+  const vj = slugNormalize(params.vjName);
+  if (params.mediaType === "episode") {
+    const series = slugNormalize(params.seriesTitle) || slugNormalize(params.title);
+    const s = String(Math.max(1, Math.floor(params.seasonNumber ?? 1))).padStart(2, "0");
+    const e = String(Math.max(1, Math.floor(params.episodeNumber ?? 1))).padStart(2, "0");
+    return `episode:${series}:s${s}e${e}${vj ? `:${vj}` : ""}`;
+  }
+  const titleSlug = slugNormalize(params.title);
+  return `movie:${titleSlug}${vj ? `:${vj}` : ""}`;
+}
+
+/**
+ * Hashes the canonical video URL (host + pathname, stripping expiring query tokens) so two catalog
+ * entries pointing to the exact same upstream MP4/video file never trigger duplicate Bunny uploads.
+ */
+export function buildBunnyMirrorSourceUrlHash(rawUrl: string | null | undefined): string | null {
+  const safe = validateSafeMirrorFetchUrl(rawUrl);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    const canonical = `${parsed.hostname.toLowerCase()}${decodeURIComponent(parsed.pathname).replace(/\/+/g, "/")}`;
+    return crypto.createHash("sha256").update(canonical).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+// =============================================================================
+// Database Client & Table Bootstrap
+// =============================================================================
 
 function isDbEnabled(): boolean {
   if (typeof process !== "undefined" && process.env["VITEST"]) return false;
@@ -187,24 +348,32 @@ async function ensureMirrorTable(): Promise<boolean> {
   return globalMirrorState.__msBunnyMirrorBootstrapPromise;
 }
 
+type DbError = { message?: string; code?: string } | null;
+
 type MirrorTableClient = {
   from: (table: "bunny_stream_mirrors") => {
     select: (cols: string) => {
       eq: (col: string, val: string) => {
         eq: (col2: string, val2: string) => {
-          maybeSingle: () => Promise<{ data: BunnyMirrorRecord | null; error: { message?: string; code?: string } | null }>;
+          maybeSingle: () => Promise<{ data: BunnyMirrorRecord | null; error: DbError }>;
         };
+        maybeSingle: () => Promise<{ data: BunnyMirrorRecord | null; error: DbError }>;
         order: (col: string, opts: { ascending: boolean }) => {
-          limit: (n: number) => Promise<{ data: BunnyMirrorRecord[] | null; error: { message?: string; code?: string } | null }>;
+          limit: (n: number) => Promise<{ data: BunnyMirrorRecord[] | null; error: DbError }>;
         };
       };
       in: (col: string, vals: string[]) => {
         order: (col: string, opts: { ascending: boolean }) => {
-          limit: (n: number) => Promise<{ data: BunnyMirrorRecord[] | null; error: { message?: string; code?: string } | null }>;
+          limit: (n: number) => Promise<{ data: BunnyMirrorRecord[] | null; error: DbError }>;
         };
       };
       order: (col: string, opts: { ascending: boolean }) => {
-        limit: (n: number) => Promise<{ data: BunnyMirrorRecord[] | null; error: { message?: string; code?: string } | null }>;
+        limit: (n: number) => Promise<{ data: BunnyMirrorRecord[] | null; error: DbError }>;
+      };
+    };
+    insert: (row: Record<string, unknown>) => {
+      select: (cols: string) => {
+        single: () => Promise<{ data: BunnyMirrorRecord | null; error: DbError }>;
       };
     };
     upsert: (
@@ -212,17 +381,17 @@ type MirrorTableClient = {
       opts: { onConflict: string },
     ) => {
       select: (cols: string) => {
-        single: () => Promise<{ data: BunnyMirrorRecord | null; error: { message?: string; code?: string } | null }>;
+        single: () => Promise<{ data: BunnyMirrorRecord | null; error: DbError }>;
       };
     };
     update: (patch: Record<string, unknown>) => {
       eq: (col: string, val: string) => {
-        eq: (col2: string, val2: string) => Promise<{ error: { message?: string; code?: string } | null }>;
+        eq: (col2: string, val2: string) => Promise<{ error: DbError }>;
       };
     };
     delete: () => {
       eq: (col: string, val: string) => {
-        eq: (col2: string, val2: string) => Promise<{ error: { message?: string; code?: string } | null }>;
+        eq: (col2: string, val2: string) => Promise<{ error: DbError }>;
       };
     };
   };
@@ -232,6 +401,10 @@ async function getMirrorTableClient(): Promise<MirrorTableClient> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   return supabaseAdmin as unknown as MirrorTableClient;
 }
+
+// =============================================================================
+// SSRF & Status Validation
+// =============================================================================
 
 function isPrivateOrDisallowedHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -246,7 +419,6 @@ function isPrivateOrDisallowedHost(hostname: string): boolean {
   ) {
     return true;
   }
-  // IPv4 private / loopback / link-local / CGNAT / metadata checks
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4Match) {
     const a = Number(ipv4Match[1]);
@@ -257,17 +429,16 @@ function isPrivateOrDisallowedHost(hostname: string): boolean {
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
   }
-  // IPv6 ULA / link-local
-  if (host.includes(":") && (/^(fc|fd|fe[89ab]|::1|::ffff:127\.|::ffff:10\.|::ffff:169\.254\.)/i.test(host))) {
+  if (
+    host.includes(":") &&
+    /^(fc|fd|fe[89ab]|::1|::ffff:127\.|::ffff:10\.|::ffff:169\.254\.)/i.test(host)
+  ) {
     return true;
   }
   return false;
 }
 
-/**
- * Validates that a remote video URL passed to Bunny's `/videos/fetch` API is a strict public HTTPS URL
- * and never targets localhost, link-local metadata, or private network ranges.
- */
+/** Validates that a remote video URL passed to Bunny `/videos/fetch` is a strict public HTTPS URL. */
 export function validateSafeMirrorFetchUrl(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
   if (!trimmed || trimmed.length > 2048) return null;
@@ -298,13 +469,46 @@ export function mapBunnyNumericStatus(
   return "queued";
 }
 
+function isPendingPlaceholderId(videoId: string | null | undefined): boolean {
+  return Boolean(videoId && videoId.startsWith(PENDING_VIDEO_PREFIX));
+}
+
+function isRowActiveEncoding(row: Pick<BunnyMirrorRecord, "status" | "bunny_video_id" | "updated_at">): boolean {
+  if (row.status !== "queued" && row.status !== "processing" && row.status !== "transcoding") {
+    return false;
+  }
+  if (isPendingPlaceholderId(row.bunny_video_id)) {
+    const updatedMs = Date.parse(row.updated_at);
+    if (Number.isFinite(updatedMs) && Date.now() - updatedMs > STALE_PENDING_CLAIM_MS) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isRowEligibleForAutoSkip(row: BunnyMirrorRecord, nowMs: number): boolean {
+  if (row.status === "ready" || isRowActiveEncoding(row)) return true;
+  if (row.status === "failed") {
+    const updatedMs = Date.parse(row.updated_at);
+    if (Number.isFinite(updatedMs) && nowMs - updatedMs < FAILED_RETRY_COOLDOWN_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// =============================================================================
+// Fast Playback Lookup & HLS URL Builder
+// =============================================================================
+
 /**
  * Fast, RAM-cached lookup for a `ready` Bunny Stream mirror for a translated movie or episode.
- * Never throws or blocks playback — returns `null` cleanly if not mirrored or DB is unavailable.
+ * Never throws or blocks playback — returns `null` cleanly if not yet mirrored.
  */
 export async function lookupReadyBunnyMirror(
   externalId: string | null | undefined,
   mediaType: BunnyMirrorMediaType,
+  optionalDedupeKey?: string | null,
 ): Promise<BunnyMirrorRecord | null> {
   const cleanId = externalId?.trim();
   if (!cleanId) return null;
@@ -313,7 +517,11 @@ export async function lookupReadyBunnyMirror(
   const now = Date.now();
   const cached = getCache().get(key);
   if (cached && cached.expiresAtMs > now) {
-    return cached.record && cached.record.status === "ready" ? cached.record : null;
+    return cached.record &&
+      cached.record.status === "ready" &&
+      !isPendingPlaceholderId(cached.record.bunny_video_id)
+      ? cached.record
+      : null;
   }
 
   if (!isDbEnabled()) return null;
@@ -321,27 +529,43 @@ export async function lookupReadyBunnyMirror(
   try {
     await ensureMirrorTable();
     const client = await getMirrorTableClient();
-    const queryPromise = client
-      .from("bunny_stream_mirrors")
-      .select("*")
-      .eq("external_id", cleanId)
-      .eq("media_type", mediaType)
-      .maybeSingle();
 
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) =>
-      setTimeout(() => resolve({ data: null, error: { message: "lookup timeout" } }), LOOKUP_TIMEOUT_MS),
-    );
-
-    const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
-    if (error) {
-      if (error.message !== "lookup timeout") {
+    const lookupPromise = (async (): Promise<BunnyMirrorRecord | null> => {
+      const { data, error } = await client
+        .from("bunny_stream_mirrors")
+        .select("*")
+        .eq("external_id", cleanId)
+        .eq("media_type", mediaType)
+        .maybeSingle();
+      if (error) {
         markDbTemporarilyUnavailable(error);
+        return null;
+      }
+      if (data) return data;
+
+      // Fallback lookup by dedupe_key so deduplicated duplicate catalog IDs reuse the same Bunny HLS video
+      if (optionalDedupeKey?.trim()) {
+        const { data: deduped } = await client
+          .from("bunny_stream_mirrors")
+          .select("*")
+          .eq("dedupe_key", optionalDedupeKey.trim())
+          .maybeSingle();
+        if (deduped) return deduped;
       }
       return null;
-    }
+    })();
 
-    getCache().set(key, { record: data ?? null, expiresAtMs: now + CACHE_TTL_MS });
-    return data && data.status === "ready" ? data : null;
+    const timeoutPromise = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS),
+    );
+
+    const record = await Promise.race([lookupPromise, timeoutPromise]);
+    getCache().set(key, { record: record ?? null, expiresAtMs: now + CACHE_TTL_MS });
+    return record &&
+      record.status === "ready" &&
+      !isPendingPlaceholderId(record.bunny_video_id)
+      ? record
+      : null;
   } catch (err) {
     markDbTemporarilyUnavailable(err);
     return null;
@@ -351,8 +575,7 @@ export async function lookupReadyBunnyMirror(
 /**
  * Builds the playback response for a `ready` Bunny Stream mirror row.
  * Prefers direct Bunny Stream adaptive HLS (`playlist.m3u8`) when a Pull Zone CDN hostname is known
- * so the app's native VideoPlayer delivers ~1-2s startup + full Picture-in-Picture support;
- * falls back cleanly to Bunny Media Player embed if only the library ID is configured.
+ * so the native VideoPlayer delivers ~1-2s startup + full Picture-in-Picture support.
  */
 export function buildBunnyMirrorPlayback(
   record: Pick<BunnyMirrorRecord, "bunny_library_id" | "bunny_video_id" | "bunny_cdn_hostname">,
@@ -362,14 +585,17 @@ export function buildBunnyMirrorPlayback(
     env?: Record<string, string | undefined>;
   },
 ): BunnyMirrorPlaybackResolution | null {
-  if (!isValidBunnyLibraryId(record.bunny_library_id) || !isValidBunnyVideoId(record.bunny_video_id)) {
+  if (
+    isPendingPlaceholderId(record.bunny_video_id) ||
+    !isValidBunnyLibraryId(record.bunny_library_id) ||
+    !isValidBunnyVideoId(record.bunny_video_id)
+  ) {
     return null;
   }
 
   const mirrorCfg = getBunnyMirrorServerConfig(options.env);
   const effectiveCdn =
     normalizeBunnyCdnHostname(record.bunny_cdn_hostname) ?? mirrorCfg.cdnHostname;
-  // Only apply BUNNY_MIRROR_TOKEN_AUTH_KEY if this record belongs to the configured mirror library
   const tokenAuthKey =
     mirrorCfg.tokenAuthKey && (!mirrorCfg.libraryId || mirrorCfg.libraryId === record.bunny_library_id)
       ? mirrorCfg.tokenAuthKey
@@ -424,8 +650,8 @@ export function buildBunnyMirrorPlayback(
   };
 }
 
-/** Lists all stored Bunny mirror rows (up to `limit`) for the admin migration dashboard. */
-export async function listAllBunnyMirrors(limit = 3000): Promise<BunnyMirrorRecord[]> {
+/** Lists all stored Bunny mirror rows (up to `limit`) for the status dashboard & scheduler. */
+export async function listAllBunnyMirrors(limit = 5000): Promise<BunnyMirrorRecord[]> {
   if (!isDbEnabled()) return [];
   try {
     await ensureMirrorTable();
@@ -458,7 +684,7 @@ export async function testBunnyMirrorConnection(): Promise<BunnyMirrorConnection
       reachable: false,
       libraryVideoCount: null,
       message:
-        "Add BUNNY_MIRROR_LIBRARY_ID, BUNNY_MIRROR_API_KEY, and BUNNY_MIRROR_CDN_HOSTNAME in server environment secrets to connect your dedicated Bunny Stream library.",
+        "Add BUNNY_MIRROR_LIBRARY_ID, BUNNY_MIRROR_API_KEY, and BUNNY_MIRROR_CDN_HOSTNAME in server secrets to activate automatic Bunny Stream uploads.",
     };
   }
 
@@ -513,11 +739,128 @@ export async function testBunnyMirrorConnection(): Promise<BunnyMirrorConnection
   }
 }
 
+// =============================================================================
+// Live Bunny Library Reconciliation (Prevents Uploading Videos Already in Bunny)
+// =============================================================================
+
+async function fetchExistingBunnyLibraryTitleMap(): Promise<Map<string, ExistingBunnyVideoSummary>> {
+  const cfg = getBunnyMirrorServerConfig();
+  if (!cfg.configured || !cfg.libraryId || !cfg.apiKey) {
+    return new Map();
+  }
+
+  const cached = globalMirrorState.__msBunnyLibraryIndexCache;
+  if (
+    cached &&
+    cached.libraryId === cfg.libraryId &&
+    Date.now() - cached.fetchedAtMs < BUNNY_LIBRARY_LIST_CACHE_TTL_MS
+  ) {
+    return cached.byNormalizedTitle;
+  }
+
+  const byNormalizedTitle = new Map<string, ExistingBunnyVideoSummary>();
+  const itemsPerPage = 100;
+  const maxPages = 40; // Up to 4,000 existing videos reconciled
+
+  try {
+    for (let page = 1; page <= maxPages; page += 1) {
+      const res = await fetch(
+        `https://video.bunnycdn.com/library/${encodeURIComponent(cfg.libraryId)}/videos?page=${page}&itemsPerPage=${itemsPerPage}`,
+        {
+          headers: { AccessKey: cfg.apiKey, Accept: "application/json" },
+          signal: AbortSignal.timeout(BUNNY_API_TIMEOUT_MS),
+        },
+      );
+      if (!res.ok) break;
+      const payload = (await res.json()) as {
+        totalItems?: number;
+        items?: Array<{
+          guid?: string;
+          title?: string;
+          status?: number;
+          encodeProgress?: number;
+          length?: number;
+          availableResolutions?: string;
+        }>;
+      };
+      const items = payload.items ?? [];
+      for (const item of items) {
+        if (!item.guid || !item.title || !isValidBunnyVideoId(item.guid)) continue;
+        // Skip failed uploads in Bunny so a working copy can replace them if needed
+        if (item.status === 5 || item.status === 6) continue;
+        const norm = normalizeBunnyTitleForMatch(item.title);
+        if (!norm || byNormalizedTitle.has(norm)) continue;
+        byNormalizedTitle.set(norm, {
+          guid: item.guid,
+          title: item.title,
+          status: typeof item.status === "number" ? item.status : 0,
+          encodeProgress: typeof item.encodeProgress === "number" ? Math.round(item.encodeProgress) : 0,
+          length: typeof item.length === "number" ? Math.round(item.length) : 0,
+          availableResolutions: item.availableResolutions?.trim() ?? "",
+        });
+      }
+      if (items.length < itemsPerPage) break;
+      if (typeof payload.totalItems === "number" && page * itemsPerPage >= payload.totalItems) {
+        break;
+      }
+    }
+
+    globalMirrorState.__msBunnyLibraryIndexCache = {
+      libraryId: cfg.libraryId,
+      byNormalizedTitle,
+      fetchedAtMs: Date.now(),
+    };
+  } catch {
+    // Return whatever was fetched; DB unique constraints still guarantee zero duplicates
+  }
+
+  return byNormalizedTitle;
+}
+
+function registerVideoInLibraryTitleCache(
+  libraryId: string,
+  displayTitle: string,
+  guid: string,
+): void {
+  const norm = normalizeBunnyTitleForMatch(displayTitle);
+  if (!norm) return;
+  if (
+    !globalMirrorState.__msBunnyLibraryIndexCache ||
+    globalMirrorState.__msBunnyLibraryIndexCache.libraryId !== libraryId
+  ) {
+    globalMirrorState.__msBunnyLibraryIndexCache = {
+      libraryId,
+      byNormalizedTitle: new Map(),
+      fetchedAtMs: Date.now(),
+    };
+  }
+  globalMirrorState.__msBunnyLibraryIndexCache.byNormalizedTitle.set(norm, {
+    guid,
+    title: displayTitle,
+    status: 2,
+    encodeProgress: 0,
+    length: 0,
+    availableResolutions: "",
+  });
+}
+
+// =============================================================================
+// Atomic Deduplicated Upload Claim & Execution
+// =============================================================================
+
+type EnqueueAutoOutcome =
+  | { outcome: "enqueued"; record: BunnyMirrorRecord }
+  | { outcome: "adopted"; record: BunnyMirrorRecord }
+  | { outcome: "duplicate"; reason: string }
+  | { outcome: "failed"; reason: string };
+
 /**
- * Triggers a server-to-server Bunny Stream remote fetch (`/videos/fetch`) into the dedicated
- * BUNNY_MIRROR_* library so Bunny pulls and transcodes the video directly to adaptive HLS.
+ * Atomically claims a movie/episode in PostgreSQL before contacting Bunny Stream:
+ * - Never uploads if the same `(external_id, media_type)`, `dedupe_key`, or `source_url_hash` already exists.
+ * - Adopts an existing video in the Bunny Stream library if the title already exists there.
+ * - Uses Postgres unique violation (`23505`) as a distributed lock across containers/workers.
  */
-export async function enqueueRemoteFetchToBunnyMirror(params: {
+async function claimAndUploadToBunnyMirror(params: {
   externalId: string;
   mediaType: BunnyMirrorMediaType;
   title: string;
@@ -527,211 +870,274 @@ export async function enqueueRemoteFetchToBunnyMirror(params: {
   vjName?: string | null;
   posterUrl?: string | null;
   sourceUrl: string;
-}): Promise<BunnyMirrorRecord> {
+  existingLibraryMap?: Map<string, ExistingBunnyVideoSummary>;
+}): Promise<EnqueueAutoOutcome> {
   const cfg = getBunnyMirrorServerConfig();
   if (!cfg.configured || !cfg.libraryId || !cfg.apiKey) {
-    throw new Error(
-      "Dedicated Bunny Stream library is not configured. Set BUNNY_MIRROR_LIBRARY_ID and BUNNY_MIRROR_API_KEY in server secrets.",
-    );
+    return { outcome: "failed", reason: "Dedicated Bunny Stream library is not configured." };
   }
 
   const safeUrl = validateSafeMirrorFetchUrl(params.sourceUrl);
   if (!safeUrl) {
-    throw new Error("Source stream URL is missing or not a valid public HTTPS video link.");
+    return { outcome: "failed", reason: "Source URL is not a valid public HTTPS video link." };
   }
 
-  const displayTitle =
-    params.mediaType === "episode" && params.seriesTitle
-      ? `${params.seriesTitle} S${String(params.seasonNumber ?? 1).padStart(2, "0")}E${String(params.episodeNumber ?? 1).padStart(2, "0")} - ${params.title}`
-      : params.title;
-
-  const res = await fetch(
-    `https://video.bunnycdn.com/library/${encodeURIComponent(cfg.libraryId)}/videos/fetch`,
-    {
-      method: "POST",
-      headers: {
-        AccessKey: cfg.apiKey,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        url: safeUrl,
-        title: displayTitle.slice(0, 180),
-      }),
-      signal: AbortSignal.timeout(BUNNY_API_TIMEOUT_MS),
-    },
-  );
-
-  const rawText = await res.text();
-  if (!res.ok) {
-    throw new Error(`Bunny Stream rejected the transfer (HTTP ${res.status}).`);
-  }
-
-  let videoId: string | undefined;
-  try {
-    const parsed = JSON.parse(rawText) as { id?: string; guid?: string; videoId?: string };
-    videoId = parsed.id ?? parsed.guid ?? parsed.videoId;
-  } catch {
-    videoId = undefined;
-  }
-
-  if (!videoId || !isValidBunnyVideoId(videoId)) {
-    throw new Error("Bunny Stream accepted the transfer but did not return a valid video ID.");
-  }
-
+  const cleanExternalId = params.externalId.trim();
+  const displayTitle = buildBunnyMirrorDisplayTitle(params);
+  const normTitle = normalizeBunnyTitleForMatch(displayTitle);
+  const dedupeKey = buildBunnyMirrorDedupeKey(params);
+  const sourceUrlHash = buildBunnyMirrorSourceUrlHash(safeUrl);
   const sourceHost = new URL(safeUrl).hostname;
-  return upsertBunnyMirrorRecord({
-    external_id: params.externalId.trim(),
-    media_type: params.mediaType,
-    title: params.title.trim(),
-    series_title: params.seriesTitle ?? null,
-    season_number: params.seasonNumber ?? null,
-    episode_number: params.episodeNumber ?? null,
-    vj_name: params.vjName ?? null,
-    poster_url: params.posterUrl ?? null,
-    bunny_library_id: cfg.libraryId,
-    bunny_video_id: videoId.trim(),
-    bunny_cdn_hostname: cfg.cdnHostname,
-    status: "processing",
-    encode_progress: 0,
-    duration_seconds: null,
-    available_resolutions: null,
-    source_url_host: sourceHost,
-    last_error: null,
-  });
-}
 
-/** Links an existing video already uploaded to the dedicated Bunny Stream library. */
-export async function linkManualBunnyMirrorRecord(params: {
-  externalId: string;
-  mediaType: BunnyMirrorMediaType;
-  title: string;
-  seriesTitle?: string | null;
-  seasonNumber?: number | null;
-  episodeNumber?: number | null;
-  vjName?: string | null;
-  posterUrl?: string | null;
-  bunnyVideoId: string;
-  bunnyLibraryId?: string | null;
-  bunnyCdnHostname?: string | null;
-}): Promise<BunnyMirrorRecord> {
-  const cfg = getBunnyMirrorServerConfig();
-  const libraryId = params.bunnyLibraryId?.trim() || cfg.libraryId;
-  if (!libraryId || !isValidBunnyLibraryId(libraryId)) {
-    throw new Error("A valid Bunny Library ID is required (set BUNNY_MIRROR_LIBRARY_ID or enter it explicitly).");
+  await ensureMirrorTable();
+  const client = await getMirrorTableClient();
+
+  // 1. Pre-check DB for existing row by external_id, dedupe_key, or source_url_hash
+  const [byIdRes, byDedupeRes, byHashRes] = await Promise.all([
+    client
+      .from("bunny_stream_mirrors")
+      .select("*")
+      .eq("external_id", cleanExternalId)
+      .eq("media_type", params.mediaType)
+      .maybeSingle(),
+    client.from("bunny_stream_mirrors").select("*").eq("dedupe_key", dedupeKey).maybeSingle(),
+    sourceUrlHash
+      ? client
+          .from("bunny_stream_mirrors")
+          .select("*")
+          .eq("source_url_hash", sourceUrlHash)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+
+  const nowMs = Date.now();
+  if (byDedupeRes.data && byDedupeRes.data.external_id !== cleanExternalId) {
+    return { outcome: "duplicate", reason: "Duplicate title already mirrored under another ID." };
   }
-  const videoId = params.bunnyVideoId.trim();
-  if (!isValidBunnyVideoId(videoId)) {
-    throw new Error("Invalid Bunny Video ID format.");
+  if (byHashRes.data && byHashRes.data.external_id !== cleanExternalId) {
+    return { outcome: "duplicate", reason: "Identical source video URL already mirrored." };
+  }
+  const existingSelf = byIdRes.data;
+  if (existingSelf && isRowEligibleForAutoSkip(existingSelf, nowMs)) {
+    return { outcome: "duplicate", reason: "Already mirrored or currently encoding." };
   }
 
-  const cdnHostname = normalizeBunnyCdnHostname(params.bunnyCdnHostname) ?? cfg.cdnHostname;
-  let status: BunnyMirrorStatus = "ready";
-  let encodeProgress = 100;
-  let durationSeconds: number | null = null;
-  let availableResolutions: string | null = null;
-  let lastError: string | null = null;
+  // 2. Reconcile against existing Bunny Stream library videos BEFORE uploading
+  const libraryMap = params.existingLibraryMap ?? (await fetchExistingBunnyLibraryTitleMap());
+  const existingInBunny = libraryMap.get(normTitle);
+  if (existingInBunny) {
+    const mappedStatus = mapBunnyNumericStatus(
+      existingInBunny.status,
+      existingInBunny.availableResolutions,
+    );
+    const adoptedPayload = {
+      external_id: cleanExternalId,
+      media_type: params.mediaType,
+      title: params.title.trim(),
+      series_title: params.seriesTitle ?? null,
+      season_number: params.seasonNumber ?? null,
+      episode_number: params.episodeNumber ?? null,
+      vj_name: params.vjName ?? null,
+      poster_url: params.posterUrl ?? null,
+      bunny_library_id: cfg.libraryId,
+      bunny_video_id: existingInBunny.guid,
+      bunny_cdn_hostname: cfg.cdnHostname,
+      status: mappedStatus,
+      encode_progress:
+        mappedStatus === "ready" ? 100 : existingInBunny.encodeProgress,
+      duration_seconds: existingInBunny.length > 0 ? existingInBunny.length : null,
+      available_resolutions: existingInBunny.availableResolutions || null,
+      source_url_host: sourceHost,
+      dedupe_key: dedupeKey,
+      source_url_hash: sourceUrlHash,
+      last_error: null,
+      updated_at: new Date().toISOString(),
+    };
+    const { data: adoptedRow, error: adoptErr } = await client
+      .from("bunny_stream_mirrors")
+      .upsert(adoptedPayload, { onConflict: "external_id,media_type" })
+      .select("*")
+      .single();
 
-  // Verify live encoding status if API key matches this dedicated library
-  if (cfg.apiKey && cfg.libraryId === libraryId) {
-    try {
-      const apiRes = await fetch(
-        `https://video.bunnycdn.com/library/${encodeURIComponent(libraryId)}/videos/${encodeURIComponent(videoId)}`,
-        {
-          headers: { AccessKey: cfg.apiKey, Accept: "application/json" },
-          signal: AbortSignal.timeout(8_000),
-        },
-      );
-      if (apiRes.status === 404) {
-        throw new Error(`Video ID "${videoId}" was not found in Bunny Stream library #${libraryId}.`);
+    if (adoptErr) {
+      if (adoptErr.code === "23505") {
+        return { outcome: "duplicate", reason: "Already adopted by another worker." };
       }
-      if (apiRes.ok) {
-        const v = (await apiRes.json()) as {
-          status?: number;
-          encodeProgress?: number;
-          length?: number;
-          availableResolutions?: string;
-        };
-        status = mapBunnyNumericStatus(v.status, v.availableResolutions);
-        encodeProgress = typeof v.encodeProgress === "number" ? Math.round(v.encodeProgress) : status === "ready" ? 100 : 0;
-        durationSeconds = typeof v.length === "number" && v.length > 0 ? Math.round(v.length) : null;
-        availableResolutions = v.availableResolutions?.trim() || null;
-        lastError = status === "failed" ? "Bunny Stream reported an encoding error." : null;
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("was not found")) {
-        throw err;
-      }
-      // Keep optimistic ready status if Bunny status check timed out
+      return { outcome: "failed", reason: adoptErr.message || "Failed to adopt existing Bunny video." };
+    }
+    if (adoptedRow) {
+      getCache().set(cacheKey(adoptedRow.external_id, adoptedRow.media_type), {
+        record: adoptedRow,
+        expiresAtMs: Date.now() + CACHE_TTL_MS,
+      });
+      return { outcome: "adopted", record: adoptedRow };
     }
   }
 
-  return upsertBunnyMirrorRecord({
-    external_id: params.externalId.trim(),
-    media_type: params.mediaType,
-    title: params.title.trim(),
-    series_title: params.seriesTitle ?? null,
-    season_number: params.seasonNumber ?? null,
-    episode_number: params.episodeNumber ?? null,
-    vj_name: params.vjName ?? null,
-    poster_url: params.posterUrl ?? null,
-    bunny_library_id: libraryId,
-    bunny_video_id: videoId,
-    bunny_cdn_hostname: cdnHostname,
-    status,
-    encode_progress: encodeProgress,
-    duration_seconds: durationSeconds,
-    available_resolutions: availableResolutions,
-    source_url_host: "manual-link",
-    last_error: lastError,
-  });
-}
+  // 3. Atomic DB claim BEFORE calling Bunny `/videos/fetch` (prevents multi-instance duplicate uploads)
+  const pendingVideoId = `${PENDING_VIDEO_PREFIX}${crypto.randomUUID()}`;
+  const nowIso = new Date().toISOString();
 
-async function upsertBunnyMirrorRecord(row: {
-  external_id: string;
-  media_type: BunnyMirrorMediaType;
-  title: string;
-  series_title: string | null;
-  season_number: number | null;
-  episode_number: number | null;
-  vj_name: string | null;
-  poster_url: string | null;
-  bunny_library_id: string;
-  bunny_video_id: string;
-  bunny_cdn_hostname: string | null;
-  status: BunnyMirrorStatus;
-  encode_progress: number;
-  duration_seconds: number | null;
-  available_resolutions: string | null;
-  source_url_host: string | null;
-  last_error: string | null;
-}): Promise<BunnyMirrorRecord> {
-  await ensureMirrorTable();
-  const client = await getMirrorTableClient();
-  const payload = {
-    ...row,
-    updated_at: new Date().toISOString(),
-  };
-  const { data, error } = await client
-    .from("bunny_stream_mirrors")
-    .upsert(payload, { onConflict: "external_id,media_type" })
-    .select("*")
-    .single();
-  if (error || !data) {
-    throw new Error(error?.message || "Failed to save Bunny Stream mirror mapping in database.");
+  if (existingSelf) {
+    // Re-claiming a stale pending or expired failed row for this exact external_id
+    const { error: claimUpdateErr } = await client
+      .from("bunny_stream_mirrors")
+      .update({
+        bunny_library_id: cfg.libraryId,
+        bunny_video_id: pendingVideoId,
+        bunny_cdn_hostname: cfg.cdnHostname,
+        status: "queued",
+        encode_progress: 0,
+        dedupe_key: dedupeKey,
+        source_url_hash: sourceUrlHash,
+        source_url_host: sourceHost,
+        last_error: null,
+        updated_at: nowIso,
+      })
+      .eq("external_id", cleanExternalId)
+      .eq("media_type", params.mediaType);
+
+    if (claimUpdateErr) {
+      if (claimUpdateErr.code === "23505") {
+        return { outcome: "duplicate", reason: "Duplicate prevented by unique database constraint." };
+      }
+      return { outcome: "failed", reason: claimUpdateErr.message || "Failed to claim mirror slot." };
+    }
+  } else {
+    const { error: insertErr } = await client
+      .from("bunny_stream_mirrors")
+      .insert({
+        external_id: cleanExternalId,
+        media_type: params.mediaType,
+        title: params.title.trim(),
+        series_title: params.seriesTitle ?? null,
+        season_number: params.seasonNumber ?? null,
+        episode_number: params.episodeNumber ?? null,
+        vj_name: params.vjName ?? null,
+        poster_url: params.posterUrl ?? null,
+        bunny_library_id: cfg.libraryId,
+        bunny_video_id: pendingVideoId,
+        bunny_cdn_hostname: cfg.cdnHostname,
+        status: "queued",
+        encode_progress: 0,
+        duration_seconds: null,
+        available_resolutions: null,
+        source_url_host: sourceHost,
+        dedupe_key: dedupeKey,
+        source_url_hash: sourceUrlHash,
+        last_error: null,
+        updated_at: nowIso,
+      })
+      .select("*")
+      .single();
+
+    if (insertErr) {
+      if (insertErr.code === "23505") {
+        return { outcome: "duplicate", reason: "Duplicate prevented by atomic database claim." };
+      }
+      return { outcome: "failed", reason: insertErr.message || "Failed to reserve mirror slot." };
+    }
   }
-  getCache().set(cacheKey(data.external_id, data.media_type), {
-    record: data,
-    expiresAtMs: Date.now() + CACHE_TTL_MS,
-  });
-  return data;
+
+  // 4. Only the single winning worker calls Bunny Stream `/videos/fetch`
+  try {
+    const res = await fetch(
+      `https://video.bunnycdn.com/library/${encodeURIComponent(cfg.libraryId)}/videos/fetch`,
+      {
+        method: "POST",
+        headers: {
+          AccessKey: cfg.apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          url: safeUrl,
+          title: displayTitle,
+        }),
+        signal: AbortSignal.timeout(BUNNY_API_TIMEOUT_MS),
+      },
+    );
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw new Error(`Bunny Stream rejected the transfer (HTTP ${res.status}).`);
+    }
+
+    let videoId: string | undefined;
+    try {
+      const parsed = JSON.parse(rawText) as { id?: string; guid?: string; videoId?: string };
+      videoId = parsed.id ?? parsed.guid ?? parsed.videoId;
+    } catch {
+      videoId = undefined;
+    }
+
+    if (!videoId || !isValidBunnyVideoId(videoId)) {
+      throw new Error("Bunny Stream accepted the transfer but did not return a valid video ID.");
+    }
+
+    const cleanGuid = videoId.trim();
+    const { data: savedRow, error: finalizeErr } = await client
+      .from("bunny_stream_mirrors")
+      .upsert(
+        {
+          external_id: cleanExternalId,
+          media_type: params.mediaType,
+          title: params.title.trim(),
+          series_title: params.seriesTitle ?? null,
+          season_number: params.seasonNumber ?? null,
+          episode_number: params.episodeNumber ?? null,
+          vj_name: params.vjName ?? null,
+          poster_url: params.posterUrl ?? null,
+          bunny_library_id: cfg.libraryId,
+          bunny_video_id: cleanGuid,
+          bunny_cdn_hostname: cfg.cdnHostname,
+          status: "processing",
+          encode_progress: 0,
+          duration_seconds: null,
+          available_resolutions: null,
+          source_url_host: sourceHost,
+          dedupe_key: dedupeKey,
+          source_url_hash: sourceUrlHash,
+          last_error: null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "external_id,media_type" },
+      )
+      .select("*")
+      .single();
+
+    if (finalizeErr || !savedRow) {
+      throw new Error(finalizeErr?.message || "Failed to save finalized Bunny video ID.");
+    }
+
+    registerVideoInLibraryTitleCache(cfg.libraryId, displayTitle, cleanGuid);
+    getCache().set(cacheKey(savedRow.external_id, savedRow.media_type), {
+      record: savedRow,
+      expiresAtMs: Date.now() + CACHE_TTL_MS,
+    });
+    return { outcome: "enqueued", record: savedRow };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Automatic Bunny transfer failed.";
+    await client
+      .from("bunny_stream_mirrors")
+      .update({
+        status: "failed",
+        last_error: errMsg.slice(0, 240),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("external_id", cleanExternalId)
+      .eq("media_type", params.mediaType)
+      .catch(() => {});
+    invalidateBunnyMirrorCache(cleanExternalId, params.mediaType);
+    return { outcome: "failed", reason: errMsg };
+  }
 }
 
 /**
  * Refreshes encoding status from Bunny Stream API for queued/processing/transcoding mirror rows
  * so finished HLS videos immediately go live for viewers.
  */
-export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
+export async function syncPendingBunnyMirrorStatuses(limit = 30): Promise<{
   checked: number;
   ready: number;
   processing: number;
@@ -739,7 +1145,7 @@ export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
 }> {
   const cfg = getBunnyMirrorServerConfig();
   if (!cfg.configured || !cfg.libraryId || !cfg.apiKey) {
-    throw new Error("Dedicated Bunny Stream library credentials are not configured.");
+    return { checked: 0, ready: 0, processing: 0, failed: 0 };
   }
 
   await ensureMirrorTable();
@@ -752,7 +1158,8 @@ export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
     .limit(Math.min(Math.max(1, limit), 50));
 
   if (error) {
-    throw new Error(error.message || "Failed to load pending Bunny Stream mirror jobs.");
+    markDbTemporarilyUnavailable(error);
+    return { checked: 0, ready: 0, processing: 0, failed: 0 };
   }
 
   let checked = 0;
@@ -762,6 +1169,22 @@ export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
 
   for (const row of rows ?? []) {
     if (row.bunny_library_id !== cfg.libraryId) continue;
+
+    // Clean up orphaned pending:* claims from interrupted container restarts
+    if (isPendingPlaceholderId(row.bunny_video_id)) {
+      const updatedMs = Date.parse(row.updated_at);
+      if (Number.isFinite(updatedMs) && Date.now() - updatedMs > STALE_PENDING_CLAIM_MS) {
+        await client
+          .from("bunny_stream_mirrors")
+          .delete()
+          .eq("external_id", row.external_id)
+          .eq("media_type", row.media_type)
+          .catch(() => {});
+        invalidateBunnyMirrorCache(row.external_id, row.media_type);
+      }
+      continue;
+    }
+
     checked += 1;
     try {
       const apiRes = await fetch(
@@ -795,8 +1218,13 @@ export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
       };
       const nextStatus = mapBunnyNumericStatus(v.status, v.availableResolutions);
       const nextProgress =
-        typeof v.encodeProgress === "number" ? Math.round(v.encodeProgress) : nextStatus === "ready" ? 100 : row.encode_progress;
-      const nextDuration = typeof v.length === "number" && v.length > 0 ? Math.round(v.length) : row.duration_seconds;
+        typeof v.encodeProgress === "number"
+          ? Math.round(v.encodeProgress)
+          : nextStatus === "ready"
+            ? 100
+            : row.encode_progress;
+      const nextDuration =
+        typeof v.length === "number" && v.length > 0 ? Math.round(v.length) : row.duration_seconds;
       const nextResolutions = v.availableResolutions?.trim() || row.available_resolutions;
 
       await client
@@ -807,7 +1235,8 @@ export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
           duration_seconds: nextDuration,
           available_resolutions: nextResolutions,
           bunny_cdn_hostname: row.bunny_cdn_hostname ?? cfg.cdnHostname,
-          last_error: nextStatus === "failed" ? "Bunny Stream failed to fetch or encode this source." : null,
+          last_error:
+            nextStatus === "failed" ? "Bunny Stream failed to fetch or encode this source." : null,
           updated_at: new Date().toISOString(),
         })
         .eq("external_id", row.external_id)
@@ -826,105 +1255,11 @@ export async function syncPendingBunnyMirrorStatuses(limit = 25): Promise<{
   return { checked, ready, processing, failed };
 }
 
-/** Removes a Bunny Stream mirror mapping (and optionally deletes the video in the dedicated Bunny library). */
-export async function deleteBunnyMirrorRecord(params: {
-  externalId: string;
-  mediaType: BunnyMirrorMediaType;
-  deleteFromBunny?: boolean;
-}): Promise<void> {
-  await ensureMirrorTable();
-  const client = await getMirrorTableClient();
-
-  if (params.deleteFromBunny) {
-    const cfg = getBunnyMirrorServerConfig();
-    const { data: existing } = await client
-      .from("bunny_stream_mirrors")
-      .select("*")
-      .eq("external_id", params.externalId.trim())
-      .eq("media_type", params.mediaType)
-      .maybeSingle();
-
-    if (
-      existing &&
-      cfg.configured &&
-      cfg.libraryId &&
-      cfg.apiKey &&
-      existing.bunny_library_id === cfg.libraryId &&
-      isValidBunnyVideoId(existing.bunny_video_id)
-    ) {
-      await fetch(
-        `https://video.bunnycdn.com/library/${encodeURIComponent(cfg.libraryId)}/videos/${encodeURIComponent(existing.bunny_video_id)}`,
-        {
-          method: "DELETE",
-          headers: { AccessKey: cfg.apiKey, Accept: "application/json" },
-          signal: AbortSignal.timeout(8_000),
-        },
-      ).catch(() => {});
-    }
-  }
-
-  const { error } = await client
-    .from("bunny_stream_mirrors")
-    .delete()
-    .eq("external_id", params.externalId.trim())
-    .eq("media_type", params.mediaType);
-
-  if (error) {
-    throw new Error(error.message || "Failed to delete Bunny Stream mirror mapping.");
-  }
-
-  invalidateBunnyMirrorCache(params.externalId, params.mediaType);
-}
-
 // =============================================================================
-// Automatic Background Mirroring Engine (zero manual selection required)
+// Fully Automatic Background Scheduler & Play-Triggered Upload Engine
 // =============================================================================
 
-export type BunnyMirrorAutoTickResult = {
-  ok: boolean;
-  skippedReason?: string;
-  trigger: "boot" | "scheduled" | "cron" | "manual";
-  syncedChecked: number;
-  syncedReady: number;
-  activeEncodingCount: number;
-  enqueuedCount: number;
-  failedCount: number;
-  remainingEstimate: number;
-  finishedAt: string;
-};
-
-export type BunnyMirrorAutoStatus = {
-  enabled: boolean;
-  paused: boolean;
-  configured: boolean;
-  schedulerRunning: boolean;
-  runningNow: boolean;
-  intervalSeconds: number;
-  maxConcurrent: number;
-  lastRunAt: string | null;
-  lastResult: BunnyMirrorAutoTickResult | null;
-  totalAutoEnqueued: number;
-};
-
-const FAILED_RETRY_COOLDOWN_MS = 6 * 60 * 60_000; // Wait 6h before auto-retrying a failed source
-const AUTO_GLOBAL = globalThis as unknown as {
-  __msBunnyMirrorAutoPaused?: boolean;
-  __msBunnyMirrorAutoSchedulerStarted?: boolean;
-  __msBunnyMirrorAutoInFlight?: Promise<BunnyMirrorAutoTickResult> | null;
-  __msBunnyMirrorAutoLastRunAt?: string | null;
-  __msBunnyMirrorAutoLastResult?: BunnyMirrorAutoTickResult | null;
-  __msBunnyMirrorAutoTotalEnqueued?: number;
-  __msBunnyMirrorInFlightIds?: Set<string>;
-};
-
-function getInFlightAutoIds(): Set<string> {
-  if (!AUTO_GLOBAL.__msBunnyMirrorInFlightIds) {
-    AUTO_GLOBAL.__msBunnyMirrorInFlightIds = new Set();
-  }
-  return AUTO_GLOBAL.__msBunnyMirrorInFlightIds;
-}
-
-/** Parses automatic mirroring settings from server env vars (automatic ON by default when library is configured). */
+/** Parses automatic mirroring settings from server env vars (always ON by default once configured). */
 export function getBunnyMirrorAutoSettings(
   env: Record<string, string | undefined> = process.env,
 ): {
@@ -944,7 +1279,7 @@ export function getBunnyMirrorAutoSettings(
   const intervalSeconds =
     Number.isFinite(rawInterval) && rawInterval >= 30
       ? Math.min(900, Math.floor(rawInterval))
-      : 90;
+      : 60;
 
   const batchSize = Math.min(10, Math.max(1, maxConcurrent));
   return { enabledByEnv, maxConcurrent, intervalSeconds, batchSize };
@@ -955,13 +1290,7 @@ export function isBunnyMirrorAutoEnabled(
 ): boolean {
   const cfg = getBunnyMirrorServerConfig(env);
   if (!cfg.configured) return false;
-  if (AUTO_GLOBAL.__msBunnyMirrorAutoPaused === true) return false;
   return getBunnyMirrorAutoSettings(env).enabledByEnv;
-}
-
-export function setBunnyMirrorAutoPaused(paused: boolean): BunnyMirrorAutoStatus {
-  AUTO_GLOBAL.__msBunnyMirrorAutoPaused = paused;
-  return getBunnyMirrorAutoStatus();
 }
 
 export function getBunnyMirrorAutoStatus(
@@ -969,43 +1298,116 @@ export function getBunnyMirrorAutoStatus(
 ): BunnyMirrorAutoStatus {
   const cfg = getBunnyMirrorServerConfig(env);
   const settings = getBunnyMirrorAutoSettings(env);
-  const paused = AUTO_GLOBAL.__msBunnyMirrorAutoPaused === true;
   return {
-    enabled: cfg.configured && settings.enabledByEnv && !paused,
-    paused,
+    enabled: cfg.configured && settings.enabledByEnv,
     configured: cfg.configured,
-    schedulerRunning: Boolean(AUTO_GLOBAL.__msBunnyMirrorAutoSchedulerStarted),
-    runningNow: Boolean(AUTO_GLOBAL.__msBunnyMirrorAutoInFlight),
+    schedulerRunning: Boolean(globalMirrorState.__msBunnyMirrorAutoSchedulerStarted),
+    runningNow: Boolean(globalMirrorState.__msBunnyMirrorAutoInFlight),
     intervalSeconds: settings.intervalSeconds,
     maxConcurrent: settings.maxConcurrent,
-    lastRunAt: AUTO_GLOBAL.__msBunnyMirrorAutoLastRunAt ?? null,
-    lastResult: AUTO_GLOBAL.__msBunnyMirrorAutoLastResult ?? null,
-    totalAutoEnqueued: AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued ?? 0,
+    lastRunAt: globalMirrorState.__msBunnyMirrorAutoLastRunAt ?? null,
+    lastResult: globalMirrorState.__msBunnyMirrorAutoLastResult ?? null,
+    totalAutoEnqueued: globalMirrorState.__msBunnyMirrorAutoTotalEnqueued ?? 0,
+    totalAdoptedExisting: globalMirrorState.__msBunnyMirrorAutoTotalAdopted ?? 0,
+    totalDuplicatesPrevented: globalMirrorState.__msBunnyMirrorAutoTotalDupesPrevented ?? 0,
   };
 }
 
-function isRowActiveEncoding(row: Pick<BunnyMirrorRecord, "status">): boolean {
-  return row.status === "queued" || row.status === "processing" || row.status === "transcoding";
-}
+/**
+ * Deduplicates a catalog list so repeated titles (same ID, normalized title+VJ, or identical video URL—
+ * even transitively linked across multiple catalog entries) collapse into a single canonical item.
+ */
+export function deduplicateMirrorCatalogEntries<
+  T extends {
+    externalId: string;
+    mediaType: BunnyMirrorMediaType;
+    title: string;
+    seriesTitle: string | null;
+    seasonNumber: number | null;
+    episodeNumber: number | null;
+    vjName: string | null;
+    sourceUrl: string | null;
+  },
+>(entries: T[]): { unique: T[]; duplicateCount: number } {
+  // Sort deterministically (movies first, newest IDs first) so the canonical pick is always stable
+  const sorted = [...entries].sort((a, b) => {
+    if (a.mediaType !== b.mediaType) return a.mediaType === "movie" ? -1 : 1;
+    const aNum = Number(a.externalId);
+    const bNum = Number(b.externalId);
+    if (Number.isFinite(aNum) && Number.isFinite(bNum) && aNum !== bNum) {
+      return bNum - aNum;
+    }
+    return a.title.localeCompare(b.title);
+  });
 
-function isRowEligibleForAutoSkip(row: BunnyMirrorRecord, nowMs: number): boolean {
-  if (row.status === "ready" || isRowActiveEncoding(row)) return true;
-  if (row.status === "failed") {
-    const updatedMs = Date.parse(row.updated_at);
-    if (Number.isFinite(updatedMs) && nowMs - updatedMs < FAILED_RETRY_COOLDOWN_MS) {
-      return true;
+  const parent = sorted.map((_, i) => i);
+  const find = (i: number): number => {
+    let cur = i;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]!]!;
+      cur = parent[cur]!;
+    }
+    return cur;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    // Keep the lower index (higher priority in sorted order) as root
+    if (ra < rb) parent[rb] = ra;
+    else parent[ra] = rb;
+  };
+
+  const firstById = new Map<string, number>();
+  const firstByDedupeKey = new Map<string, number>();
+  const firstByUrlHash = new Map<string, number>();
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const entry = sorted[i]!;
+    const idKey = cacheKey(entry.externalId, entry.mediaType);
+    const dedupeKey = buildBunnyMirrorDedupeKey(entry);
+    const urlHash = entry.sourceUrl ? buildBunnyMirrorSourceUrlHash(entry.sourceUrl) : null;
+
+    const prevId = firstById.get(idKey);
+    if (prevId !== undefined) union(prevId, i);
+    else firstById.set(idKey, i);
+
+    const prevDedupe = firstByDedupeKey.get(dedupeKey);
+    if (prevDedupe !== undefined) union(prevDedupe, i);
+    else firstByDedupeKey.set(dedupeKey, i);
+
+    if (urlHash) {
+      const prevHash = firstByUrlHash.get(urlHash);
+      if (prevHash !== undefined) union(prevHash, i);
+      else firstByUrlHash.set(urlHash, i);
     }
   }
-  return false;
+
+  const seenRoots = new Set<number>();
+  const unique: T[] = [];
+  let duplicateCount = 0;
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const root = find(i);
+    if (seenRoots.has(root)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seenRoots.add(root);
+    unique.push(sorted[root]!);
+  }
+
+  return { unique, duplicateCount };
 }
 
 /**
- * Runs one bounded, single-flight automatic mirroring cycle:
- * 1. Refreshes encoding status for in-progress Bunny Stream jobs so completed HLS videos go live.
- * 2. Fills any open concurrency slots with the next un-mirrored movies (then episodes) automatically.
+ * Runs one fully automatic, bounded, single-flight mirroring cycle:
+ * 1. Updates statuses for all active Bunny Stream encodings so finished HLS videos go live.
+ * 2. Deduplicates the catalog and reconciles against existing Bunny Stream library videos.
+ * 3. Automatically uploads the next batch of unique movies (then episodes) into open slots.
  */
 export async function runBunnyMirrorAutoTick(options?: {
-  trigger?: "boot" | "scheduled" | "cron" | "manual";
+  trigger?: "boot" | "scheduled" | "cron";
   maxBatch?: number;
 }): Promise<BunnyMirrorAutoTickResult> {
   const trigger = options?.trigger ?? "scheduled";
@@ -1019,6 +1421,8 @@ export async function runBunnyMirrorAutoTick(options?: {
       trigger,
       syncedChecked: 0,
       syncedReady: 0,
+      adoptedExistingCount: 0,
+      duplicatesSkippedCount: 0,
       activeEncodingCount: 0,
       enqueuedCount: 0,
       failedCount: 0,
@@ -1027,13 +1431,15 @@ export async function runBunnyMirrorAutoTick(options?: {
     };
   }
 
-  if (trigger !== "manual" && !isBunnyMirrorAutoEnabled()) {
+  if (!isBunnyMirrorAutoEnabled()) {
     return {
       ok: true,
-      skippedReason: "Automatic mirroring is paused or disabled.",
+      skippedReason: "Automatic mirroring is disabled via BUNNY_MIRROR_AUTO_ENABLED=false.",
       trigger,
       syncedChecked: 0,
       syncedReady: 0,
+      adoptedExistingCount: 0,
+      duplicatesSkippedCount: 0,
       activeEncodingCount: 0,
       enqueuedCount: 0,
       failedCount: 0,
@@ -1042,18 +1448,20 @@ export async function runBunnyMirrorAutoTick(options?: {
     };
   }
 
-  if (AUTO_GLOBAL.__msBunnyMirrorAutoInFlight) {
-    return AUTO_GLOBAL.__msBunnyMirrorAutoInFlight;
+  if (globalMirrorState.__msBunnyMirrorAutoInFlight) {
+    return globalMirrorState.__msBunnyMirrorAutoInFlight;
   }
 
   const runPromise = (async (): Promise<BunnyMirrorAutoTickResult> => {
     let syncedChecked = 0;
     let syncedReady = 0;
+    let adoptedExistingCount = 0;
+    let duplicatesSkippedCount = 0;
     let enqueuedCount = 0;
     let failedCount = 0;
 
     try {
-      const syncRes = await syncPendingBunnyMirrorStatuses(25).catch(() => ({
+      const syncRes = await syncPendingBunnyMirrorStatuses(30).catch(() => ({
         checked: 0,
         ready: 0,
         processing: 0,
@@ -1062,53 +1470,71 @@ export async function runBunnyMirrorAutoTick(options?: {
       syncedChecked = syncRes.checked;
       syncedReady = syncRes.ready;
 
-      const [{ getSoftwatchCatalogForMirror, resolveSoftwatchBackupPlayUrl }, { isSafeMunowatchMediaUrl }] =
-        await Promise.all([import("./softwatch-backup.server"), import("./munowatch.server")]);
-
-      const [catalog, existingRows] = await Promise.all([
-        getSoftwatchCatalogForMirror(isSafeMunowatchMediaUrl),
-        listAllBunnyMirrors(5000),
+      const [
+        { getSoftwatchCatalogForMirror, resolveSoftwatchBackupPlayUrl },
+        { isSafeMunowatchMediaUrl },
+      ] = await Promise.all([
+        import("./softwatch-backup.server"),
+        import("./munowatch.server"),
       ]);
 
+      const [rawCatalog, existingRows, existingLibraryMap] = await Promise.all([
+        getSoftwatchCatalogForMirror(isSafeMunowatchMediaUrl),
+        listAllBunnyMirrors(6000),
+        fetchExistingBunnyLibraryTitleMap(),
+      ]);
+
+      const { unique: catalog, duplicateCount: catalogDupes } =
+        deduplicateMirrorCatalogEntries(rawCatalog);
+      duplicatesSkippedCount += catalogDupes;
+
       const nowMs = Date.now();
-      const rowByKey = new Map<string, BunnyMirrorRecord>();
+      const rowByIdKey = new Map<string, BunnyMirrorRecord>();
+      const knownDedupeKeys = new Set<string>();
+      const knownUrlHashes = new Set<string>();
       let activeEncodingCount = 0;
+
       for (const row of existingRows) {
-        rowByKey.set(cacheKey(row.external_id, row.media_type), row);
+        rowByIdKey.set(cacheKey(row.external_id, row.media_type), row);
         if (isRowActiveEncoding(row)) activeEncodingCount += 1;
+        if (isRowEligibleForAutoSkip(row, nowMs)) {
+          if (row.dedupe_key) knownDedupeKeys.add(row.dedupe_key);
+          if (row.source_url_hash) knownUrlHashes.add(row.source_url_hash);
+        }
       }
 
-      const inFlightIds = getInFlightAutoIds();
+      const inFlightKeys = getInFlightKeys();
       const candidates = catalog.filter((entry) => {
-        const key = cacheKey(entry.externalId, entry.mediaType);
-        if (inFlightIds.has(key)) return false;
-        const existing = rowByKey.get(key);
+        const idKey = cacheKey(entry.externalId, entry.mediaType);
+        const dedupeKey = buildBunnyMirrorDedupeKey(entry);
+        const urlHash = entry.sourceUrl ? buildBunnyMirrorSourceUrlHash(entry.sourceUrl) : null;
+        if (inFlightKeys.has(idKey) || inFlightKeys.has(dedupeKey)) return false;
+        const existing = rowByIdKey.get(idKey);
         if (existing && isRowEligibleForAutoSkip(existing, nowMs)) return false;
-        return true;
-      });
-
-      // Movies first (newest numeric IDs / latest additions first), then series episodes
-      candidates.sort((a, b) => {
-        if (a.mediaType !== b.mediaType) return a.mediaType === "movie" ? -1 : 1;
-        const aNum = Number(a.externalId);
-        const bNum = Number(b.externalId);
-        if (Number.isFinite(aNum) && Number.isFinite(bNum) && aNum !== bNum) {
-          return bNum - aNum;
+        if (knownDedupeKeys.has(dedupeKey) || (urlHash && knownUrlHashes.has(urlHash))) {
+          duplicatesSkippedCount += 1;
+          return false;
         }
-        return a.title.localeCompare(b.title);
+        return true;
       });
 
       const requestedBatch =
         typeof options?.maxBatch === "number" && options.maxBatch >= 1
           ? Math.min(10, Math.floor(options.maxBatch))
           : settings.batchSize;
-      const openSlots = Math.max(0, settings.maxConcurrent - activeEncodingCount);
-      const toProcess = candidates.slice(0, Math.min(openSlots, requestedBatch));
 
-      for (const entry of toProcess) {
-        const key = cacheKey(entry.externalId, entry.mediaType);
-        if (inFlightIds.has(key)) continue;
-        inFlightIds.add(key);
+      // Walk through candidates until open encoding slots are filled (adopting existing Bunny videos doesn't consume an encoding slot)
+      for (const entry of candidates) {
+        if (enqueuedCount >= requestedBatch || activeEncodingCount >= settings.maxConcurrent) {
+          break;
+        }
+
+        const idKey = cacheKey(entry.externalId, entry.mediaType);
+        const dedupeKey = buildBunnyMirrorDedupeKey(entry);
+        if (inFlightKeys.has(idKey) || inFlightKeys.has(dedupeKey)) continue;
+
+        inFlightKeys.add(idKey);
+        inFlightKeys.add(dedupeKey);
         try {
           let sourceUrl = entry.sourceUrl;
           if (!sourceUrl) {
@@ -1123,7 +1549,13 @@ export async function runBunnyMirrorAutoTick(options?: {
             continue;
           }
 
-          await enqueueRemoteFetchToBunnyMirror({
+          const urlHash = buildBunnyMirrorSourceUrlHash(sourceUrl);
+          if (urlHash && knownUrlHashes.has(urlHash)) {
+            duplicatesSkippedCount += 1;
+            continue;
+          }
+
+          const outcome = await claimAndUploadToBunnyMirror({
             externalId: entry.externalId,
             mediaType: entry.mediaType,
             title: entry.title,
@@ -1133,19 +1565,32 @@ export async function runBunnyMirrorAutoTick(options?: {
             vjName: entry.vjName,
             posterUrl: entry.posterUrl,
             sourceUrl,
+            existingLibraryMap,
           });
-          enqueuedCount += 1;
-          activeEncodingCount += 1;
-          AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued =
-            (AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
-        } catch (err) {
-          failedCount += 1;
-          console.warn(
-            `[Bunny Auto-Mirror] skipped ${entry.mediaType}#${entry.externalId}:`,
-            err instanceof Error ? err.message : String(err),
-          );
+
+          if (outcome.outcome === "enqueued") {
+            enqueuedCount += 1;
+            activeEncodingCount += 1;
+            knownDedupeKeys.add(dedupeKey);
+            if (urlHash) knownUrlHashes.add(urlHash);
+            globalMirrorState.__msBunnyMirrorAutoTotalEnqueued =
+              (globalMirrorState.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
+          } else if (outcome.outcome === "adopted") {
+            adoptedExistingCount += 1;
+            knownDedupeKeys.add(dedupeKey);
+            if (urlHash) knownUrlHashes.add(urlHash);
+            globalMirrorState.__msBunnyMirrorAutoTotalAdopted =
+              (globalMirrorState.__msBunnyMirrorAutoTotalAdopted ?? 0) + 1;
+          } else if (outcome.outcome === "duplicate") {
+            duplicatesSkippedCount += 1;
+            globalMirrorState.__msBunnyMirrorAutoTotalDupesPrevented =
+              (globalMirrorState.__msBunnyMirrorAutoTotalDupesPrevented ?? 0) + 1;
+          } else {
+            failedCount += 1;
+          }
         } finally {
-          inFlightIds.delete(key);
+          inFlightKeys.delete(idKey);
+          inFlightKeys.delete(dedupeKey);
         }
       }
 
@@ -1154,14 +1599,16 @@ export async function runBunnyMirrorAutoTick(options?: {
         trigger,
         syncedChecked,
         syncedReady,
+        adoptedExistingCount,
+        duplicatesSkippedCount,
         activeEncodingCount,
         enqueuedCount,
         failedCount,
-        remainingEstimate: Math.max(0, candidates.length - enqueuedCount),
+        remainingEstimate: Math.max(0, candidates.length - enqueuedCount - adoptedExistingCount),
         finishedAt: new Date().toISOString(),
       };
-      AUTO_GLOBAL.__msBunnyMirrorAutoLastRunAt = result.finishedAt;
-      AUTO_GLOBAL.__msBunnyMirrorAutoLastResult = result;
+      globalMirrorState.__msBunnyMirrorAutoLastRunAt = result.finishedAt;
+      globalMirrorState.__msBunnyMirrorAutoLastResult = result;
       return result;
     } catch (err) {
       const result: BunnyMirrorAutoTickResult = {
@@ -1170,27 +1617,29 @@ export async function runBunnyMirrorAutoTick(options?: {
         trigger,
         syncedChecked,
         syncedReady,
+        adoptedExistingCount,
+        duplicatesSkippedCount,
         activeEncodingCount: 0,
         enqueuedCount,
         failedCount,
         remainingEstimate: 0,
         finishedAt: new Date().toISOString(),
       };
-      AUTO_GLOBAL.__msBunnyMirrorAutoLastRunAt = result.finishedAt;
-      AUTO_GLOBAL.__msBunnyMirrorAutoLastResult = result;
+      globalMirrorState.__msBunnyMirrorAutoLastRunAt = result.finishedAt;
+      globalMirrorState.__msBunnyMirrorAutoLastResult = result;
       return result;
     } finally {
-      AUTO_GLOBAL.__msBunnyMirrorAutoInFlight = null;
+      globalMirrorState.__msBunnyMirrorAutoInFlight = null;
     }
   })();
 
-  AUTO_GLOBAL.__msBunnyMirrorAutoInFlight = runPromise;
+  globalMirrorState.__msBunnyMirrorAutoInFlight = runPromise;
   return runPromise;
 }
 
 /**
- * Fire-and-forget priority mirror trigger invoked when a viewer plays a translated movie or episode
- * that isn't hosted on the dedicated Bunny Stream library yet. Never delays viewer playback.
+ * Fire-and-forget priority mirror trigger invoked when a viewer plays an un-mirrored movie/episode.
+ * Uses the exact same atomic deduplication claim so a movie can never be uploaded twice.
  */
 export function triggerAutoBunnyMirrorOnPlay(params: {
   externalId: string;
@@ -1204,42 +1653,32 @@ export function triggerAutoBunnyMirrorOnPlay(params: {
   sourceUrl: string;
 }): void {
   if (typeof process !== "undefined" && process.env["VITEST"]) return;
+  ensureBunnyMirrorAutoScheduler();
   if (!isBunnyMirrorAutoEnabled()) return;
 
   const cleanId = params.externalId.trim();
   const safeUrl = validateSafeMirrorFetchUrl(params.sourceUrl);
   if (!cleanId || !safeUrl) return;
 
-  const key = cacheKey(cleanId, params.mediaType);
-  const inFlightIds = getInFlightAutoIds();
-  if (inFlightIds.has(key)) return;
+  const idKey = cacheKey(cleanId, params.mediaType);
+  const dedupeKey = buildBunnyMirrorDedupeKey(params);
+  const inFlightKeys = getInFlightKeys();
+  if (inFlightKeys.has(idKey) || inFlightKeys.has(dedupeKey)) return;
 
-  // Quick RAM check so already-known ready/processing titles skip immediately with 0 DB work
-  const cached = getCache().get(key);
+  const cached = getCache().get(idKey);
   if (cached && cached.expiresAtMs > Date.now() && cached.record) {
     if (isRowEligibleForAutoSkip(cached.record, Date.now())) return;
   }
 
-  inFlightIds.add(key);
+  inFlightKeys.add(idKey);
+  inFlightKeys.add(dedupeKey);
   void (async () => {
     try {
       if (!isDbEnabled()) return;
       await ensureMirrorTable();
       const client = await getMirrorTableClient();
-      const { data: existing } = await client
-        .from("bunny_stream_mirrors")
-        .select("*")
-        .eq("external_id", cleanId)
-        .eq("media_type", params.mediaType)
-        .maybeSingle();
-
-      if (existing && isRowEligibleForAutoSkip(existing, Date.now())) {
-        getCache().set(key, { record: existing, expiresAtMs: Date.now() + CACHE_TTL_MS });
-        return;
-      }
-
-      // Respect bounded concurrency (allow +2 priority headroom for actively watched titles)
       const settings = getBunnyMirrorAutoSettings();
+
       const { data: activeRows } = await client
         .from("bunny_stream_mirrors")
         .select("id")
@@ -1251,7 +1690,7 @@ export function triggerAutoBunnyMirrorOnPlay(params: {
         return;
       }
 
-      await enqueueRemoteFetchToBunnyMirror({
+      const outcome = await claimAndUploadToBunnyMirror({
         externalId: cleanId,
         mediaType: params.mediaType,
         title: params.title.trim() || `Title #${cleanId}`,
@@ -1262,41 +1701,49 @@ export function triggerAutoBunnyMirrorOnPlay(params: {
         posterUrl: params.posterUrl ?? null,
         sourceUrl: safeUrl,
       });
-      AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued =
-        (AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
+
+      if (outcome.outcome === "enqueued") {
+        globalMirrorState.__msBunnyMirrorAutoTotalEnqueued =
+          (globalMirrorState.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
+      } else if (outcome.outcome === "adopted") {
+        globalMirrorState.__msBunnyMirrorAutoTotalAdopted =
+          (globalMirrorState.__msBunnyMirrorAutoTotalAdopted ?? 0) + 1;
+      } else if (outcome.outcome === "duplicate") {
+        globalMirrorState.__msBunnyMirrorAutoTotalDupesPrevented =
+          (globalMirrorState.__msBunnyMirrorAutoTotalDupesPrevented ?? 0) + 1;
+      }
     } catch {
       // Never impact viewer playback on background mirror failure
     } finally {
-      inFlightIds.delete(key);
+      inFlightKeys.delete(idKey);
+      inFlightKeys.delete(dedupeKey);
     }
   })();
 }
 
 /**
- * Starts the automatic background Bunny Stream upload loop once per server process.
- * Automatically activates as soon as `BUNNY_MIRROR_LIBRARY_ID` and `BUNNY_MIRROR_API_KEY` are set.
+ * Starts the fully automatic background Bunny Stream upload loop once per server process.
+ * Begins automatically 5 seconds after startup with zero admin interaction needed.
  */
 export function ensureBunnyMirrorAutoScheduler(): void {
   if (typeof process !== "undefined" && process.env["VITEST"]) return;
   if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return;
-  if (AUTO_GLOBAL.__msBunnyMirrorAutoSchedulerStarted) return;
+  if (globalMirrorState.__msBunnyMirrorAutoSchedulerStarted) return;
 
   const settings = getBunnyMirrorAutoSettings();
   if (!settings.enabledByEnv) return;
 
-  AUTO_GLOBAL.__msBunnyMirrorAutoSchedulerStarted = true;
+  globalMirrorState.__msBunnyMirrorAutoSchedulerStarted = true;
 
-  // Initial warm run shortly after server startup
   const bootTimer = setTimeout(() => {
     if (isBunnyMirrorAutoEnabled()) {
       void runBunnyMirrorAutoTick({ trigger: "boot" }).catch(() => {});
     }
-  }, 18_000);
+  }, 5_000);
   if (typeof bootTimer === "object" && bootTimer && "unref" in bootTimer) {
     bootTimer.unref();
   }
 
-  // Continuous background interval until the entire catalog is mirrored
   const intervalTimer = setInterval(() => {
     if (isBunnyMirrorAutoEnabled()) {
       void runBunnyMirrorAutoTick({ trigger: "scheduled" }).catch(() => {});

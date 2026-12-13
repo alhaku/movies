@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { getBunnyMirrorServerConfig } from "./bunny-stream.server";
 import {
+  buildBunnyMirrorDedupeKey,
+  buildBunnyMirrorDisplayTitle,
   buildBunnyMirrorPlayback,
+  buildBunnyMirrorSourceUrlHash,
+  deduplicateMirrorCatalogEntries,
   getBunnyMirrorAutoSettings,
   isBunnyMirrorAutoEnabled,
   mapBunnyNumericStatus,
-  setBunnyMirrorAutoPaused,
+  normalizeBunnyTitleForMatch,
   validateSafeMirrorFetchUrl,
 } from "./bunny-mirror.server";
 
-describe("dedicated Bunny Stream mirror isolation & security", () => {
+describe("dedicated Bunny Stream mirror isolation, deduplication & security", () => {
   it("never falls back to primary BUNNY_STREAM_* variables", () => {
     const cfg = getBunnyMirrorServerConfig({
       BUNNY_STREAM_LIBRARY_ID: "111111",
@@ -84,6 +88,18 @@ describe("dedicated Bunny Stream mirror isolation & security", () => {
     expect(playback?.preconnectOrigin).toBe("https://vz-mirror-123.b-cdn.net");
   });
 
+  it("rejects pending claim placeholder IDs from playback URL building", () => {
+    const playback = buildBunnyMirrorPlayback(
+      {
+        bunny_library_id: "999888",
+        bunny_video_id: "pending:12345678-1234-1234-1234-1234567890ab",
+        bunny_cdn_hostname: "vz-mirror-123.b-cdn.net",
+      },
+      { expiresUnixSec: 1800000000 },
+    );
+    expect(playback).toBeNull();
+  });
+
   it("falls back to Bunny embed URL when CDN hostname is not set", () => {
     const playback = buildBunnyMirrorPlayback(
       {
@@ -117,8 +133,99 @@ describe("dedicated Bunny Stream mirror isolation & security", () => {
     expect(mapBunnyNumericStatus(6)).toBe("failed");
   });
 
+  it("produces stable dedupe keys and source URL hashes ignoring expiring tokens", () => {
+    expect(
+      buildBunnyMirrorDedupeKey({
+        mediaType: "movie",
+        title: "John Wick: Chapter 4!",
+        vjName: "VJ Junior",
+      }),
+    ).toBe("movie:john-wick-chapter-4:vj-junior");
+
+    expect(
+      buildBunnyMirrorDedupeKey({
+        mediaType: "episode",
+        title: "Episode 2",
+        seriesTitle: "Squid Game",
+        seasonNumber: 1,
+        episodeNumber: 2,
+        vjName: "VJ Ice P",
+      }),
+    ).toBe("episode:squid-game:s01e02:vj-ice-p");
+
+    const h1 = buildBunnyMirrorSourceUrlHash(
+      "https://cdn.example.com/movies/John%20Wick.mp4?token=aaa&expires=100",
+    );
+    const h2 = buildBunnyMirrorSourceUrlHash(
+      "https://CDN.EXAMPLE.COM/movies/John%20Wick.mp4?token=bbb&expires=999",
+    );
+    expect(h1).not.toBeNull();
+    expect(h1).toBe(h2);
+
+    const disp = buildBunnyMirrorDisplayTitle({
+      mediaType: "episode",
+      title: "Red Light",
+      seriesTitle: "Squid Game",
+      seasonNumber: 1,
+      episodeNumber: 1,
+    });
+    expect(normalizeBunnyTitleForMatch(disp)).toBe("squid-game-s01e01-red-light");
+  });
+
+  it("deduplicates repeated catalog entries by ID, normalized title+VJ, and identical source URL", () => {
+    const entries = [
+      {
+        externalId: "1001",
+        mediaType: "movie" as const,
+        title: "Extraction 2",
+        seriesTitle: null,
+        seasonNumber: null,
+        episodeNumber: null,
+        vjName: "VJ Junior",
+        sourceUrl: "https://cdn.example.com/v/extraction2.mp4?sig=1",
+      },
+      // Repeated movie with different ID & punctuation
+      {
+        externalId: "1002",
+        mediaType: "movie" as const,
+        title: "Extraction 2!",
+        seriesTitle: null,
+        seasonNumber: null,
+        episodeNumber: null,
+        vjName: "VJ Junior",
+        sourceUrl: "https://cdn.example.com/v/extraction2-alt.mp4",
+      },
+      // Repeated video file under different title
+      {
+        externalId: "1003",
+        mediaType: "movie" as const,
+        title: "Extraction Two",
+        seriesTitle: null,
+        seasonNumber: null,
+        episodeNumber: null,
+        vjName: "VJ Junior",
+        sourceUrl: "https://cdn.example.com/v/extraction2.mp4?sig=2",
+      },
+      // Distinct movie
+      {
+        externalId: "1004",
+        mediaType: "movie" as const,
+        title: "Dune Part Two",
+        seriesTitle: null,
+        seasonNumber: null,
+        episodeNumber: null,
+        vjName: "VJ Ice P",
+        sourceUrl: "https://cdn.example.com/v/dune2.mp4",
+      },
+    ];
+
+    const { unique, duplicateCount } = deduplicateMirrorCatalogEntries(entries);
+    expect(unique).toHaveLength(2);
+    expect(duplicateCount).toBe(2);
+    expect(unique.map((u) => u.title)).toEqual(["Dune Part Two", "Extraction Two"]);
+  });
+
   it("enables automatic mirroring by default once dedicated BUNNY_MIRROR_* secrets are configured", () => {
-    setBunnyMirrorAutoPaused(false);
     const env = {
       BUNNY_MIRROR_LIBRARY_ID: "999888",
       BUNNY_MIRROR_API_KEY: "mirror-secret",
@@ -128,23 +235,16 @@ describe("dedicated Bunny Stream mirror isolation & security", () => {
     expect(isBunnyMirrorAutoEnabled(env)).toBe(true);
     expect(isBunnyMirrorAutoEnabled({ ...env, BUNNY_MIRROR_AUTO_ENABLED: "false" })).toBe(false);
 
-    setBunnyMirrorAutoPaused(true);
-    expect(isBunnyMirrorAutoEnabled(env)).toBe(false);
-    setBunnyMirrorAutoPaused(false);
-    expect(isBunnyMirrorAutoEnabled(env)).toBe(true);
-  });
-
-  it("clamps automatic concurrency and interval settings safely", () => {
     const defaults = getBunnyMirrorAutoSettings({});
     expect(defaults.enabledByEnv).toBe(true);
     expect(defaults.maxConcurrent).toBe(6);
-    expect(defaults.intervalSeconds).toBe(90);
+    expect(defaults.intervalSeconds).toBe(60);
 
     const clampedHigh = getBunnyMirrorAutoSettings({
       BUNNY_MIRROR_MAX_CONCURRENT: "999",
       BUNNY_MIRROR_INTERVAL_SECONDS: "5",
     });
     expect(clampedHigh.maxConcurrent).toBe(15);
-    expect(clampedHigh.intervalSeconds).toBe(90); // below 30 falls back to default 90
+    expect(clampedHigh.intervalSeconds).toBe(60);
   });
 });

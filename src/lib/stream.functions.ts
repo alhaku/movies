@@ -866,12 +866,39 @@ export const getStream = createServerFn({ method: "POST" })
       (typeof import("./bunny-mirror.server"))["buildBunnyMirrorPlayback"]
     > = null;
     if (!bunnyRef && !hasBunnyCdnFallback && munowatchId) {
-      const { buildBunnyMirrorPlayback, lookupReadyBunnyMirror } = await import(
-        "./bunny-mirror.server"
-      );
+      const {
+        buildBunnyMirrorDedupeKey,
+        buildBunnyMirrorPlayback,
+        ensureBunnyMirrorAutoScheduler,
+        lookupReadyBunnyMirror,
+      } = await import("./bunny-mirror.server");
+      ensureBunnyMirrorAutoScheduler();
+      const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
+      const seriesForLookup = epMeta?.series as
+        | { title?: string | null; vj_name?: string | null }
+        | null
+        | undefined;
+      const lookupDedupeKey =
+        mediaKind === "movie" && movieMeta?.title
+          ? buildBunnyMirrorDedupeKey({
+              mediaType: "movie",
+              title: movieMeta.title,
+              vjName: movieMeta.vj_name ?? null,
+            })
+          : mediaKind === "episode" && seriesForLookup?.title
+            ? buildBunnyMirrorDedupeKey({
+                mediaType: "episode",
+                title: seriesForLookup.title,
+                seriesTitle: seriesForLookup.title,
+                seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
+                episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
+                vjName: seriesForLookup.vj_name ?? null,
+              })
+            : null;
       const readyBunnyMirror = await lookupReadyBunnyMirror(
         munowatchId,
-        episodeId ? "episode" : "movie",
+        mediaKind,
+        lookupDedupeKey,
       );
       if (readyBunnyMirror) {
         const ttlSeconds = premium
