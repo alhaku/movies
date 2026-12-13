@@ -65,6 +65,8 @@ interface LocalDbState {
   user_promo_onboarding: Row[];
   admin_audit_logs: Row[];
   app_settings: Row[];
+  playback_provider_settings: Row[];
+  tmdb_match_reviews: Row[];
   password_reset_tokens: LocalPasswordResetToken[];
 }
 
@@ -447,6 +449,22 @@ function createInitialState(): LocalDbState {
         updated_by: null,
       },
     ],
+    playback_provider_settings: [
+      {
+        provider_name: "rivestream",
+        enabled: true,
+        default_mode: "standard",
+        supported_content_types: ["movie", "tv"],
+        movie_enabled: true,
+        tv_enabled: true,
+        downloads_enabled: false,
+        base_url: "https://www.rivestream.app",
+        updated_by: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    tmdb_match_reviews: [],
     password_reset_tokens: [],
   };
 }

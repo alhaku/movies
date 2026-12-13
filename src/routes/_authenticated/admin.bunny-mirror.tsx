@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   CloudUpload,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   Search,
@@ -201,6 +202,14 @@ function AdminBunnyMirrorPage() {
             <ShieldCheck className="size-3.5" />
             Zero-Duplicate Guard Active
           </span>
+          <span className="inline-flex items-center gap-1 text-sky-400">
+            <ImageIcon className="size-3.5" />
+            Auto Posters &amp; Full Metadata
+            {cfg?.r2PosterMirrorEnabled ? " (Bunny + R2 CDN + DB)" : " (Bunny + DB)"}
+            {stats && (stats.postersSyncedCount > 0 || stats.metadataSyncedCount > 0)
+              ? ` · ${stats.postersSyncedCount.toLocaleString()} posters · ${stats.metadataSyncedCount.toLocaleString()} details`
+              : ""}
+          </span>
           {stats && stats.duplicatesFiltered > 0 && (
             <span>
               <strong>{stats.duplicatesFiltered.toLocaleString()}</strong> duplicate catalog entries filtered
@@ -216,6 +225,8 @@ function AdminBunnyMirrorPage() {
               Last cycle ({new Date(autoStatus.lastRunAt).toLocaleTimeString()}):{" "}
               <strong>{autoStatus.lastResult.enqueuedCount}</strong> started ·{" "}
               <strong>{autoStatus.lastResult.syncedReady}</strong> newly ready ·{" "}
+              <strong>{autoStatus.lastResult.postersSyncedCount ?? 0}</strong> posters ·{" "}
+              <strong>{autoStatus.lastResult.metadataSyncedCount ?? 0}</strong> details ·{" "}
               <strong>{autoStatus.lastResult.activeEncodingCount}</strong> encoding now
             </span>
           )}
@@ -461,9 +472,22 @@ function AdminBunnyMirrorPage() {
                       {item.mirror && !isPendingClaim ? (
                         <div className="space-y-0.5 font-mono text-xs">
                           <div className="text-foreground">{item.mirror.bunnyVideoId}</div>
-                          <div className="text-[11px] text-muted-foreground">
-                            Lib #{item.mirror.bunnyLibraryId}
-                            {item.mirror.bunnyCdnHostname ? ` · ${item.mirror.bunnyCdnHostname}` : ""}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span>
+                              Lib #{item.mirror.bunnyLibraryId}
+                              {item.mirror.bunnyCdnHostname ? ` · ${item.mirror.bunnyCdnHostname}` : ""}
+                            </span>
+                            {item.mirror.bunnyThumbnailSyncedAt && (
+                              <span className="inline-flex items-center gap-0.5 font-sans text-emerald-400">
+                                <ImageIcon className="size-3" />
+                                Poster
+                              </span>
+                            )}
+                            {item.mirror.bunnyMetadataSyncedAt && (
+                              <span className="inline-flex items-center gap-0.5 font-sans text-sky-400">
+                                Details synced
+                              </span>
+                            )}
                           </div>
                         </div>
                       ) : isPendingClaim ? (

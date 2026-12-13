@@ -48,6 +48,13 @@ type SoftwatchMovieItem = {
   translator?: string;
   rating?: number;
   quality?: string;
+  requiresVip?: boolean;
+  viewsCount?: number;
+  director?: string;
+  country?: string;
+  ageRating?: string;
+  trailerUrl?: string;
+  cast?: string[];
   videoUrl?: string | null;
   playingurl?: string | null;
   size?: string;
@@ -63,6 +70,9 @@ type SoftwatchEpisodeItem = {
   description?: string;
   durationMinutes?: number | string | null;
   thumbnail?: string | null;
+  requiresVip?: boolean;
+  size?: string;
+  rawDuration?: string;
   videoUrl?: string | null;
   playingurl?: string | null;
 };
@@ -88,6 +98,12 @@ type SoftwatchSeriesItem = {
   translator?: string;
   rating?: number;
   quality?: string;
+  requiresVip?: boolean;
+  director?: string;
+  country?: string;
+  ageRating?: string;
+  trailerUrl?: string;
+  cast?: string[];
   seasons?: SoftwatchSeasonItem[];
 };
 
@@ -1572,18 +1588,63 @@ export type SoftwatchMirrorCatalogEntry = {
   externalId: string;
   mediaType: "movie" | "episode";
   title: string;
+  description: string | null;
+  seriesId: string | null;
   seriesTitle: string | null;
+  seriesDescription: string | null;
   seasonNumber: number | null;
   episodeNumber: number | null;
+  seasonsCount: number | null;
+  totalEpisodesCount: number | null;
   vjName: string | null;
   posterUrl: string | null;
+  backdropUrl: string | null;
   releaseYear: string | number | null;
+  genres: string[];
+  durationMinutes: number | null;
+  rawDuration: string | null;
+  language: string | null;
+  rating: number | null;
+  quality: string | null;
+  size: string | null;
+  requiresVip: boolean | null;
+  director: string | null;
+  country: string | null;
+  ageRating: string | null;
+  trailerUrl: string | null;
+  castMembers: string[];
   sourceUrl: string | null;
 };
 
+function parsePositiveNumber(val: unknown): number | null {
+  if (typeof val === "number") return Number.isFinite(val) && val > 0 ? val : null;
+  if (typeof val === "string") {
+    const n = Number(val.trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function cleanStringList(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 /**
- * Returns a deduplicated list of SoftWatch movies and series episodes for the Admin
- * Bunny Stream Mirror migration dashboard.
+ * Returns a deduplicated list of SoftWatch movies and series episodes along with all attached
+ * metadata (description, genres, backdrop, duration, language, rating, quality, size, series info)
+ * for the automatic Bunny Stream Mirror & full metadata ingestion pipeline.
  */
 export async function getSoftwatchCatalogForMirror(
   validateUrl: (u: string) => boolean,
@@ -1596,16 +1657,37 @@ export async function getSoftwatchCatalogForMirror(
   for (const movie of index.moviesById.values()) {
     const id = String(movie.id ?? "").trim();
     if (!id) continue;
+    const durationMinutes = parsePositiveNumber(movie.durationMinutes);
+    const rating = parsePositiveNumber(movie.rating);
     entries.push({
       externalId: id,
       mediaType: "movie",
       title: (movie.title ?? `Movie #${id}`).trim(),
+      description: movie.description?.trim() || null,
+      seriesId: null,
       seriesTitle: null,
+      seriesDescription: null,
       seasonNumber: null,
       episodeNumber: null,
+      seasonsCount: null,
+      totalEpisodesCount: null,
       vjName: movie.translator?.trim() || null,
-      posterUrl: movie.poster || movie.backdrop || null,
+      posterUrl: movie.poster?.trim() || movie.backdrop?.trim() || null,
+      backdropUrl: movie.backdrop?.trim() || movie.poster?.trim() || null,
       releaseYear: movie.releaseYear ?? null,
+      genres: cleanStringList(movie.genres),
+      durationMinutes: durationMinutes ? Math.round(durationMinutes) : null,
+      rawDuration: movie.rawDuration?.trim() || null,
+      language: movie.language?.trim() || null,
+      rating,
+      quality: movie.quality?.trim() || null,
+      size: movie.size?.trim() || null,
+      requiresVip: typeof movie.requiresVip === "boolean" ? movie.requiresVip : null,
+      director: movie.director?.trim() || null,
+      country: movie.country?.trim() || null,
+      ageRating: movie.ageRating?.trim() || null,
+      trailerUrl: movie.trailerUrl?.trim() || null,
+      castMembers: cleanStringList(movie.cast),
       sourceUrl: normalizeBackupMediaUrl(movie.playingurl ?? movie.videoUrl, validateUrl),
     });
   }
@@ -1615,22 +1697,147 @@ export async function getSoftwatchCatalogForMirror(
     if (!epId) continue;
     const seasonNumber = Math.max(1, Number(ep.seasonNumber ?? 1) || 1);
     const episodeNumber = Math.max(1, Number(ep.episodeNumber ?? 1) || 1);
+    const seriesId = String(ep.parentSeries.id ?? ep.seriesId ?? "").trim() || null;
     const seriesTitle = (ep.parentSeries.title ?? "").trim() || null;
+    const seriesDescription = ep.parentSeries.description?.trim() || null;
+    const durationMinutes = parsePositiveNumber(ep.durationMinutes);
+    const rating = parsePositiveNumber(ep.parentSeries.rating);
     entries.push({
       externalId: epId,
       mediaType: "episode",
       title: (ep.title ?? seriesTitle ?? `Episode ${episodeNumber}`).trim(),
+      description: ep.description?.trim() || seriesDescription,
+      seriesId,
       seriesTitle,
+      seriesDescription,
       seasonNumber,
       episodeNumber,
+      seasonsCount: parsePositiveNumber(ep.parentSeries.seasonsCount),
+      totalEpisodesCount: parsePositiveNumber(ep.parentSeries.totalEpisodesCount),
       vjName: ep.parentSeries.translator?.trim() || null,
-      posterUrl: ep.thumbnail || ep.parentSeries.poster || ep.parentSeries.backdrop || null,
+      posterUrl: ep.thumbnail?.trim() || ep.parentSeries.poster?.trim() || ep.parentSeries.backdrop?.trim() || null,
+      backdropUrl: ep.parentSeries.backdrop?.trim() || ep.parentSeries.poster?.trim() || ep.thumbnail?.trim() || null,
       releaseYear: ep.parentSeries.releaseYear ?? null,
+      genres: cleanStringList(ep.parentSeries.genres),
+      durationMinutes: durationMinutes ? Math.round(durationMinutes) : null,
+      rawDuration: ep.rawDuration?.trim() || null,
+      language: ep.parentSeries.language?.trim() || null,
+      rating,
+      quality: ep.parentSeries.quality?.trim() || null,
+      size: ep.size?.trim() || null,
+      requiresVip:
+        typeof ep.requiresVip === "boolean"
+          ? ep.requiresVip
+          : typeof ep.parentSeries.requiresVip === "boolean"
+            ? ep.parentSeries.requiresVip
+            : null,
+      director: ep.parentSeries.director?.trim() || null,
+      country: ep.parentSeries.country?.trim() || null,
+      ageRating: ep.parentSeries.ageRating?.trim() || null,
+      trailerUrl: ep.parentSeries.trailerUrl?.trim() || null,
+      castMembers: cleanStringList(ep.parentSeries.cast),
       sourceUrl: normalizeBackupMediaUrl(ep.playingurl ?? ep.videoUrl, validateUrl),
     });
   }
 
   return entries;
+}
+
+/**
+ * Fetches live detail metadata from SoftWatch `/movie/:id` or `/series/:id` when an item's
+ * cached metadata is incomplete (e.g. missing description, genres, backdrop, or duration).
+ */
+export async function fetchSoftwatchLiveItemDetails(params: {
+  externalId: string;
+  mediaType: "movie" | "episode";
+  seriesId?: string | null;
+}): Promise<Partial<SoftwatchMirrorCatalogEntry> | null> {
+  const targetId =
+    params.mediaType === "episode" && params.seriesId?.trim()
+      ? params.seriesId.trim()
+      : params.externalId.trim();
+  if (!targetId) return null;
+
+  const endpoint =
+    params.mediaType === "episode" && params.seriesId?.trim()
+      ? `${SOFTWATCH_BACKUP_BASE_URL}/series/${encodeURIComponent(targetId)}`
+      : `${SOFTWATCH_BACKUP_BASE_URL}/movie/${encodeURIComponent(targetId)}`;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
+      },
+      signal: AbortSignal.timeout(3_500),
+    });
+    if (!res.ok || !(res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
+      return null;
+    }
+
+    if (params.mediaType === "episode" && params.seriesId?.trim()) {
+      const series = (await res.json()) as SoftwatchSeriesItem;
+      if (!series || typeof series !== "object") return null;
+      let matchedEp: SoftwatchEpisodeItem | null = null;
+      for (const s of series.seasons ?? []) {
+        for (const ep of s.episodes ?? []) {
+          if (String(ep.id ?? "").trim() === params.externalId.trim()) {
+            matchedEp = ep;
+            break;
+          }
+        }
+        if (matchedEp) break;
+      }
+      const durationMinutes = parsePositiveNumber(matchedEp?.durationMinutes);
+      return {
+        description: matchedEp?.description?.trim() || series.description?.trim() || null,
+        seriesDescription: series.description?.trim() || null,
+        backdropUrl: series.backdrop?.trim() || series.poster?.trim() || null,
+        posterUrl: matchedEp?.thumbnail?.trim() || series.poster?.trim() || series.backdrop?.trim() || null,
+        releaseYear: series.releaseYear ?? null,
+        genres: cleanStringList(series.genres),
+        durationMinutes: durationMinutes ? Math.round(durationMinutes) : null,
+        language: series.language?.trim() || null,
+        vjName: series.translator?.trim() || null,
+        rating: parsePositiveNumber(series.rating),
+        quality: series.quality?.trim() || null,
+        seasonsCount: parsePositiveNumber(series.seasonsCount),
+        totalEpisodesCount: parsePositiveNumber(series.totalEpisodesCount),
+        director: series.director?.trim() || null,
+        country: series.country?.trim() || null,
+        ageRating: series.ageRating?.trim() || null,
+        trailerUrl: series.trailerUrl?.trim() || null,
+        castMembers: cleanStringList(series.cast),
+      };
+    }
+
+    const movie = (await res.json()) as SoftwatchMovieItem;
+    if (!movie || typeof movie !== "object") return null;
+    const durationMinutes = parsePositiveNumber(movie.durationMinutes);
+    return {
+      description: movie.description?.trim() || null,
+      posterUrl: movie.poster?.trim() || movie.backdrop?.trim() || null,
+      backdropUrl: movie.backdrop?.trim() || movie.poster?.trim() || null,
+      releaseYear: movie.releaseYear ?? null,
+      genres: cleanStringList(movie.genres),
+      durationMinutes: durationMinutes ? Math.round(durationMinutes) : null,
+      rawDuration: movie.rawDuration?.trim() || null,
+      language: movie.language?.trim() || null,
+      vjName: movie.translator?.trim() || null,
+      rating: parsePositiveNumber(movie.rating),
+      quality: movie.quality?.trim() || null,
+      size: movie.size?.trim() || null,
+      requiresVip: typeof movie.requiresVip === "boolean" ? movie.requiresVip : null,
+      director: movie.director?.trim() || null,
+      country: movie.country?.trim() || null,
+      ageRating: movie.ageRating?.trim() || null,
+      trailerUrl: movie.trailerUrl?.trim() || null,
+      castMembers: cleanStringList(movie.cast),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Test-only reset helper. */

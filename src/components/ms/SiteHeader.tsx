@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   MonitorSmartphone,
+  Radio,
   Search,
   Settings,
   Shield,
@@ -65,6 +66,7 @@ const TRANSLATED_NAV: NavItem[] = [
   { key: "home", to: "/", label: "Home", icon: Home, exact: true },
   { key: "movies", to: "/movies", label: "Movies", icon: Clapperboard },
   { key: "series", to: "/series", label: "Series", icon: ListVideo },
+  { key: "rivestream", to: "/rivestream", label: "RiveStream", icon: Radio },
   { key: "categories", to: "/categories", label: "Categories", icon: FolderTree },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
 ];
@@ -85,6 +87,7 @@ const NON_TRANSLATED_NAV: NavItem[] = [
     label: "Series",
     icon: ListVideo,
   },
+  { key: "rivestream", to: "/rivestream", label: "RiveStream", icon: Radio },
   { key: "nollywood", to: "/nollywood", label: "Nollywood", icon: Film },
   { key: "sports", to: "/sports", label: "Sports", icon: Trophy },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },

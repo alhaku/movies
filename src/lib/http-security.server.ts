@@ -257,6 +257,8 @@ const API_ROUTE_METHOD_RULES: readonly RouteMethodRule[] = [
   { match: (p) => /^\/api\/movies\/[^/]+\/playback$/.test(p), methods: ["GET", "OPTIONS"] },
   { match: (p) => p === "/api/maintenance/status", methods: ["GET", "OPTIONS"] },
   { match: (p) => p === "/api/maintenance/admin-session", methods: ["POST", "OPTIONS"] },
+  { match: (p) => p === "/api/rivestream/play", methods: ["GET", "POST", "OPTIONS"] },
+  { match: (p) => p === "/api/rivestream/config", methods: ["GET", "POST", "OPTIONS"] },
 ];
 
 /**
@@ -301,7 +303,7 @@ const HTML_CSP = [
   "media-src 'self' blob: data: https: https://*.yocinema.dpdns.org https://*.jeliostarrdev.qzz.io",
   "font-src 'self' data: https:",
   "connect-src 'self' https: wss: https://*.yocinema.dpdns.org https://*.jeliostarrdev.qzz.io",
-  "frame-src 'self' https://iframe.mediadelivery.net https://*.mediadelivery.net https://www.youtube.com https://player.vimeo.com",
+  "frame-src 'self' https://iframe.mediadelivery.net https://*.mediadelivery.net https://www.rivestream.app https://rivestream.app https://*.rivestream.app https://www.youtube.com https://player.vimeo.com",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",

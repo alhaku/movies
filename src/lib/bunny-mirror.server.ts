@@ -13,6 +13,7 @@
 // - Uses parameterized Supabase queries; table RLS restricts access to service_role.
 
 import crypto from "node:crypto";
+import { createR2PresignedUrl, getR2Config } from "./android-app.server";
 import {
   buildBunnyEmbedPlaybackUrl,
   buildBunnySignedCdnUrl,
@@ -23,6 +24,7 @@ import {
 } from "./bunny-stream.server";
 import { executeDatabaseSql, getResolvedDatabaseUrl } from "./db.server";
 import { getServerEnv } from "./env.server";
+import type { Database } from "@/integrations/supabase/types";
 import { resolveServerSupabaseConfig } from "./supabase-url.server";
 
 export type BunnyMirrorMediaType = "movie" | "episode";
@@ -38,6 +40,21 @@ export type BunnyMirrorRecord = {
   episode_number: number | null;
   vj_name: string | null;
   poster_url: string | null;
+  mirrored_poster_url?: string | null;
+  backdrop_url?: string | null;
+  mirrored_backdrop_url?: string | null;
+  description?: string | null;
+  release_year?: number | null;
+  genres?: string[] | null;
+  duration_minutes?: number | null;
+  language?: string | null;
+  rating?: number | null;
+  quality?: string | null;
+  file_size?: string | null;
+  series_id?: string | null;
+  metadata_json?: Record<string, unknown> | null;
+  bunny_thumbnail_synced_at?: string | null;
+  bunny_metadata_synced_at?: string | null;
   bunny_library_id: string;
   bunny_video_id: string;
   bunny_cdn_hostname: string | null;
@@ -51,6 +68,29 @@ export type BunnyMirrorRecord = {
   last_error: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type BunnyMirrorMetadataInput = {
+  description?: string | null;
+  backdropUrl?: string | null;
+  releaseYear?: string | number | null;
+  genres?: string[] | null;
+  durationMinutes?: number | null;
+  rawDuration?: string | null;
+  language?: string | null;
+  rating?: number | null;
+  quality?: string | null;
+  size?: string | null;
+  requiresVip?: boolean | null;
+  seriesId?: string | null;
+  seriesDescription?: string | null;
+  seasonsCount?: number | null;
+  totalEpisodesCount?: number | null;
+  director?: string | null;
+  country?: string | null;
+  ageRating?: string | null;
+  trailerUrl?: string | null;
+  castMembers?: string[] | null;
 };
 
 export type BunnyMirrorPlaybackResolution = {
@@ -86,6 +126,8 @@ export type BunnyMirrorAutoTickResult = {
   duplicatesSkippedCount: number;
   activeEncodingCount: number;
   enqueuedCount: number;
+  postersSyncedCount: number;
+  metadataSyncedCount: number;
   failedCount: number;
   remainingEstimate: number;
   finishedAt: string;
@@ -95,6 +137,7 @@ export type BunnyMirrorAutoStatus = {
   enabled: boolean;
   configured: boolean;
   playbackEnabled: boolean;
+  r2PosterMirrorEnabled: boolean;
   schedulerRunning: boolean;
   runningNow: boolean;
   intervalSeconds: number;
@@ -104,6 +147,8 @@ export type BunnyMirrorAutoStatus = {
   totalAutoEnqueued: number;
   totalAdoptedExisting: number;
   totalDuplicatesPrevented: number;
+  totalPostersSynced: number;
+  totalMetadataSynced: number;
 };
 
 export const BUNNY_STREAM_MIRRORS_SETUP_SQL = `
@@ -117,6 +162,21 @@ CREATE TABLE IF NOT EXISTS public.bunny_stream_mirrors (
   episode_number integer NULL,
   vj_name text NULL,
   poster_url text NULL,
+  mirrored_poster_url text NULL,
+  backdrop_url text NULL,
+  mirrored_backdrop_url text NULL,
+  description text NULL,
+  release_year integer NULL,
+  genres text[] NULL,
+  duration_minutes integer NULL,
+  language text NULL,
+  rating numeric NULL,
+  quality text NULL,
+  file_size text NULL,
+  series_id text NULL,
+  metadata_json jsonb NULL,
+  bunny_thumbnail_synced_at timestamptz NULL,
+  bunny_metadata_synced_at timestamptz NULL,
   bunny_library_id text NOT NULL,
   bunny_video_id text NOT NULL,
   bunny_cdn_hostname text NULL,
@@ -135,7 +195,22 @@ CREATE TABLE IF NOT EXISTS public.bunny_stream_mirrors (
 );
 ALTER TABLE public.bunny_stream_mirrors
   ADD COLUMN IF NOT EXISTS dedupe_key text NULL,
-  ADD COLUMN IF NOT EXISTS source_url_hash text NULL;
+  ADD COLUMN IF NOT EXISTS source_url_hash text NULL,
+  ADD COLUMN IF NOT EXISTS mirrored_poster_url text NULL,
+  ADD COLUMN IF NOT EXISTS backdrop_url text NULL,
+  ADD COLUMN IF NOT EXISTS mirrored_backdrop_url text NULL,
+  ADD COLUMN IF NOT EXISTS description text NULL,
+  ADD COLUMN IF NOT EXISTS release_year integer NULL,
+  ADD COLUMN IF NOT EXISTS genres text[] NULL,
+  ADD COLUMN IF NOT EXISTS duration_minutes integer NULL,
+  ADD COLUMN IF NOT EXISTS language text NULL,
+  ADD COLUMN IF NOT EXISTS rating numeric NULL,
+  ADD COLUMN IF NOT EXISTS quality text NULL,
+  ADD COLUMN IF NOT EXISTS file_size text NULL,
+  ADD COLUMN IF NOT EXISTS series_id text NULL,
+  ADD COLUMN IF NOT EXISTS metadata_json jsonb NULL,
+  ADD COLUMN IF NOT EXISTS bunny_thumbnail_synced_at timestamptz NULL,
+  ADD COLUMN IF NOT EXISTS bunny_metadata_synced_at timestamptz NULL;
 CREATE INDEX IF NOT EXISTS bunny_stream_mirrors_status_idx
   ON public.bunny_stream_mirrors (status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS bunny_stream_mirrors_video_idx
@@ -188,7 +263,13 @@ const globalMirrorState = globalThis as unknown as {
   __msBunnyMirrorAutoTotalEnqueued?: number;
   __msBunnyMirrorAutoTotalAdopted?: number;
   __msBunnyMirrorAutoTotalDupesPrevented?: number;
+  __msBunnyMirrorAutoTotalPostersSynced?: number;
+  __msBunnyMirrorAutoTotalMetadataSynced?: number;
   __msBunnyMirrorInFlightKeys?: Set<string>;
+  __msBunnyMirrorPosterSyncedVideos?: Set<string>;
+  __msBunnyMirrorMetadataSyncedVideos?: Set<string>;
+  __msBunnyMirrorPosterColumnsMissing?: boolean;
+  __msBunnyMirrorMetadataColumnsMissing?: boolean;
   __msBunnyLibraryIndexCache?: {
     libraryId: string;
     byNormalizedTitle: Map<string, ExistingBunnyVideoSummary>;
@@ -216,6 +297,36 @@ function getInFlightKeys(): Set<string> {
     globalMirrorState.__msBunnyMirrorInFlightKeys = new Set();
   }
   return globalMirrorState.__msBunnyMirrorInFlightKeys;
+}
+
+function getPosterSyncedVideos(): Set<string> {
+  if (!globalMirrorState.__msBunnyMirrorPosterSyncedVideos) {
+    globalMirrorState.__msBunnyMirrorPosterSyncedVideos = new Set();
+  }
+  const set = globalMirrorState.__msBunnyMirrorPosterSyncedVideos;
+  if (set.size > MAX_CACHE_ENTRIES) {
+    let drop = Math.floor(MAX_CACHE_ENTRIES * 0.2);
+    for (const k of set.values()) {
+      set.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  return set;
+}
+
+function getMetadataSyncedVideos(): Set<string> {
+  if (!globalMirrorState.__msBunnyMirrorMetadataSyncedVideos) {
+    globalMirrorState.__msBunnyMirrorMetadataSyncedVideos = new Set();
+  }
+  const set = globalMirrorState.__msBunnyMirrorMetadataSyncedVideos;
+  if (set.size > MAX_CACHE_ENTRIES) {
+    let drop = Math.floor(MAX_CACHE_ENTRIES * 0.2);
+    for (const k of set.values()) {
+      set.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  return set;
 }
 
 function cacheKey(externalId: string, mediaType: BunnyMirrorMediaType): string {
@@ -846,6 +957,428 @@ function registerVideoInLibraryTitleCache(
 }
 
 // =============================================================================
+// Automatic Poster Mirroring (R2 CDN) & Bunny Stream Custom Thumbnail Sync
+// =============================================================================
+
+const POSTER_FETCH_TIMEOUT_MS = 8_000;
+const POSTER_MAX_BYTES = 5 * 1024 * 1024; // 5 MB safety limit
+const POSTER_MIN_BYTES = 128;
+
+const ALLOWED_POSTER_CONTENT_TYPES: Record<string, "jpg" | "png" | "webp" | "gif" | "avif"> = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+};
+
+/** Returns true when Cloudflare R2 is configured with a public CDN URL for mirroring poster images. */
+export function isR2PosterMirrorEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const r2 = getR2Config(env);
+  return Boolean(r2 && r2.publicUrl);
+}
+
+/** Deterministic, collision-safe R2 object key for a mirrored movie/episode poster. */
+export function buildBunnyMirrorPosterObjectKey(params: {
+  mediaType: BunnyMirrorMediaType;
+  externalId: string;
+  posterUrl: string;
+  extension?: "jpg" | "png" | "webp" | "gif" | "avif";
+}): string {
+  const safeId = slugNormalize(params.externalId) || "item";
+  const hash = crypto.createHash("sha256").update(params.posterUrl.trim()).digest("hex").slice(0, 12);
+  const ext = params.extension ?? "jpg";
+  return `posters/bunny-mirror/${params.mediaType}/${safeId}-${hash}.${ext}`;
+}
+
+function inferPosterExtensionFromUrl(url: string): "jpg" | "png" | "webp" | "gif" | "avif" {
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    if (pathname.endsWith(".png")) return "png";
+    if (pathname.endsWith(".webp")) return "webp";
+    if (pathname.endsWith(".gif")) return "gif";
+    if (pathname.endsWith(".avif")) return "avif";
+  } catch {
+    // default to jpg
+  }
+  return "jpg";
+}
+
+/**
+ * Downloads a movie/episode poster image safely on the server:
+ * - Validates strict public HTTPS URL (and re-validates every redirect target, max 2 hops).
+ * - Enforces an allowlist of raster image MIME types (never SVG/HTML).
+ * - Enforces a strict 5 MB byte cap and timeout.
+ */
+export async function fetchValidatedPosterImage(
+  rawPosterUrl: string | null | undefined,
+): Promise<{
+  bytes: Buffer;
+  contentType: string;
+  extension: "jpg" | "png" | "webp" | "gif" | "avif";
+} | null> {
+  let currentUrl = validateSafeMirrorFetchUrl(rawPosterUrl);
+  if (!currentUrl) return null;
+
+  for (let hop = 0; hop <= 2; hop += 1) {
+    const res = await fetch(currentUrl, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        Accept: "image/jpeg,image/png,image/webp,image/avif,image/*;q=0.8",
+        "User-Agent": "MovieStream-PosterSync/1.0",
+      },
+      signal: AbortSignal.timeout(POSTER_FETCH_TIMEOUT_MS),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location")?.trim();
+      if (!location || hop === 2) return null;
+      let resolvedNext: string;
+      try {
+        resolvedNext = new URL(location, currentUrl).toString();
+      } catch {
+        return null;
+      }
+      const safeNext = validateSafeMirrorFetchUrl(resolvedNext);
+      if (!safeNext) return null;
+      currentUrl = safeNext;
+      continue;
+    }
+
+    if (!res.ok) return null;
+
+    const rawMime = (res.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+    const mappedExt =
+      ALLOWED_POSTER_CONTENT_TYPES[rawMime] ??
+      (rawMime === "application/octet-stream" ? inferPosterExtensionFromUrl(currentUrl) : null);
+    if (!mappedExt) return null;
+
+    const declaredLen = Number(res.headers.get("content-length") ?? "0");
+    if (Number.isFinite(declaredLen) && declaredLen > POSTER_MAX_BYTES) {
+      return null;
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength < POSTER_MIN_BYTES || buf.byteLength > POSTER_MAX_BYTES) return null;
+      return {
+        bytes: buf,
+        contentType: rawMime.startsWith("image/") ? rawMime : "image/jpeg",
+        extension: mappedExt,
+      };
+    }
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > POSTER_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+
+    if (totalBytes < POSTER_MIN_BYTES) return null;
+    const bytes = Buffer.concat(chunks, totalBytes);
+    return {
+      bytes,
+      contentType: rawMime.startsWith("image/") ? rawMime : "image/jpeg",
+      extension: mappedExt,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Mirrors a validated movie/episode poster image to your own Cloudflare R2 bucket/CDN when
+ * `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_PUBLIC_URL`
+ * are configured. Skips uploading if the deterministic key already exists in R2.
+ */
+export async function mirrorPosterImageToR2(params: {
+  mediaType: BunnyMirrorMediaType;
+  externalId: string;
+  posterUrl: string;
+  downloadedImage?: {
+    bytes: Buffer;
+    contentType: string;
+    extension: "jpg" | "png" | "webp" | "gif" | "avif";
+  } | null;
+  env?: Record<string, string | undefined>;
+}): Promise<{
+  mirroredPosterUrl: string;
+  downloadedImage?: {
+    bytes: Buffer;
+    contentType: string;
+    extension: "jpg" | "png" | "webp" | "gif" | "avif";
+  };
+} | null> {
+  const r2 = getR2Config(params.env);
+  if (!r2 || !r2.publicUrl) return null;
+
+  const safePosterUrl = validateSafeMirrorFetchUrl(params.posterUrl);
+  if (!safePosterUrl) return null;
+
+  const image = params.downloadedImage ?? (await fetchValidatedPosterImage(safePosterUrl));
+  if (!image) return null;
+
+  const objectKey = buildBunnyMirrorPosterObjectKey({
+    mediaType: params.mediaType,
+    externalId: params.externalId,
+    posterUrl: safePosterUrl,
+    extension: image.extension,
+  });
+  const mirroredPosterUrl = `${r2.publicUrl}/${objectKey}`;
+
+  // Skip re-uploading if this exact deterministic poster key already exists in R2
+  try {
+    const headUrl = createR2PresignedUrl({
+      config: r2,
+      method: "HEAD",
+      objectKey,
+      expiresSeconds: 120,
+    });
+    const headRes = await fetch(headUrl, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (headRes.ok) {
+      return { mirroredPosterUrl, downloadedImage: image };
+    }
+  } catch {
+    // Proceed to PUT if HEAD fails
+  }
+
+  const putUrl = createR2PresignedUrl({
+    config: r2,
+    method: "PUT",
+    objectKey,
+    expiresSeconds: 180,
+  });
+  const putRes = await fetch(putUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": image.contentType,
+      "Cache-Control": "public, max-age=31536000, immutable",
+    },
+    body: new Uint8Array(image.bytes),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!putRes.ok) return null;
+
+  return { mirroredPosterUrl, downloadedImage: image };
+}
+
+/**
+ * Sets a movie/episode poster as the custom thumbnail on a Bunny Stream video.
+ * 1. Tries Bunny Stream's remote fetch (`POST .../thumbnail?thumbnailUrl=...`) first.
+ * 2. If Bunny cannot fetch the upstream poster host directly, automatically falls back
+ *    to uploading the validated image bytes directly via `application/octet-stream`.
+ */
+export async function setBunnyStreamVideoThumbnail(params: {
+  libraryId: string;
+  apiKey: string;
+  videoId: string;
+  posterUrl: string;
+  downloadedImage?: {
+    bytes: Buffer;
+    contentType: string;
+    extension: "jpg" | "png" | "webp" | "gif" | "avif";
+  } | null;
+}): Promise<{ ok: boolean; method: "url" | "binary" | null; error?: string }> {
+  if (!isValidBunnyLibraryId(params.libraryId) || !isValidBunnyVideoId(params.videoId)) {
+    return { ok: false, method: null, error: "Invalid Bunny library or video ID." };
+  }
+  const safePosterUrl = validateSafeMirrorFetchUrl(params.posterUrl);
+  if (!safePosterUrl) {
+    return { ok: false, method: null, error: "Poster URL is not a valid public HTTPS image URL." };
+  }
+
+  const baseEndpoint = `https://video.bunnycdn.com/library/${encodeURIComponent(params.libraryId)}/videos/${encodeURIComponent(params.videoId)}/thumbnail`;
+
+  // Attempt 1: Ask Bunny Stream to fetch the poster URL directly
+  try {
+    const urlRes = await fetch(
+      `${baseEndpoint}?thumbnailUrl=${encodeURIComponent(safePosterUrl)}`,
+      {
+        method: "POST",
+        headers: {
+          AccessKey: params.apiKey,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(BUNNY_API_TIMEOUT_MS),
+      },
+    );
+    if (urlRes.ok) {
+      return { ok: true, method: "url" };
+    }
+  } catch {
+    // Fall through to binary upload fallback
+  }
+
+  // Attempt 2: Download validated image bytes on our server and upload raw binary to Bunny Stream
+  try {
+    const image = params.downloadedImage ?? (await fetchValidatedPosterImage(safePosterUrl));
+    if (!image) {
+      return { ok: false, method: null, error: "Could not download valid poster image bytes." };
+    }
+    const binRes = await fetch(baseEndpoint, {
+      method: "POST",
+      headers: {
+        AccessKey: params.apiKey,
+        Accept: "application/json",
+        "Content-Type": "application/octet-stream",
+      },
+      body: new Uint8Array(image.bytes),
+      signal: AbortSignal.timeout(BUNNY_API_TIMEOUT_MS),
+    });
+    if (binRes.ok) {
+      return { ok: true, method: "binary" };
+    }
+    return {
+      ok: false,
+      method: null,
+      error: `Bunny Stream rejected thumbnail upload (HTTP ${binRes.status}).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      method: null,
+      error: err instanceof Error ? err.message : "Thumbnail upload failed.",
+    };
+  }
+}
+
+/**
+ * Coordinates both optional R2 CDN poster mirroring and setting the custom thumbnail in Bunny Stream.
+ * Never throws—poster failures never block video mirroring or playback.
+ */
+export async function syncMirrorPosterAndBunnyThumbnail(params: {
+  externalId: string;
+  mediaType: BunnyMirrorMediaType;
+  videoId: string;
+  posterUrl: string | null | undefined;
+  existingMirroredPosterUrl?: string | null;
+  env?: Record<string, string | undefined>;
+}): Promise<{
+  thumbnailSynced: boolean;
+  mirroredPosterUrl: string | null;
+  syncedAtIso: string | null;
+}> {
+  const cfg = getBunnyMirrorServerConfig(params.env);
+  const safePosterUrl = validateSafeMirrorFetchUrl(params.posterUrl);
+  if (!cfg.configured || !cfg.libraryId || !cfg.apiKey || !safePosterUrl) {
+    return {
+      thumbnailSynced: false,
+      mirroredPosterUrl: params.existingMirroredPosterUrl ?? null,
+      syncedAtIso: null,
+    };
+  }
+
+  let mirroredPosterUrl = params.existingMirroredPosterUrl?.trim() || null;
+  let downloadedImage: {
+    bytes: Buffer;
+    contentType: string;
+    extension: "jpg" | "png" | "webp" | "gif" | "avif";
+  } | null = null;
+
+  // 1. Mirror poster to own R2 CDN if configured and not already mirrored to R2
+  const r2 = getR2Config(params.env);
+  const alreadyOnR2 = Boolean(r2?.publicUrl && mirroredPosterUrl?.startsWith(r2.publicUrl));
+  if (r2?.publicUrl && !alreadyOnR2) {
+    try {
+      const mirrored = await mirrorPosterImageToR2({
+        mediaType: params.mediaType,
+        externalId: params.externalId,
+        posterUrl: safePosterUrl,
+        ...(params.env !== undefined ? { env: params.env } : {}),
+      });
+      if (mirrored) {
+        mirroredPosterUrl = mirrored.mirroredPosterUrl;
+        downloadedImage = mirrored.downloadedImage ?? null;
+      }
+    } catch {
+      // Non-fatal: continue setting the Bunny Stream thumbnail from the source poster URL
+    }
+  }
+
+  // 2. Set the movie poster as the Bunny Stream video's custom thumbnail
+  const preferredUrlForBunny = mirroredPosterUrl ?? safePosterUrl;
+  const thumbResult = await setBunnyStreamVideoThumbnail({
+    libraryId: cfg.libraryId,
+    apiKey: cfg.apiKey,
+    videoId: params.videoId,
+    posterUrl: preferredUrlForBunny,
+    downloadedImage,
+  });
+
+  // If R2 is not configured and pull zone is public (no token auth), expose the Bunny CDN thumbnail URL
+  if (!mirroredPosterUrl && thumbResult.ok && cfg.cdnHostname && !cfg.tokenAuthKey) {
+    mirroredPosterUrl = `https://${cfg.cdnHostname}/${params.videoId}/thumbnail.jpg`;
+  }
+
+  if (thumbResult.ok) {
+    getPosterSyncedVideos().add(`${cfg.libraryId}:${params.videoId}`);
+    globalMirrorState.__msBunnyMirrorAutoTotalPostersSynced =
+      (globalMirrorState.__msBunnyMirrorAutoTotalPostersSynced ?? 0) + 1;
+  }
+
+  return {
+    thumbnailSynced: thumbResult.ok,
+    mirroredPosterUrl,
+    syncedAtIso: thumbResult.ok ? new Date().toISOString() : null,
+  };
+}
+
+function isMissingColumnError(err: DbError): boolean {
+  if (!err) return false;
+  return (
+    err.code === "42703" ||
+    err.code === "PGRST204" ||
+    /mirrored_poster_url|bunny_thumbnail_synced_at|column.*does not exist/i.test(err.message ?? "")
+  );
+}
+
+async function persistPosterSyncFields(
+  client: MirrorTableClient,
+  externalId: string,
+  mediaType: BunnyMirrorMediaType,
+  result: { thumbnailSynced: boolean; mirroredPosterUrl: string | null; syncedAtIso: string | null },
+): Promise<void> {
+  if (globalMirrorState.__msBunnyMirrorPosterColumnsMissing) return;
+  if (!result.thumbnailSynced && !result.mirroredPosterUrl) return;
+
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (result.mirroredPosterUrl) {
+    patch["mirrored_poster_url"] = result.mirroredPosterUrl;
+  }
+  if (result.syncedAtIso) {
+    patch["bunny_thumbnail_synced_at"] = result.syncedAtIso;
+  }
+
+  const { error } = await client
+    .from("bunny_stream_mirrors")
+    .update(patch)
+    .eq("external_id", externalId)
+    .eq("media_type", mediaType);
+
+  if (isMissingColumnError(error)) {
+    globalMirrorState.__msBunnyMirrorPosterColumnsMissing = true;
+  }
+}
+
+// =============================================================================
 // Atomic Deduplicated Upload Claim & Execution
 // =============================================================================
 
@@ -967,6 +1500,29 @@ async function claimAndUploadToBunnyMirror(params: {
       return { outcome: "failed", reason: adoptErr.message || "Failed to adopt existing Bunny video." };
     }
     if (adoptedRow) {
+      if (params.posterUrl && !adoptedRow.bunny_thumbnail_synced_at) {
+        const posterSync = await syncMirrorPosterAndBunnyThumbnail({
+          externalId: adoptedRow.external_id,
+          mediaType: adoptedRow.media_type,
+          videoId: adoptedRow.bunny_video_id,
+          posterUrl: params.posterUrl,
+          existingMirroredPosterUrl: adoptedRow.mirrored_poster_url ?? null,
+        }).catch(() => null);
+        if (posterSync && (posterSync.thumbnailSynced || posterSync.mirroredPosterUrl)) {
+          await persistPosterSyncFields(
+            client,
+            adoptedRow.external_id,
+            adoptedRow.media_type,
+            posterSync,
+          ).catch(() => {});
+          if (posterSync.mirroredPosterUrl) {
+            adoptedRow.mirrored_poster_url = posterSync.mirroredPosterUrl;
+          }
+          if (posterSync.syncedAtIso) {
+            adoptedRow.bunny_thumbnail_synced_at = posterSync.syncedAtIso;
+          }
+        }
+      }
       getCache().set(cacheKey(adoptedRow.external_id, adoptedRow.media_type), {
         record: adoptedRow,
         expiresAtMs: Date.now() + CACHE_TTL_MS,
@@ -1111,6 +1667,30 @@ async function claimAndUploadToBunnyMirror(params: {
       throw new Error(finalizeErr?.message || "Failed to save finalized Bunny video ID.");
     }
 
+    if (params.posterUrl) {
+      const posterSync = await syncMirrorPosterAndBunnyThumbnail({
+        externalId: savedRow.external_id,
+        mediaType: savedRow.media_type,
+        videoId: cleanGuid,
+        posterUrl: params.posterUrl,
+        existingMirroredPosterUrl: savedRow.mirrored_poster_url ?? null,
+      }).catch(() => null);
+      if (posterSync && (posterSync.thumbnailSynced || posterSync.mirroredPosterUrl)) {
+        await persistPosterSyncFields(
+          client,
+          savedRow.external_id,
+          savedRow.media_type,
+          posterSync,
+        ).catch(() => {});
+        if (posterSync.mirroredPosterUrl) {
+          savedRow.mirrored_poster_url = posterSync.mirroredPosterUrl;
+        }
+        if (posterSync.syncedAtIso) {
+          savedRow.bunny_thumbnail_synced_at = posterSync.syncedAtIso;
+        }
+      }
+    }
+
     registerVideoInLibraryTitleCache(cfg.libraryId, displayTitle, cleanGuid);
     getCache().set(cacheKey(savedRow.external_id, savedRow.media_type), {
       record: savedRow,
@@ -1243,6 +1823,49 @@ export async function syncPendingBunnyMirrorStatuses(limit = 30): Promise<{
         .eq("external_id", row.external_id)
         .eq("media_type", row.media_type);
 
+      // Re-apply the movie poster thumbnail (and any missing metadata) once encoding finishes
+      // so Bunny's auto-frame generator never overwrites our custom poster with a random frame.
+      if (nextStatus === "ready" && (row.poster_url || !row.bunny_metadata_synced_at)) {
+        const fullSync = await syncFullMirrorAssetsAndMetadata({
+          externalId: row.external_id,
+          mediaType: row.media_type,
+          videoId: row.bunny_video_id,
+          title: row.title,
+          seriesTitle: row.series_title,
+          seasonNumber: row.season_number,
+          episodeNumber: row.episode_number,
+          vjName: row.vj_name,
+          posterUrl: row.poster_url,
+          existingMirroredPosterUrl: row.mirrored_poster_url ?? null,
+          existingMirroredBackdropUrl: row.mirrored_backdrop_url ?? null,
+          metadata: {
+            description: row.description ?? null,
+            backdropUrl: row.backdrop_url ?? null,
+            releaseYear: row.release_year ?? null,
+            genres: row.genres ?? null,
+            durationMinutes: row.duration_minutes ?? null,
+            language: row.language ?? null,
+            rating: row.rating ?? null,
+            quality: row.quality ?? null,
+            size: row.file_size ?? null,
+            seriesId: row.series_id ?? null,
+          },
+          syncThumbnail: Boolean(row.poster_url),
+          syncMetadata: !row.bunny_metadata_synced_at,
+        }).catch(() => null);
+        if (fullSync) {
+          await persistMirrorMetadataFields(client, row.external_id, row.media_type, {
+            posterUrl: fullSync.resolvedPosterUrl,
+            mirroredPosterUrl: fullSync.mirroredPosterUrl,
+            backdropUrl: fullSync.resolvedBackdropUrl,
+            mirroredBackdropUrl: fullSync.mirroredBackdropUrl,
+            metadata: fullSync.mergedMetadata,
+            thumbnailSyncedAtIso: fullSync.thumbnailSyncedAtIso,
+            metadataSyncedAtIso: fullSync.metadataSyncedAtIso,
+          }).catch(() => {});
+        }
+      }
+
       invalidateBunnyMirrorCache(row.external_id, row.media_type);
 
       if (nextStatus === "ready") ready += 1;
@@ -1316,6 +1939,7 @@ export function getBunnyMirrorAutoStatus(
     enabled: cfg.configured && settings.enabledByEnv,
     configured: cfg.configured,
     playbackEnabled: cfg.configured && isBunnyMirrorPlaybackEnabled(env),
+    r2PosterMirrorEnabled: isR2PosterMirrorEnabled(env),
     schedulerRunning: Boolean(globalMirrorState.__msBunnyMirrorAutoSchedulerStarted),
     runningNow: Boolean(globalMirrorState.__msBunnyMirrorAutoInFlight),
     intervalSeconds: settings.intervalSeconds,
@@ -1325,7 +1949,129 @@ export function getBunnyMirrorAutoStatus(
     totalAutoEnqueued: globalMirrorState.__msBunnyMirrorAutoTotalEnqueued ?? 0,
     totalAdoptedExisting: globalMirrorState.__msBunnyMirrorAutoTotalAdopted ?? 0,
     totalDuplicatesPrevented: globalMirrorState.__msBunnyMirrorAutoTotalDupesPrevented ?? 0,
+    totalPostersSynced: globalMirrorState.__msBunnyMirrorAutoTotalPostersSynced ?? 0,
+    totalMetadataSynced: globalMirrorState.__msBunnyMirrorAutoTotalMetadataSynced ?? 0,
   };
+}
+
+type CatalogMetadataLookupEntry = {
+  posterUrl: string | null;
+  metadata: BunnyMirrorMetadataInput;
+};
+
+/**
+ * Automatically backfills custom Bunny Stream thumbnails, optional R2 CDN poster/backdrop
+ * mirrors, Bunny Stream `metaTags`, `bunny_stream_mirrors` metadata columns, and main catalog
+ * tables (`movies`/`series`/`episodes`) for already-uploaded videos in bounded batches.
+ */
+async function syncMissingBunnyMirrorAssetsAndMetadata(
+  existingRows: BunnyMirrorRecord[],
+  catalogByIdKey: Map<string, CatalogMetadataLookupEntry>,
+  maxPerTick = 8,
+): Promise<{ postersSynced: number; metadataSynced: number }> {
+  const cfg = getBunnyMirrorServerConfig();
+  if (!cfg.configured || !cfg.libraryId || !cfg.apiKey) {
+    return { postersSynced: 0, metadataSynced: 0 };
+  }
+
+  const r2 = getR2Config();
+  const r2PublicPrefix = r2?.publicUrl ?? null;
+  const posterSyncedSet = getPosterSyncedVideos();
+  const metadataSyncedSet = getMetadataSyncedVideos();
+
+  const needsWork = existingRows.filter((row) => {
+    if (row.bunny_library_id !== cfg.libraryId) return false;
+    if (row.status === "failed" || isPendingPlaceholderId(row.bunny_video_id)) return false;
+
+    const videoKey = `${cfg.libraryId}:${row.bunny_video_id}`;
+    const cat = catalogByIdKey.get(cacheKey(row.external_id, row.media_type));
+    const posterUrl = row.poster_url?.trim() || cat?.posterUrl || null;
+    const hasValidPoster = Boolean(posterUrl && validateSafeMirrorFetchUrl(posterUrl));
+
+    const posterDoneMem = posterSyncedSet.has(videoKey);
+    const metaDoneMem = metadataSyncedSet.has(videoKey);
+
+    const needsThumb =
+      hasValidPoster && !row.bunny_thumbnail_synced_at && !posterDoneMem;
+    const needsR2 = Boolean(
+      hasValidPoster &&
+        r2PublicPrefix &&
+        (!row.mirrored_poster_url || !row.mirrored_poster_url.startsWith(r2PublicPrefix)) &&
+        !posterDoneMem,
+    );
+    const needsMeta = !row.bunny_metadata_synced_at && !metaDoneMem;
+
+    return needsThumb || needsR2 || needsMeta;
+  });
+
+  if (needsWork.length === 0) return { postersSynced: 0, metadataSynced: 0 };
+
+  const client = await getMirrorTableClient();
+  let postersSynced = 0;
+  let metadataSynced = 0;
+
+  for (const row of needsWork.slice(0, Math.max(1, maxPerTick))) {
+    const videoKey = `${cfg.libraryId}:${row.bunny_video_id}`;
+    const cat = catalogByIdKey.get(cacheKey(row.external_id, row.media_type));
+    const posterUrl = row.poster_url?.trim() || cat?.posterUrl || null;
+    const mergedMeta: BunnyMirrorMetadataInput = {
+      ...(cat?.metadata ?? {}),
+      description: row.description?.trim() || cat?.metadata.description || null,
+      backdropUrl: row.backdrop_url?.trim() || cat?.metadata.backdropUrl || null,
+      releaseYear: row.release_year ?? cat?.metadata.releaseYear ?? null,
+      genres: row.genres?.length ? row.genres : (cat?.metadata.genres ?? null),
+      durationMinutes: row.duration_minutes ?? cat?.metadata.durationMinutes ?? null,
+      language: row.language?.trim() || cat?.metadata.language || null,
+      rating: row.rating ?? cat?.metadata.rating ?? null,
+      quality: row.quality?.trim() || cat?.metadata.quality || null,
+      size: row.file_size?.trim() || cat?.metadata.size || null,
+      seriesId: row.series_id?.trim() || cat?.metadata.seriesId || null,
+    };
+
+    const needsThumb =
+      Boolean(posterUrl && validateSafeMirrorFetchUrl(posterUrl)) &&
+      (!row.bunny_thumbnail_synced_at ||
+        Boolean(
+          r2PublicPrefix &&
+            (!row.mirrored_poster_url || !row.mirrored_poster_url.startsWith(r2PublicPrefix)),
+        )) &&
+      !posterSyncedSet.has(videoKey);
+    const needsMeta = !row.bunny_metadata_synced_at && !metadataSyncedSet.has(videoKey);
+
+    const res = await syncFullMirrorAssetsAndMetadata({
+      externalId: row.external_id,
+      mediaType: row.media_type,
+      videoId: row.bunny_video_id,
+      title: row.title,
+      seriesTitle: row.series_title,
+      seasonNumber: row.season_number,
+      episodeNumber: row.episode_number,
+      vjName: row.vj_name,
+      posterUrl,
+      existingMirroredPosterUrl: row.mirrored_poster_url ?? null,
+      existingMirroredBackdropUrl: row.mirrored_backdrop_url ?? null,
+      metadata: mergedMeta,
+      syncThumbnail: needsThumb,
+      syncMetadata: needsMeta,
+    }).catch(() => null);
+
+    if (res) {
+      await persistMirrorMetadataFields(client, row.external_id, row.media_type, {
+        posterUrl: res.resolvedPosterUrl,
+        mirroredPosterUrl: res.mirroredPosterUrl,
+        backdropUrl: res.resolvedBackdropUrl,
+        mirroredBackdropUrl: res.mirroredBackdropUrl,
+        metadata: res.mergedMetadata,
+        thumbnailSyncedAtIso: res.thumbnailSyncedAtIso,
+        metadataSyncedAtIso: res.metadataSyncedAtIso,
+      }).catch(() => {});
+      invalidateBunnyMirrorCache(row.external_id, row.media_type);
+      if (res.thumbnailSynced) postersSynced += 1;
+      if (res.metadataSynced) metadataSynced += 1;
+    }
+  }
+
+  return { postersSynced, metadataSynced };
 }
 
 /**
@@ -1440,6 +2186,8 @@ export async function runBunnyMirrorAutoTick(options?: {
       duplicatesSkippedCount: 0,
       activeEncodingCount: 0,
       enqueuedCount: 0,
+      postersSyncedCount: 0,
+      metadataSyncedCount: 0,
       failedCount: 0,
       remainingEstimate: 0,
       finishedAt: new Date().toISOString(),
@@ -1457,6 +2205,8 @@ export async function runBunnyMirrorAutoTick(options?: {
       duplicatesSkippedCount: 0,
       activeEncodingCount: 0,
       enqueuedCount: 0,
+      postersSyncedCount: 0,
+      metadataSyncedCount: 0,
       failedCount: 0,
       remainingEstimate: 0,
       finishedAt: new Date().toISOString(),
@@ -1473,6 +2223,8 @@ export async function runBunnyMirrorAutoTick(options?: {
     let adoptedExistingCount = 0;
     let duplicatesSkippedCount = 0;
     let enqueuedCount = 0;
+    let postersSyncedCount = 0;
+    let metadataSyncedCount = 0;
     let failedCount = 0;
 
     try {
@@ -1579,6 +2331,28 @@ export async function runBunnyMirrorAutoTick(options?: {
             episodeNumber: entry.episodeNumber,
             vjName: entry.vjName,
             posterUrl: entry.posterUrl,
+            metadata: {
+              description: entry.description,
+              backdropUrl: entry.backdropUrl,
+              releaseYear: entry.releaseYear,
+              genres: entry.genres,
+              durationMinutes: entry.durationMinutes,
+              rawDuration: entry.rawDuration,
+              language: entry.language,
+              rating: entry.rating,
+              quality: entry.quality,
+              size: entry.size,
+              requiresVip: entry.requiresVip,
+              seriesId: entry.seriesId,
+              seriesDescription: entry.seriesDescription,
+              seasonsCount: entry.seasonsCount,
+              totalEpisodesCount: entry.totalEpisodesCount,
+              director: entry.director,
+              country: entry.country,
+              ageRating: entry.ageRating,
+              trailerUrl: entry.trailerUrl,
+              castMembers: entry.castMembers,
+            },
             sourceUrl,
             existingLibraryMap,
           });
@@ -1586,12 +2360,16 @@ export async function runBunnyMirrorAutoTick(options?: {
           if (outcome.outcome === "enqueued") {
             enqueuedCount += 1;
             activeEncodingCount += 1;
+            if (outcome.record.bunny_thumbnail_synced_at) postersSyncedCount += 1;
+            if (outcome.record.bunny_metadata_synced_at) metadataSyncedCount += 1;
             knownDedupeKeys.add(dedupeKey);
             if (urlHash) knownUrlHashes.add(urlHash);
             globalMirrorState.__msBunnyMirrorAutoTotalEnqueued =
               (globalMirrorState.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
           } else if (outcome.outcome === "adopted") {
             adoptedExistingCount += 1;
+            if (outcome.record.bunny_thumbnail_synced_at) postersSyncedCount += 1;
+            if (outcome.record.bunny_metadata_synced_at) metadataSyncedCount += 1;
             knownDedupeKeys.add(dedupeKey);
             if (urlHash) knownUrlHashes.add(urlHash);
             globalMirrorState.__msBunnyMirrorAutoTotalAdopted =
@@ -1609,6 +2387,44 @@ export async function runBunnyMirrorAutoTick(options?: {
         }
       }
 
+      // Backfill custom Bunny Stream thumbnails, R2 poster/backdrop mirrors, and full movie/episode
+      // metadata (description, genres, rating, duration, VJ, etc.) for already-uploaded videos
+      const catalogByIdKey = new Map<string, CatalogMetadataLookupEntry>();
+      for (const entry of catalog) {
+        catalogByIdKey.set(cacheKey(entry.externalId, entry.mediaType), {
+          posterUrl: entry.posterUrl?.trim() || null,
+          metadata: {
+            description: entry.description,
+            backdropUrl: entry.backdropUrl,
+            releaseYear: entry.releaseYear,
+            genres: entry.genres,
+            durationMinutes: entry.durationMinutes,
+            rawDuration: entry.rawDuration,
+            language: entry.language,
+            rating: entry.rating,
+            quality: entry.quality,
+            size: entry.size,
+            requiresVip: entry.requiresVip,
+            seriesId: entry.seriesId,
+            seriesDescription: entry.seriesDescription,
+            seasonsCount: entry.seasonsCount,
+            totalEpisodesCount: entry.totalEpisodesCount,
+            director: entry.director,
+            country: entry.country,
+            ageRating: entry.ageRating,
+            trailerUrl: entry.trailerUrl,
+            castMembers: entry.castMembers,
+          },
+        });
+      }
+      const backfill = await syncMissingBunnyMirrorAssetsAndMetadata(
+        existingRows,
+        catalogByIdKey,
+        8,
+      ).catch(() => ({ postersSynced: 0, metadataSynced: 0 }));
+      postersSyncedCount += backfill.postersSynced;
+      metadataSyncedCount += backfill.metadataSynced;
+
       const result: BunnyMirrorAutoTickResult = {
         ok: true,
         trigger,
@@ -1618,6 +2434,8 @@ export async function runBunnyMirrorAutoTick(options?: {
         duplicatesSkippedCount,
         activeEncodingCount,
         enqueuedCount,
+        postersSyncedCount,
+        metadataSyncedCount,
         failedCount,
         remainingEstimate: Math.max(0, candidates.length - enqueuedCount - adoptedExistingCount),
         finishedAt: new Date().toISOString(),
@@ -1636,6 +2454,8 @@ export async function runBunnyMirrorAutoTick(options?: {
         duplicatesSkippedCount,
         activeEncodingCount: 0,
         enqueuedCount,
+        postersSyncedCount,
+        metadataSyncedCount,
         failedCount,
         remainingEstimate: 0,
         finishedAt: new Date().toISOString(),

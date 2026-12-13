@@ -135,6 +135,7 @@ function preservePromoMeta(existingRaw: Json | null, nextRaw: Json | null): Json
 function invalidateBillingCaches(userId: string): void {
   invalidatePreviewGateCache(userId);
   adminStatsCache.invalidate("overview:v1");
+  adminStatsCache.invalidate("overview:v2");
   adminStatsCache.invalidate("payments:confirmed-total:v1");
 }
 
@@ -786,6 +787,7 @@ export async function reconcilePayments(options?: {
 
   if (summary.settledSuccessful > 0 || summary.subscriptionsRepaired > 0) {
     adminStatsCache.invalidate("overview:v1");
+    adminStatsCache.invalidate("overview:v2");
     adminStatsCache.invalidate("payments:confirmed-total:v1");
   }
 

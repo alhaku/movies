@@ -153,3 +153,37 @@ describe("admin-auth.server caching and live AAL2 enforcement", () => {
     expect(rpcMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("admin payments query integrity", () => {
+  it("never embeds profiles(...) PostgREST joins on payments or subscriptions", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const adminFunctionsSource = readFileSync(
+      resolve(process.cwd(), "src/lib/admin.functions.ts"),
+      "utf8",
+    );
+    expect(adminFunctionsSource).not.toMatch(/profiles\s*\(/);
+  });
+
+  it("invalidates the overview:v2 cache key when payments settle", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const settleSource = readFileSync(
+      resolve(process.cwd(), "src/lib/payment-settle.server.ts"),
+      "utf8",
+    );
+    expect(settleSource).toContain('adminStatsCache.invalidate("overview:v2")');
+  });
+
+  it("surfaces query errors on the admin payments page instead of silently showing empty state", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const paymentsPageSource = readFileSync(
+      resolve(process.cwd(), "src/routes/_authenticated/admin.payments.tsx"),
+      "utf8",
+    );
+    expect(paymentsPageSource).toContain("isError");
+    expect(paymentsPageSource).toContain("Retry");
+  });
+});
+

@@ -21,6 +21,19 @@ import {
 } from "@/lib/auth-guard";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
+import { RiveStreamEmbedPlayer } from "@/components/ms/RiveStreamEmbedPlayer";
+import {
+  PlaybackSourceSelector,
+  buildAvailablePlaybackSources,
+  extractRiveStreamMode,
+  getPrimaryProviderLabel,
+  isVidSrcSource,
+  useRiveStreamConfig,
+  useRiveStreamPlayback,
+  useVidSrcConfig,
+  useVidSrcPlayback,
+  type PlaybackSourceId,
+} from "@/components/ms/PlaybackSourceSelector";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
@@ -76,6 +89,7 @@ function WatchMovie() {
   const pipResumeAt = useMemo(() => consumeResumeHandoff(watchUrl), [consumeResumeHandoff, watchUrl]);
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
+  const [activeSource, setActiveSource] = useState<PlaybackSourceId>("primary");
 
   useEffect(() => {
     preconnectKnownVideoCdn();
@@ -84,6 +98,7 @@ function WatchMovie() {
     autoRefreshCountRef.current = 0;
     setRefreshNonce(0);
     setClientStreamFetchMs(undefined);
+    setActiveSource("primary");
   }, [slug]);
 
   const { data: movie, isLoading } = useQuery({
@@ -170,6 +185,54 @@ function WatchMovie() {
     });
   }, [isAuthErr, slug, movie?.id, movie?.title, navigate]);
 
+  const riveConfigQuery = useRiveStreamConfig();
+  const vidsrcConfigQuery = useVidSrcConfig();
+  const movieTmdbId =
+    typeof (movie as { tmdb_id?: number | null } | null | undefined)?.tmdb_id === "number"
+      ? (movie as { tmdb_id?: number | null }).tmdb_id ?? null
+      : null;
+  const primaryProviderLabel = getPrimaryProviderLabel(
+    stream.data?.ok ? stream.data.provider : undefined,
+  );
+  const availableSources = useMemo(
+    () =>
+      buildAvailablePlaybackSources({
+        primaryLabel: primaryProviderLabel,
+        hasPrimarySource: Boolean(stream.data?.ok),
+        contentType: "movie",
+        tmdbId: movieTmdbId,
+        riveConfig: riveConfigQuery.data,
+        vidsrcConfig: vidsrcConfigQuery.data,
+      }),
+    [movieTmdbId, primaryProviderLabel, riveConfigQuery.data, stream.data?.ok, vidsrcConfigQuery.data],
+  );
+  const fallbackEmbedSource =
+    !stream.isLoading && stream.data && !stream.data.ok && activeSource === "primary"
+      ? (availableSources.find(
+          (src) => src.provider === "rivestream" || src.provider === "vidsrc",
+        )?.id ?? "primary")
+      : activeSource;
+  const selectedRiveMode = extractRiveStreamMode(fallbackEmbedSource);
+  const selectedVidSrc = isVidSrcSource(fallbackEmbedSource);
+  const rivePlaybackQuery = useRiveStreamPlayback({
+    enabled: selectedRiveMode !== null,
+    type: "movie",
+    tmdbId: movieTmdbId,
+    mode: selectedRiveMode,
+    movieId: movie?.id,
+  });
+  const vidsrcPlaybackQuery = useVidSrcPlayback({
+    enabled: selectedVidSrc,
+    type: "movie",
+    tmdbId: movieTmdbId,
+    movieId: movie?.id,
+    autoplay: vidsrcConfigQuery.data?.isCustomDomain ? true : undefined,
+    startAt: pipResumeAt ?? (stream.data?.ok ? stream.data.resumePosition ?? undefined : undefined),
+    dsLang: "en",
+    subUrl: stream.data?.ok ? stream.data.subtitleUrl : undefined,
+    subLabel: stream.data?.ok ? stream.data.subtitleLabel : undefined,
+  });
+
   const telemetryContext = useMemo(
     () => ({
       provider:
@@ -240,6 +303,10 @@ function WatchMovie() {
       </div>
     );
   }
+  const canUseEmbedFallback = availableSources.some(
+    (src) => src.provider === "rivestream" || src.provider === "vidsrc",
+  );
+
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
     return (
       <Paywall
@@ -250,16 +317,136 @@ function WatchMovie() {
       />
     );
   }
-  if (!s.ok && s.reason === "provider-error") return <div className="p-20 text-center text-muted-foreground">{s.message || "Streaming provider error."}</div>;
-  if (!s.ok) return <div className="p-20 text-center">This title isn't available to stream yet.</div>;
+
+  // If primary stream failed/missing but RiveStream or VidSrc is enabled & matched for this movie, allow switching
+  const effectiveSource: PlaybackSourceId =
+    !s.ok && canUseEmbedFallback && activeSource === "primary"
+      ? (availableSources.find(
+          (src) => src.provider === "rivestream" || src.provider === "vidsrc",
+        )?.id ?? "primary")
+      : activeSource;
+  const effectiveRiveMode = extractRiveStreamMode(effectiveSource);
+  const effectiveVidSrc = isVidSrcSource(effectiveSource);
+
+  if (!s.ok && !effectiveRiveMode && !effectiveVidSrc) {
+    if (s.reason === "provider-error") {
+      return (
+        <div className="p-20 text-center text-muted-foreground">
+          {s.message || "Streaming provider error."}
+        </div>
+      );
+    }
+    return <div className="p-20 text-center">This title isn&apos;t available to stream yet.</div>;
+  }
 
   const previewConfig =
-    s.previewRemaining === null
-      ? undefined
-      : {
+    s.ok && s.previewRemaining !== null
+      ? {
           remaining: s.previewRemaining,
           beat: (action: "start" | "tick" | "pause") => beat({ data: { movieId: movie.id, action } }),
-        };
+        }
+      : rivePlaybackQuery.data?.success && rivePlaybackQuery.data.previewRemaining !== null
+        ? {
+            remaining: rivePlaybackQuery.data.previewRemaining,
+            beat: (action: "start" | "tick" | "pause") => beat({ data: { movieId: movie.id, action } }),
+          }
+        : vidsrcPlaybackQuery.data?.success && vidsrcPlaybackQuery.data.previewRemaining !== null
+          ? {
+              remaining: vidsrcPlaybackQuery.data.previewRemaining,
+              beat: (action: "start" | "tick" | "pause") =>
+                beat({ data: { movieId: movie.id, action } }),
+            }
+          : undefined;
+
+  const sourceSelectorNode = (
+    <PlaybackSourceSelector
+      sources={availableSources}
+      activeSource={effectiveSource}
+      onSelectSource={setActiveSource}
+    />
+  );
+
+  if (effectiveRiveMode) {
+    const riveData = rivePlaybackQuery.data;
+    if (riveData && !riveData.success && (riveData.code === "PREVIEW_USED" || riveData.code === "PROMO_EXPIRED")) {
+      return (
+        <Paywall
+          title={movie.title}
+          backdrop={movie.backdrop_url || movie.poster_url}
+          backTo={`/movie/${movie.slug}`}
+          variant={riveData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
+        />
+      );
+    }
+
+    const modeLabel =
+      effectiveRiveMode === "aggregator"
+        ? "RiveStream Aggregator"
+        : effectiveRiveMode === "torrent"
+          ? "RiveStream Torrent"
+          : "RiveStream Standard";
+
+    return (
+      <RiveStreamEmbedPlayer
+        key={`rive-${movie.id}-${effectiveRiveMode}`}
+        embedUrl={riveData?.success ? riveData.embedUrl : null}
+        allowedOrigin={riveConfigQuery.data?.allowedOrigin}
+        modeLabel={modeLabel}
+        isResolving={rivePlaybackQuery.isLoading || rivePlaybackQuery.isFetching}
+        resolveError={riveData && !riveData.success ? riveData.error : null}
+        title={movie.title}
+        subtitle={`${movie.release_year} · ${movie.age_rating}`}
+        poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
+        backTo={`/movie/${movie.slug}`}
+        headerActions={sourceSelectorNode}
+        onFallbackToPrimary={s.ok ? () => setActiveSource("primary") : undefined}
+        primaryLabel={primaryProviderLabel}
+        preview={previewConfig}
+      />
+    );
+  }
+
+  if (effectiveVidSrc) {
+    const vidsrcData = vidsrcPlaybackQuery.data;
+    if (
+      vidsrcData &&
+      !vidsrcData.success &&
+      (vidsrcData.code === "PREVIEW_USED" || vidsrcData.code === "PROMO_EXPIRED")
+    ) {
+      return (
+        <Paywall
+          title={movie.title}
+          backdrop={movie.backdrop_url || movie.poster_url}
+          backTo={`/movie/${movie.slug}`}
+          variant={vidsrcData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
+        />
+      );
+    }
+
+    return (
+      <RiveStreamEmbedPlayer
+        key={`vidsrc-${movie.id}`}
+        provider="vidsrc"
+        embedUrl={vidsrcData?.success ? vidsrcData.embedUrl : null}
+        allowedOrigin={vidsrcConfigQuery.data?.allowedOrigin}
+        supportsPlayerEvents={vidsrcConfigQuery.data?.supportsPlayerEvents}
+        modeLabel="VidSrc"
+        isResolving={vidsrcPlaybackQuery.isLoading || vidsrcPlaybackQuery.isFetching}
+        resolveError={vidsrcData && !vidsrcData.success ? vidsrcData.error : null}
+        title={movie.title}
+        subtitle={`${movie.release_year} · ${movie.age_rating}`}
+        poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
+        backTo={`/movie/${movie.slug}`}
+        headerActions={sourceSelectorNode}
+        onFallbackToPrimary={s.ok ? () => setActiveSource("primary") : undefined}
+        primaryLabel={primaryProviderLabel}
+        onProgress={save}
+        preview={previewConfig}
+      />
+    );
+  }
+
+  if (!s.ok) return <div className="p-20 text-center">This title isn&apos;t available to stream yet.</div>;
 
   if (s.embedUrl) {
     return (
@@ -274,6 +461,7 @@ function WatchMovie() {
         backTo={`/movie/${movie.slug}`}
         downloadTarget={{ movieId: movie.id }}
         preview={previewConfig}
+        headerActions={sourceSelectorNode}
       />
     );
   }
@@ -300,6 +488,7 @@ function WatchMovie() {
       downloadTarget={{ movieId: movie.id }}
       preview={previewConfig}
       telemetryContext={telemetryContext}
+      headerActions={sourceSelectorNode}
     />
   );
 }

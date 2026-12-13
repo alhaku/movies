@@ -14,12 +14,14 @@ import {
   MonitorSmartphone,
   PanelLeftClose,
   PanelLeftOpen,
+  PlaySquare,
   Radio,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Tags,
   Ticket,
+  Tv,
   Users,
   Wrench,
 } from "lucide-react";
@@ -111,6 +113,8 @@ const NAV = [
   { to: "/admin/devices", label: "Device Management", icon: MonitorSmartphone },
   { to: "/admin/munowatch", label: "Munowatch Auto-Sync", icon: Radio },
   { to: "/admin/bunny-mirror", label: "Bunny Stream Mirror", icon: CloudUpload },
+  { to: "/admin/rivestream", label: "RiveStream Provider", icon: Tv },
+  { to: "/admin/vidsrc", label: "VidSrc Provider", icon: PlaySquare },
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 

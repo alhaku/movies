@@ -129,7 +129,9 @@ export function isTranslatedOnlyPath(pathname: string): boolean {
     pathname.startsWith("/movie/") ||
     pathname.startsWith("/series/") ||
     pathname.startsWith("/watch/episode/") ||
-    (pathname.startsWith("/watch/") && !pathname.startsWith("/watch/title/"))
+    (pathname.startsWith("/watch/") &&
+      !pathname.startsWith("/watch/title/") &&
+      !pathname.startsWith("/watch/rivestream"))
   );
 }
 

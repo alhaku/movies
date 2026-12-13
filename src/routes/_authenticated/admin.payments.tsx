@@ -54,7 +54,7 @@ const PaymentRow = memo(function PaymentRow({
     <tr className="border-t border-border">
       <td className="p-3 whitespace-nowrap">{formatDateTime(p.created_at)}</td>
       <td className="p-3">
-        <p className="font-medium">{user?.full_name || user?.email || "—"}</p>
+        <p className="font-medium">{user?.full_name || user?.email || p.phone || "—"}</p>
         {user?.full_name && user?.email && (
           <p className="text-xs text-muted-foreground">{user.email}</p>
         )}
@@ -143,7 +143,7 @@ function AdminPayments() {
   const [approveTarget, setApproveTarget] = useState<PaymentRowItem | null>(null);
   const [approveNote, setApproveNote] = useState("");
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ["admin-payments", page, pageSize, status, debouncedSearch],
     queryFn: () =>
       fetchPayments({
@@ -155,8 +155,8 @@ function AdminPayments() {
         },
       }),
     placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
   });
 
   const invalidateAll = () => {
@@ -282,6 +282,18 @@ function AdminPayments() {
           </Select>
         </div>
       </div>
+      {isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm">
+          <p className="text-destructive">
+            Could not load payments:{" "}
+            {error instanceof Error ? error.message : "Unexpected server error."}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>
+            <RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="overflow-hidden rounded-xl border border-border">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[860px] text-sm">

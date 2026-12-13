@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
@@ -131,6 +131,7 @@ export function VideoPlayer({
   directDownload,
   isLive = false,
   telemetryContext,
+  headerActions,
 }: {
   /** Free-preview mode: seconds left, and a server heartbeat that returns the authoritative remaining time. */
   preview?: {
@@ -176,6 +177,8 @@ export function VideoPlayer({
   isLive?: boolean | undefined;
   /** Optional non-PII playback telemetry metadata (provider, streamFetchMs, Play click timestamp). */
   telemetryContext?: PlaybackTelemetryContext | undefined;
+  /** Optional actions rendered inside the player top bar (e.g. playback source selector). */
+  headerActions?: ReactNode;
 }) {
   const router = useRouter();
   const { enterMiniPlayer } = useMiniPlayer();
@@ -2374,6 +2377,7 @@ export function VideoPlayer({
           </div>
           {subtitle && <p className="truncate text-xs text-white/75 sm:text-sm">{subtitle}</p>}
         </div>
+        {headerActions}
         {downloadTarget && !preview && (
           <DownloadButton {...downloadTarget} compact />
         )}

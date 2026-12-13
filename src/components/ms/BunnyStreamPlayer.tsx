@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -72,6 +72,7 @@ export type BunnyStreamPlayerProps = {
     | undefined;
   backTo?: string | undefined;
   downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
+  headerActions?: ReactNode;
 };
 
 export function BunnyStreamPlayer({
@@ -85,6 +86,7 @@ export function BunnyStreamPlayer({
   preview,
   backTo = "/",
   downloadTarget,
+  headerActions,
 }: BunnyStreamPlayerProps) {
   const router = useRouter();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -487,6 +489,7 @@ export function BunnyStreamPlayer({
                 <span>Free preview {fmtCountdown(previewLeft)}</span>
               </div>
             )}
+            {headerActions}
             {downloadTarget && !preview && (
               <DownloadButton
                 {...downloadTarget}

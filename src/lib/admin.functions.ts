@@ -11,6 +11,8 @@ import {
   sanitizePostgrestSearch,
 } from "./admin-pagination";
 
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const VerifyAdminInput = z
   .object({
     fresh: z.boolean().optional(),
@@ -303,10 +305,9 @@ export const getAdminSubscriptionsFn = createServerFn({ method: "GET" })
 
     let query = supabaseAdmin
       .from("subscriptions")
-      .select(
-        "id, user_id, plan_id, starts_at, expires_at, created_at, cancelled_at, profiles(full_name, email), subscription_plans(name, price_ugx)",
-        { count: "exact" },
-      )
+      .select("id, user_id, plan_id, starts_at, expires_at, created_at, cancelled_at", {
+        count: "exact",
+      })
       .order("expires_at", { ascending: false });
 
     if (statusFilter === "active") {
@@ -318,10 +319,48 @@ export const getAdminSubscriptionsFn = createServerFn({ method: "GET" })
       query = query.in("user_id", matchingUserIds);
     }
 
-    const { data: rows, count, error } = await query.range(from, to);
+    const { data: rawRows, count, error } = await query.range(from, to);
     if (error) throw new Error(error.message);
 
-    return buildPaginatedResult(rows ?? [], count ?? (rows?.length ?? 0), page, pageSize);
+    const subRows = rawRows ?? [];
+    const userIds = Array.from(
+      new Set(
+        subRows
+          .map((r) => r.user_id)
+          .filter((id): id is string => typeof id === "string" && SAFE_UUID_RE.test(id)),
+      ),
+    );
+    const planIds = Array.from(
+      new Set(
+        subRows
+          .map((r) => r.plan_id)
+          .filter((id): id is string => typeof id === "string" && SAFE_UUID_RE.test(id)),
+      ),
+    );
+
+    const [profilesRes, plansRes] = await Promise.all([
+      userIds.length > 0
+        ? supabaseAdmin.from("profiles").select("id, full_name, email").in("id", userIds)
+        : Promise.resolve({ data: [] as Array<{ id: string; full_name: string; email: string }> }),
+      planIds.length > 0
+        ? supabaseAdmin.from("subscription_plans").select("id, name, price_ugx").in("id", planIds)
+        : Promise.resolve({ data: [] as Array<{ id: string; name: string; price_ugx: number }> }),
+    ]);
+
+    const profileById = new Map(
+      (profilesRes.data ?? []).map((p) => [p.id, { full_name: p.full_name, email: p.email }]),
+    );
+    const planById = new Map(
+      (plansRes.data ?? []).map((pl) => [pl.id, { name: pl.name, price_ugx: pl.price_ugx }]),
+    );
+
+    const rows = subRows.map((r) => ({
+      ...r,
+      profiles: profileById.get(r.user_id) ?? null,
+      subscription_plans: planById.get(r.plan_id) ?? null,
+    }));
+
+    return buildPaginatedResult(rows, count ?? rows.length, page, pageSize);
   });
 
 const SetUserRoleInput = z.object({
@@ -389,8 +428,6 @@ const AdminPaymentsQueryInput = z
   })
   .optional();
 
-const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export const getAdminPaymentsFn = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: z.infer<typeof AdminPaymentsQueryInput>) =>
@@ -412,7 +449,7 @@ export const getAdminPaymentsFn = createServerFn({ method: "GET" })
     let query = supabaseAdmin
       .from("payments")
       .select(
-        "id, created_at, amount_ugx, phone, reference, provider_reference, provider_uuid, status, failure_reason, user_id, plan_id, profiles(full_name, email), subscription_plans(name, duration_days)",
+        "id, created_at, amount_ugx, phone, reference, provider_reference, provider_uuid, status, failure_reason, user_id, plan_id",
         { count: "exact" },
       )
       .order("created_at", { ascending: false });
@@ -436,6 +473,7 @@ export const getAdminPaymentsFn = createServerFn({ method: "GET" })
       const orParts = [
         `reference.ilike.${pat}`,
         `provider_reference.ilike.${pat}`,
+        `provider_uuid.ilike.${pat}`,
         `phone.ilike.${pat}`,
       ];
       if (matchedUserIds.length > 0) {
@@ -467,19 +505,56 @@ export const getAdminPaymentsFn = createServerFn({ method: "GET" })
 
     const rawRows = pageRes.data ?? [];
     const paymentIds = rawRows.map((r) => r.id);
+    const userIds = Array.from(
+      new Set(
+        rawRows
+          .map((r) => r.user_id)
+          .filter((id): id is string => typeof id === "string" && SAFE_UUID_RE.test(id)),
+      ),
+    );
+    const planIds = Array.from(
+      new Set(
+        rawRows
+          .map((r) => r.plan_id)
+          .filter((id): id is string => typeof id === "string" && SAFE_UUID_RE.test(id)),
+      ),
+    );
+
+    const [linkedSubsRes, profilesRes, plansRes] = await Promise.all([
+      paymentIds.length > 0
+        ? supabaseAdmin.from("subscriptions").select("payment_id").in("payment_id", paymentIds)
+        : Promise.resolve({ data: [] as Array<{ payment_id: string | null }> }),
+      userIds.length > 0
+        ? supabaseAdmin.from("profiles").select("id, full_name, email").in("id", userIds)
+        : Promise.resolve({ data: [] as Array<{ id: string; full_name: string; email: string }> }),
+      planIds.length > 0
+        ? supabaseAdmin
+            .from("subscription_plans")
+            .select("id, name, duration_days")
+            .in("id", planIds)
+        : Promise.resolve({
+            data: [] as Array<{ id: string; name: string; duration_days: number }>,
+          }),
+    ]);
+
     const linkedPaymentIds = new Set<string>();
-    if (paymentIds.length > 0) {
-      const { data: linkedSubs } = await supabaseAdmin
-        .from("subscriptions")
-        .select("payment_id")
-        .in("payment_id", paymentIds);
-      for (const s of linkedSubs ?? []) {
-        if (s.payment_id) linkedPaymentIds.add(s.payment_id);
-      }
+    for (const s of linkedSubsRes.data ?? []) {
+      if (s.payment_id) linkedPaymentIds.add(s.payment_id);
     }
+    const profileById = new Map(
+      (profilesRes.data ?? []).map((p) => [p.id, { full_name: p.full_name, email: p.email }]),
+    );
+    const planById = new Map(
+      (plansRes.data ?? []).map((pl) => [
+        pl.id,
+        { name: pl.name, duration_days: pl.duration_days },
+      ]),
+    );
 
     const rows = rawRows.map((r) => ({
       ...r,
+      profiles: profileById.get(r.user_id) ?? null,
+      subscription_plans: planById.get(r.plan_id) ?? null,
       hasSubscription: linkedPaymentIds.has(r.id),
     }));
     const paged = buildPaginatedResult(rows, pageRes.count ?? rows.length, page, pageSize);

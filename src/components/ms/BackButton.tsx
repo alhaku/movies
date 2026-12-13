@@ -12,6 +12,7 @@ interface BackButtonProps {
     | "/originals"
     | "/nollywood"
     | "/sports"
+    | "/rivestream"
     | "/categories"
     | "/search"
     | "/plans"

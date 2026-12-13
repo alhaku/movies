@@ -1,16 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getBunnyMirrorServerConfig } from "./bunny-stream.server";
 import {
   buildBunnyMirrorDedupeKey,
   buildBunnyMirrorDisplayTitle,
   buildBunnyMirrorPlayback,
+  buildBunnyMirrorPosterObjectKey,
   buildBunnyMirrorSourceUrlHash,
+  buildBunnyStreamVideoMetaTags,
   deduplicateMirrorCatalogEntries,
+  fetchValidatedPosterImage,
   getBunnyMirrorAutoSettings,
   isBunnyMirrorAutoEnabled,
   isBunnyMirrorPlaybackEnabled,
+  isR2PosterMirrorEnabled,
   mapBunnyNumericStatus,
   normalizeBunnyTitleForMatch,
+  setBunnyStreamVideoThumbnail,
+  syncBunnyStreamVideoMetadata,
+  syncFullMirrorAssetsAndMetadata,
+  syncMirrorPosterAndBunnyThumbnail,
   validateSafeMirrorFetchUrl,
 } from "./bunny-mirror.server";
 
@@ -257,3 +265,249 @@ describe("dedicated Bunny Stream mirror isolation, deduplication & security", ()
     expect(isBunnyMirrorPlaybackEnabled({ BUNNY_MIRROR_PLAYBACK_ENABLED: "1" })).toBe(true);
   });
 });
+
+describe("automatic Bunny Stream poster thumbnails & R2 poster CDN mirroring", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("builds deterministic R2 poster keys and detects when R2 public CDN mirroring is configured", () => {
+    const k1 = buildBunnyMirrorPosterObjectKey({
+      mediaType: "movie",
+      externalId: "4201",
+      posterUrl: "https://image.tmdb.org/t/p/w500/poster.jpg",
+      extension: "jpg",
+    });
+    const k2 = buildBunnyMirrorPosterObjectKey({
+      mediaType: "movie",
+      externalId: "4201",
+      posterUrl: "https://image.tmdb.org/t/p/w500/poster.jpg",
+      extension: "jpg",
+    });
+    expect(k1).toBe(k2);
+    expect(k1).toMatch(/^posters\/bunny-mirror\/movie\/4201-[a-f0-9]{12}\.jpg$/);
+
+    expect(isR2PosterMirrorEnabled({})).toBe(false);
+    expect(
+      isR2PosterMirrorEnabled({
+        R2_ACCOUNT_ID: "acc123",
+        R2_ACCESS_KEY_ID: "key123",
+        R2_SECRET_ACCESS_KEY: "sec123",
+        R2_BUCKET_NAME: "posters",
+        R2_PUBLIC_URL: "https://cdn.moviestream.ug",
+      }),
+    ).toBe(true);
+  });
+
+  it("blocks SVG, private URLs, and redirects to private hosts in fetchValidatedPosterImage", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // Private URL rejected without network call
+    expect(await fetchValidatedPosterImage("https://127.0.0.1/poster.jpg")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // SVG rejected to prevent XSS
+    fetchSpy.mockResolvedValueOnce(
+      new Response("<svg></svg>", {
+        status: 200,
+        headers: { "content-type": "image/svg+xml" },
+      }),
+    );
+    expect(await fetchValidatedPosterImage("https://cdn.example.com/evil.svg")).toBeNull();
+
+    // Redirect to internal metadata IP rejected
+    fetchSpy.mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://169.254.169.254/latest/meta-data/" },
+      }),
+    );
+    expect(await fetchValidatedPosterImage("https://cdn.example.com/redirect.jpg")).toBeNull();
+  });
+
+  it("sets Bunny Stream custom thumbnail via thumbnailUrl first and falls back to binary upload on upstream block", async () => {
+    const fakeJpeg = new Uint8Array(512).fill(0xff);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // 1. Direct URL fetch succeeds
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    const resUrl = await setBunnyStreamVideoThumbnail({
+      libraryId: "999888",
+      apiKey: "mirror-secret",
+      videoId: "a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+      posterUrl: "https://image.tmdb.org/t/p/w500/movie.jpg",
+    });
+    expect(resUrl).toEqual({ ok: true, method: "url" });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "https://video.bunnycdn.com/library/999888/videos/a1b2c3d4-e5f6-4789-abcd-1234567890ab/thumbnail?thumbnailUrl=https%3A%2F%2Fimage.tmdb.org%2Ft%2Fp%2Fw500%2Fmovie.jpg",
+      ),
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    // 2. Bunny rejects remote URL (400) -> server downloads poster and posts raw binary
+    fetchSpy.mockResolvedValueOnce(new Response("blocked", { status: 400 }));
+    fetchSpy.mockResolvedValueOnce(
+      new Response(fakeJpeg, {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      }),
+    );
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    const resBin = await setBunnyStreamVideoThumbnail({
+      libraryId: "999888",
+      apiKey: "mirror-secret",
+      videoId: "a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+      posterUrl: "https://softwatch.example.com/posters/movie.jpg",
+    });
+    expect(resBin).toEqual({ ok: true, method: "binary" });
+  });
+
+  it("mirrors poster to R2 CDN when configured and passes R2 URL to Bunny Stream thumbnail API", async () => {
+    const fakeWebp = new Uint8Array(512).fill(0xaa);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // 1. Download source poster
+    fetchSpy.mockResolvedValueOnce(
+      new Response(fakeWebp, { status: 200, headers: { "content-type": "image/webp" } }),
+    );
+    // 2. R2 HEAD -> 404 (not yet cached)
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    // 3. R2 PUT -> 200
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    // 4. Bunny Stream thumbnail POST with mirrored R2 URL -> 200
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    const result = await syncMirrorPosterAndBunnyThumbnail({
+      externalId: "8801",
+      mediaType: "movie",
+      videoId: "a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+      posterUrl: "https://image.tmdb.org/t/p/w500/dune.webp",
+      env: {
+        BUNNY_MIRROR_LIBRARY_ID: "999888",
+        BUNNY_MIRROR_API_KEY: "mirror-secret",
+        BUNNY_MIRROR_CDN_HOSTNAME: "vz-mirror-123.b-cdn.net",
+        R2_ACCOUNT_ID: "acc123",
+        R2_ACCESS_KEY_ID: "key123",
+        R2_SECRET_ACCESS_KEY: "sec123",
+        R2_BUCKET_NAME: "posters-bucket",
+        R2_PUBLIC_URL: "https://posters.moviestream.ug",
+      },
+    });
+
+    expect(result.thumbnailSynced).toBe(true);
+    expect(result.mirroredPosterUrl).toMatch(
+      /^https:\/\/posters\.moviestream\.ug\/posters\/bunny-mirror\/movie\/8801-[a-f0-9]{12}\.webp$/,
+    );
+    expect(result.syncedAtIso).not.toBeNull();
+
+    // Verify Bunny Stream received the mirrored R2 URL
+    const bunnyCall = fetchSpy.mock.calls[3];
+    expect(String(bunnyCall?.[0])).toContain("thumbnailUrl=https%3A%2F%2Fposters.moviestream.ug%2F");
+  });
+
+  it("builds sanitized Bunny Stream metaTags with description, genres, rating, duration, cast, and series info", () => {
+    const tags = buildBunnyStreamVideoMetaTags({
+      externalId: "68033",
+      mediaType: "movie",
+      title: "Psychokinesis",
+      vjName: "Vj Soul",
+      posterUrl: "https://apposters.b-cdn.net/laba/yo/naki/rR1v2217.jpg",
+      backdropUrl: "https://127.0.0.1/unsafe-backdrop.jpg",
+      metadata: {
+        description: "After drinking water from a mountain spring, a security guard gains superpowers.",
+        releaseYear: 2026,
+        genres: ["Action", "Sci-Fi"],
+        durationMinutes: 101,
+        rawDuration: "01h 41m",
+        language: "Luganda",
+        rating: 8.5,
+        quality: "1080p",
+        size: "1.23 GB",
+        director: "Yeon Sang-ho",
+        country: "South Korea",
+        castMembers: ["Ryu Seung-ryong", "Shim Eun-kyung"],
+      },
+    });
+
+    const byProp = new Map(tags.map((t) => [t.property, t.value]));
+    expect(byProp.get("description")).toContain("mountain spring");
+    expect(byProp.get("genres")).toBe("Action, Sci-Fi");
+    expect(byProp.get("vj")).toBe("Vj Soul");
+    expect(byProp.get("releaseYear")).toBe("2026");
+    expect(byProp.get("durationMinutes")).toBe("101");
+    expect(byProp.get("language")).toBe("Luganda");
+    expect(byProp.get("rating")).toBe("8.5");
+    expect(byProp.get("quality")).toBe("1080p");
+    expect(byProp.get("fileSize")).toBe("1.23 GB");
+    expect(byProp.get("director")).toBe("Yeon Sang-ho");
+    expect(byProp.get("cast")).toBe("Ryu Seung-ryong, Shim Eun-kyung");
+    expect(byProp.get("posterUrl")).toBe("https://apposters.b-cdn.net/laba/yo/naki/rR1v2217.jpg");
+    // Unsafe private backdrop URL must be omitted
+    expect(byProp.has("backdropUrl")).toBe(false);
+  });
+
+  it("pushes full movie metadata to Bunny Stream Update Video API alongside the custom thumbnail", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    // 1. Bunny thumbnail POST -> 200
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    // 2. Bunny video metadata POST -> 200
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    const result = await syncFullMirrorAssetsAndMetadata({
+      externalId: "68033",
+      mediaType: "movie",
+      videoId: "a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+      title: "Psychokinesis",
+      vjName: "Vj Soul",
+      posterUrl: "https://apposters.b-cdn.net/laba/yo/naki/rR1v2217.jpg",
+      metadata: {
+        description: "A bank security guard gains telekinetic superpowers.",
+        backdropUrl: "https://apposters.b-cdn.net/laba/yo/naki/rR1v2217.jpg",
+        releaseYear: 2026,
+        genres: ["Action", "Comedy"],
+        durationMinutes: 101,
+        language: "Luganda",
+        rating: 8.5,
+        quality: "1080p",
+        size: "1.23 GB",
+      },
+      skipLiveFetch: true,
+      env: {
+        BUNNY_MIRROR_LIBRARY_ID: "999888",
+        BUNNY_MIRROR_API_KEY: "mirror-secret",
+        BUNNY_MIRROR_CDN_HOSTNAME: "vz-mirror-123.b-cdn.net",
+      },
+    });
+
+    expect(result.thumbnailSynced).toBe(true);
+    expect(result.metadataSynced).toBe(true);
+    expect(result.metadataSyncedAtIso).not.toBeNull();
+
+    // Verify Bunny Update Video API received title + metaTags with description & details
+    const metaCall = fetchSpy.mock.calls[1];
+    expect(String(metaCall?.[0])).toBe(
+      "https://video.bunnycdn.com/library/999888/videos/a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+    );
+    const body = JSON.parse(String((metaCall?.[1] as RequestInit)?.body ?? "{}")) as {
+      title?: string;
+      metaTags?: Array<{ property: string; value: string }>;
+    };
+    expect(body.title).toBe("Psychokinesis");
+    expect(body.metaTags?.some((t) => t.property === "description" && t.value.includes("telekinetic"))).toBe(true);
+    expect(body.metaTags?.some((t) => t.property === "genres" && t.value === "Action, Comedy")).toBe(true);
+
+    // Direct helper rejects invalid IDs without network call
+    const invalidRes = await syncBunnyStreamVideoMetadata({
+      libraryId: "bad-id",
+      apiKey: "secret",
+      videoId: "a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+      displayTitle: "Test",
+      metaTags: [],
+    });
+    expect(invalidRes.ok).toBe(false);
+  });
+});
+
+

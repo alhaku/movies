@@ -354,6 +354,7 @@ export type Database = {
           slug: string
           stills_url: string
           title: string
+          tmdb_id?: number | null
           trailer_url: string
           updated_at: string
           view_count: number
@@ -397,6 +398,7 @@ export type Database = {
           slug: string
           stills_url?: string
           title: string
+          tmdb_id?: number | null
           trailer_url?: string
           updated_at?: string
           view_count?: number
@@ -440,6 +442,7 @@ export type Database = {
           slug?: string
           stills_url?: string
           title?: string
+          tmdb_id?: number | null
           trailer_url?: string
           updated_at?: string
           view_count?: number
@@ -614,6 +617,7 @@ export type Database = {
           release_year: number
           slug: string
           title: string
+          tmdb_id?: number | null
           trailer_url: string
           updated_at: string
           vj_name: string
@@ -642,6 +646,7 @@ export type Database = {
           release_year?: number
           slug: string
           title: string
+          tmdb_id?: number | null
           trailer_url?: string
           updated_at?: string
           vj_name?: string
@@ -670,6 +675,7 @@ export type Database = {
           release_year?: number
           slug?: string
           title?: string
+          tmdb_id?: number | null
           trailer_url?: string
           updated_at?: string
           vj_name?: string
@@ -865,6 +871,96 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      playback_provider_settings: {
+        Row: {
+          base_url: string
+          created_at: string
+          default_mode: string
+          downloads_enabled: boolean
+          enabled: boolean
+          movie_enabled: boolean
+          provider_name: string
+          supported_content_types: string[]
+          tv_enabled: boolean
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          base_url?: string
+          created_at?: string
+          default_mode?: string
+          downloads_enabled?: boolean
+          enabled?: boolean
+          movie_enabled?: boolean
+          provider_name: string
+          supported_content_types?: string[]
+          tv_enabled?: boolean
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          base_url?: string
+          created_at?: string
+          default_mode?: string
+          downloads_enabled?: boolean
+          enabled?: boolean
+          movie_enabled?: boolean
+          provider_name?: string
+          supported_content_types?: string[]
+          tv_enabled?: boolean
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      tmdb_match_reviews: {
+        Row: {
+          candidates: Json
+          confidence: number | null
+          created_at: string
+          id: string
+          media_type: string
+          record_id: string
+          record_title: string
+          record_year: number | null
+          reviewed_at: string | null
+          reviewed_by: string | null
+          selected_tmdb_id: number | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          candidates?: Json
+          confidence?: number | null
+          created_at?: string
+          id?: string
+          media_type: string
+          record_id: string
+          record_title: string
+          record_year?: number | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          selected_tmdb_id?: number | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          candidates?: Json
+          confidence?: number | null
+          created_at?: string
+          id?: string
+          media_type?: string
+          record_id?: string
+          record_title?: string
+          record_year?: number | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          selected_tmdb_id?: number | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
       }
       playback_failure_reports: {
         Row: {

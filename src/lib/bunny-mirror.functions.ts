@@ -27,6 +27,8 @@ export type BunnyMirrorDashboardItem = {
   episodeNumber: number | null;
   vjName: string | null;
   posterUrl: string | null;
+  description: string | null;
+  genres: string[];
   releaseYear: string | number | null;
   mirror: {
     bunnyLibraryId: string;
@@ -36,6 +38,9 @@ export type BunnyMirrorDashboardItem = {
     encodeProgress: number;
     durationSeconds: number | null;
     availableResolutions: string | null;
+    mirroredPosterUrl: string | null;
+    bunnyThumbnailSyncedAt: string | null;
+    bunnyMetadataSyncedAt: string | null;
     lastError: string | null;
     updatedAt: string;
   } | null;
@@ -48,6 +53,7 @@ export type BunnyMirrorDashboardResponse = {
     cdnHostname: string | null;
     tokenAuthEnabled: boolean;
     sharesPrimaryLibraryId: boolean;
+    r2PosterMirrorEnabled: boolean;
   };
   autoStatus: BunnyMirrorAutoStatus;
   stats: {
@@ -60,6 +66,8 @@ export type BunnyMirrorDashboardResponse = {
     processingCount: number;
     failedCount: number;
     waitingQueueCount: number;
+    postersSyncedCount: number;
+    metadataSyncedCount: number;
   };
   items: BunnyMirrorDashboardItem[];
   page: number;
@@ -102,6 +110,7 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
         deduplicateMirrorCatalogEntries,
         ensureBunnyMirrorAutoScheduler,
         getBunnyMirrorAutoStatus,
+        isR2PosterMirrorEnabled,
         listAllBunnyMirrors,
       },
       { getSoftwatchCatalogForMirror },
@@ -141,6 +150,8 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
     let processingCount = 0;
     let failedCount = 0;
     let mirroredTotal = 0;
+    let postersSyncedCount = 0;
+    let metadataSyncedCount = 0;
 
     const merged: BunnyMirrorDashboardItem[] = catalog.map((entry) => {
       if (entry.mediaType === "movie") totalCatalogMovies += 1;
@@ -157,6 +168,8 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
         if (row.status === "ready") readyCount += 1;
         else if (row.status === "failed") failedCount += 1;
         else processingCount += 1;
+        if (row.bunny_thumbnail_synced_at) postersSyncedCount += 1;
+        if (row.bunny_metadata_synced_at) metadataSyncedCount += 1;
       }
 
       return {
@@ -167,7 +180,9 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
         seasonNumber: entry.seasonNumber,
         episodeNumber: entry.episodeNumber,
         vjName: entry.vjName,
-        posterUrl: entry.posterUrl,
+        posterUrl: row?.mirrored_poster_url || entry.posterUrl,
+        description: row?.description || entry.description,
+        genres: row?.genres?.length ? row.genres : entry.genres,
         releaseYear: entry.releaseYear,
         mirror: row
           ? {
@@ -178,6 +193,9 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
               encodeProgress: row.encode_progress,
               durationSeconds: row.duration_seconds,
               availableResolutions: row.available_resolutions,
+              mirroredPosterUrl: row.mirrored_poster_url ?? null,
+              bunnyThumbnailSyncedAt: row.bunny_thumbnail_synced_at ?? null,
+              bunnyMetadataSyncedAt: row.bunny_metadata_synced_at ?? null,
               lastError: row.last_error,
               updatedAt: row.updated_at,
             }
@@ -253,6 +271,7 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
             primaryCfg.defaultLibraryId &&
             mirrorCfg.libraryId === primaryCfg.defaultLibraryId,
         ),
+        r2PosterMirrorEnabled: isR2PosterMirrorEnabled(),
       },
       autoStatus: getBunnyMirrorAutoStatus(),
       stats: {
@@ -265,6 +284,8 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
         processingCount,
         failedCount,
         waitingQueueCount: Math.max(0, merged.length - mirroredTotal),
+        postersSyncedCount,
+        metadataSyncedCount,
       },
       items,
       page: data.page,
