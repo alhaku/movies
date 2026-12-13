@@ -18,6 +18,7 @@ import {
   normalizeBunnyCdnHostname,
 } from "./bunny-stream.server";
 import { executeDatabaseSql, getResolvedDatabaseUrl } from "./db.server";
+import { getServerEnv } from "./env.server";
 import { resolveServerSupabaseConfig } from "./supabase-url.server";
 
 export type BunnyMirrorMediaType = "movie" | "episode";
@@ -873,4 +874,435 @@ export async function deleteBunnyMirrorRecord(params: {
   }
 
   invalidateBunnyMirrorCache(params.externalId, params.mediaType);
+}
+
+// =============================================================================
+// Automatic Background Mirroring Engine (zero manual selection required)
+// =============================================================================
+
+export type BunnyMirrorAutoTickResult = {
+  ok: boolean;
+  skippedReason?: string;
+  trigger: "boot" | "scheduled" | "cron" | "manual";
+  syncedChecked: number;
+  syncedReady: number;
+  activeEncodingCount: number;
+  enqueuedCount: number;
+  failedCount: number;
+  remainingEstimate: number;
+  finishedAt: string;
+};
+
+export type BunnyMirrorAutoStatus = {
+  enabled: boolean;
+  paused: boolean;
+  configured: boolean;
+  schedulerRunning: boolean;
+  runningNow: boolean;
+  intervalSeconds: number;
+  maxConcurrent: number;
+  lastRunAt: string | null;
+  lastResult: BunnyMirrorAutoTickResult | null;
+  totalAutoEnqueued: number;
+};
+
+const FAILED_RETRY_COOLDOWN_MS = 6 * 60 * 60_000; // Wait 6h before auto-retrying a failed source
+const AUTO_GLOBAL = globalThis as unknown as {
+  __msBunnyMirrorAutoPaused?: boolean;
+  __msBunnyMirrorAutoSchedulerStarted?: boolean;
+  __msBunnyMirrorAutoInFlight?: Promise<BunnyMirrorAutoTickResult> | null;
+  __msBunnyMirrorAutoLastRunAt?: string | null;
+  __msBunnyMirrorAutoLastResult?: BunnyMirrorAutoTickResult | null;
+  __msBunnyMirrorAutoTotalEnqueued?: number;
+  __msBunnyMirrorInFlightIds?: Set<string>;
+};
+
+function getInFlightAutoIds(): Set<string> {
+  if (!AUTO_GLOBAL.__msBunnyMirrorInFlightIds) {
+    AUTO_GLOBAL.__msBunnyMirrorInFlightIds = new Set();
+  }
+  return AUTO_GLOBAL.__msBunnyMirrorInFlightIds;
+}
+
+/** Parses automatic mirroring settings from server env vars (automatic ON by default when library is configured). */
+export function getBunnyMirrorAutoSettings(
+  env: Record<string, string | undefined> = process.env,
+): {
+  enabledByEnv: boolean;
+  maxConcurrent: number;
+  intervalSeconds: number;
+  batchSize: number;
+} {
+  const rawEnabled = getServerEnv("BUNNY_MIRROR_AUTO_ENABLED", env)?.trim().toLowerCase();
+  const enabledByEnv = rawEnabled !== "false" && rawEnabled !== "0" && rawEnabled !== "off";
+
+  const rawConc = Number(getServerEnv("BUNNY_MIRROR_MAX_CONCURRENT", env));
+  const maxConcurrent =
+    Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(15, Math.floor(rawConc)) : 6;
+
+  const rawInterval = Number(getServerEnv("BUNNY_MIRROR_INTERVAL_SECONDS", env));
+  const intervalSeconds =
+    Number.isFinite(rawInterval) && rawInterval >= 30
+      ? Math.min(900, Math.floor(rawInterval))
+      : 90;
+
+  const batchSize = Math.min(10, Math.max(1, maxConcurrent));
+  return { enabledByEnv, maxConcurrent, intervalSeconds, batchSize };
+}
+
+export function isBunnyMirrorAutoEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const cfg = getBunnyMirrorServerConfig(env);
+  if (!cfg.configured) return false;
+  if (AUTO_GLOBAL.__msBunnyMirrorAutoPaused === true) return false;
+  return getBunnyMirrorAutoSettings(env).enabledByEnv;
+}
+
+export function setBunnyMirrorAutoPaused(paused: boolean): BunnyMirrorAutoStatus {
+  AUTO_GLOBAL.__msBunnyMirrorAutoPaused = paused;
+  return getBunnyMirrorAutoStatus();
+}
+
+export function getBunnyMirrorAutoStatus(
+  env: Record<string, string | undefined> = process.env,
+): BunnyMirrorAutoStatus {
+  const cfg = getBunnyMirrorServerConfig(env);
+  const settings = getBunnyMirrorAutoSettings(env);
+  const paused = AUTO_GLOBAL.__msBunnyMirrorAutoPaused === true;
+  return {
+    enabled: cfg.configured && settings.enabledByEnv && !paused,
+    paused,
+    configured: cfg.configured,
+    schedulerRunning: Boolean(AUTO_GLOBAL.__msBunnyMirrorAutoSchedulerStarted),
+    runningNow: Boolean(AUTO_GLOBAL.__msBunnyMirrorAutoInFlight),
+    intervalSeconds: settings.intervalSeconds,
+    maxConcurrent: settings.maxConcurrent,
+    lastRunAt: AUTO_GLOBAL.__msBunnyMirrorAutoLastRunAt ?? null,
+    lastResult: AUTO_GLOBAL.__msBunnyMirrorAutoLastResult ?? null,
+    totalAutoEnqueued: AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued ?? 0,
+  };
+}
+
+function isRowActiveEncoding(row: Pick<BunnyMirrorRecord, "status">): boolean {
+  return row.status === "queued" || row.status === "processing" || row.status === "transcoding";
+}
+
+function isRowEligibleForAutoSkip(row: BunnyMirrorRecord, nowMs: number): boolean {
+  if (row.status === "ready" || isRowActiveEncoding(row)) return true;
+  if (row.status === "failed") {
+    const updatedMs = Date.parse(row.updated_at);
+    if (Number.isFinite(updatedMs) && nowMs - updatedMs < FAILED_RETRY_COOLDOWN_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Runs one bounded, single-flight automatic mirroring cycle:
+ * 1. Refreshes encoding status for in-progress Bunny Stream jobs so completed HLS videos go live.
+ * 2. Fills any open concurrency slots with the next un-mirrored movies (then episodes) automatically.
+ */
+export async function runBunnyMirrorAutoTick(options?: {
+  trigger?: "boot" | "scheduled" | "cron" | "manual";
+  maxBatch?: number;
+}): Promise<BunnyMirrorAutoTickResult> {
+  const trigger = options?.trigger ?? "scheduled";
+  const cfg = getBunnyMirrorServerConfig();
+  const settings = getBunnyMirrorAutoSettings();
+
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      skippedReason: "Dedicated Bunny Stream library secrets are not configured.",
+      trigger,
+      syncedChecked: 0,
+      syncedReady: 0,
+      activeEncodingCount: 0,
+      enqueuedCount: 0,
+      failedCount: 0,
+      remainingEstimate: 0,
+      finishedAt: new Date().toISOString(),
+    };
+  }
+
+  if (trigger !== "manual" && !isBunnyMirrorAutoEnabled()) {
+    return {
+      ok: true,
+      skippedReason: "Automatic mirroring is paused or disabled.",
+      trigger,
+      syncedChecked: 0,
+      syncedReady: 0,
+      activeEncodingCount: 0,
+      enqueuedCount: 0,
+      failedCount: 0,
+      remainingEstimate: 0,
+      finishedAt: new Date().toISOString(),
+    };
+  }
+
+  if (AUTO_GLOBAL.__msBunnyMirrorAutoInFlight) {
+    return AUTO_GLOBAL.__msBunnyMirrorAutoInFlight;
+  }
+
+  const runPromise = (async (): Promise<BunnyMirrorAutoTickResult> => {
+    let syncedChecked = 0;
+    let syncedReady = 0;
+    let enqueuedCount = 0;
+    let failedCount = 0;
+
+    try {
+      const syncRes = await syncPendingBunnyMirrorStatuses(25).catch(() => ({
+        checked: 0,
+        ready: 0,
+        processing: 0,
+        failed: 0,
+      }));
+      syncedChecked = syncRes.checked;
+      syncedReady = syncRes.ready;
+
+      const [{ getSoftwatchCatalogForMirror, resolveSoftwatchBackupPlayUrl }, { isSafeMunowatchMediaUrl }] =
+        await Promise.all([import("./softwatch-backup.server"), import("./munowatch.server")]);
+
+      const [catalog, existingRows] = await Promise.all([
+        getSoftwatchCatalogForMirror(isSafeMunowatchMediaUrl),
+        listAllBunnyMirrors(5000),
+      ]);
+
+      const nowMs = Date.now();
+      const rowByKey = new Map<string, BunnyMirrorRecord>();
+      let activeEncodingCount = 0;
+      for (const row of existingRows) {
+        rowByKey.set(cacheKey(row.external_id, row.media_type), row);
+        if (isRowActiveEncoding(row)) activeEncodingCount += 1;
+      }
+
+      const inFlightIds = getInFlightAutoIds();
+      const candidates = catalog.filter((entry) => {
+        const key = cacheKey(entry.externalId, entry.mediaType);
+        if (inFlightIds.has(key)) return false;
+        const existing = rowByKey.get(key);
+        if (existing && isRowEligibleForAutoSkip(existing, nowMs)) return false;
+        return true;
+      });
+
+      // Movies first (newest numeric IDs / latest additions first), then series episodes
+      candidates.sort((a, b) => {
+        if (a.mediaType !== b.mediaType) return a.mediaType === "movie" ? -1 : 1;
+        const aNum = Number(a.externalId);
+        const bNum = Number(b.externalId);
+        if (Number.isFinite(aNum) && Number.isFinite(bNum) && aNum !== bNum) {
+          return bNum - aNum;
+        }
+        return a.title.localeCompare(b.title);
+      });
+
+      const requestedBatch =
+        typeof options?.maxBatch === "number" && options.maxBatch >= 1
+          ? Math.min(10, Math.floor(options.maxBatch))
+          : settings.batchSize;
+      const openSlots = Math.max(0, settings.maxConcurrent - activeEncodingCount);
+      const toProcess = candidates.slice(0, Math.min(openSlots, requestedBatch));
+
+      for (const entry of toProcess) {
+        const key = cacheKey(entry.externalId, entry.mediaType);
+        if (inFlightIds.has(key)) continue;
+        inFlightIds.add(key);
+        try {
+          let sourceUrl = entry.sourceUrl;
+          if (!sourceUrl) {
+            const resolved = await resolveSoftwatchBackupPlayUrl(
+              entry.externalId,
+              isSafeMunowatchMediaUrl,
+            ).catch(() => null);
+            sourceUrl = resolved?.resolvedUrl ?? null;
+          }
+          if (!sourceUrl || !validateSafeMirrorFetchUrl(sourceUrl)) {
+            failedCount += 1;
+            continue;
+          }
+
+          await enqueueRemoteFetchToBunnyMirror({
+            externalId: entry.externalId,
+            mediaType: entry.mediaType,
+            title: entry.title,
+            seriesTitle: entry.seriesTitle,
+            seasonNumber: entry.seasonNumber,
+            episodeNumber: entry.episodeNumber,
+            vjName: entry.vjName,
+            posterUrl: entry.posterUrl,
+            sourceUrl,
+          });
+          enqueuedCount += 1;
+          activeEncodingCount += 1;
+          AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued =
+            (AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
+        } catch (err) {
+          failedCount += 1;
+          console.warn(
+            `[Bunny Auto-Mirror] skipped ${entry.mediaType}#${entry.externalId}:`,
+            err instanceof Error ? err.message : String(err),
+          );
+        } finally {
+          inFlightIds.delete(key);
+        }
+      }
+
+      const result: BunnyMirrorAutoTickResult = {
+        ok: true,
+        trigger,
+        syncedChecked,
+        syncedReady,
+        activeEncodingCount,
+        enqueuedCount,
+        failedCount,
+        remainingEstimate: Math.max(0, candidates.length - enqueuedCount),
+        finishedAt: new Date().toISOString(),
+      };
+      AUTO_GLOBAL.__msBunnyMirrorAutoLastRunAt = result.finishedAt;
+      AUTO_GLOBAL.__msBunnyMirrorAutoLastResult = result;
+      return result;
+    } catch (err) {
+      const result: BunnyMirrorAutoTickResult = {
+        ok: false,
+        skippedReason: err instanceof Error ? err.message : "Auto-mirror tick failed.",
+        trigger,
+        syncedChecked,
+        syncedReady,
+        activeEncodingCount: 0,
+        enqueuedCount,
+        failedCount,
+        remainingEstimate: 0,
+        finishedAt: new Date().toISOString(),
+      };
+      AUTO_GLOBAL.__msBunnyMirrorAutoLastRunAt = result.finishedAt;
+      AUTO_GLOBAL.__msBunnyMirrorAutoLastResult = result;
+      return result;
+    } finally {
+      AUTO_GLOBAL.__msBunnyMirrorAutoInFlight = null;
+    }
+  })();
+
+  AUTO_GLOBAL.__msBunnyMirrorAutoInFlight = runPromise;
+  return runPromise;
+}
+
+/**
+ * Fire-and-forget priority mirror trigger invoked when a viewer plays a translated movie or episode
+ * that isn't hosted on the dedicated Bunny Stream library yet. Never delays viewer playback.
+ */
+export function triggerAutoBunnyMirrorOnPlay(params: {
+  externalId: string;
+  mediaType: BunnyMirrorMediaType;
+  title: string;
+  seriesTitle?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+  vjName?: string | null;
+  posterUrl?: string | null;
+  sourceUrl: string;
+}): void {
+  if (typeof process !== "undefined" && process.env["VITEST"]) return;
+  if (!isBunnyMirrorAutoEnabled()) return;
+
+  const cleanId = params.externalId.trim();
+  const safeUrl = validateSafeMirrorFetchUrl(params.sourceUrl);
+  if (!cleanId || !safeUrl) return;
+
+  const key = cacheKey(cleanId, params.mediaType);
+  const inFlightIds = getInFlightAutoIds();
+  if (inFlightIds.has(key)) return;
+
+  // Quick RAM check so already-known ready/processing titles skip immediately with 0 DB work
+  const cached = getCache().get(key);
+  if (cached && cached.expiresAtMs > Date.now() && cached.record) {
+    if (isRowEligibleForAutoSkip(cached.record, Date.now())) return;
+  }
+
+  inFlightIds.add(key);
+  void (async () => {
+    try {
+      if (!isDbEnabled()) return;
+      await ensureMirrorTable();
+      const client = await getMirrorTableClient();
+      const { data: existing } = await client
+        .from("bunny_stream_mirrors")
+        .select("*")
+        .eq("external_id", cleanId)
+        .eq("media_type", params.mediaType)
+        .maybeSingle();
+
+      if (existing && isRowEligibleForAutoSkip(existing, Date.now())) {
+        getCache().set(key, { record: existing, expiresAtMs: Date.now() + CACHE_TTL_MS });
+        return;
+      }
+
+      // Respect bounded concurrency (allow +2 priority headroom for actively watched titles)
+      const settings = getBunnyMirrorAutoSettings();
+      const { data: activeRows } = await client
+        .from("bunny_stream_mirrors")
+        .select("id")
+        .in("status", ["queued", "processing", "transcoding"])
+        .order("updated_at", { ascending: false })
+        .limit(settings.maxConcurrent + 3);
+
+      if ((activeRows?.length ?? 0) >= settings.maxConcurrent + 2) {
+        return;
+      }
+
+      await enqueueRemoteFetchToBunnyMirror({
+        externalId: cleanId,
+        mediaType: params.mediaType,
+        title: params.title.trim() || `Title #${cleanId}`,
+        seriesTitle: params.seriesTitle ?? null,
+        seasonNumber: params.seasonNumber ?? null,
+        episodeNumber: params.episodeNumber ?? null,
+        vjName: params.vjName ?? null,
+        posterUrl: params.posterUrl ?? null,
+        sourceUrl: safeUrl,
+      });
+      AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued =
+        (AUTO_GLOBAL.__msBunnyMirrorAutoTotalEnqueued ?? 0) + 1;
+    } catch {
+      // Never impact viewer playback on background mirror failure
+    } finally {
+      inFlightIds.delete(key);
+    }
+  })();
+}
+
+/**
+ * Starts the automatic background Bunny Stream upload loop once per server process.
+ * Automatically activates as soon as `BUNNY_MIRROR_LIBRARY_ID` and `BUNNY_MIRROR_API_KEY` are set.
+ */
+export function ensureBunnyMirrorAutoScheduler(): void {
+  if (typeof process !== "undefined" && process.env["VITEST"]) return;
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return;
+  if (AUTO_GLOBAL.__msBunnyMirrorAutoSchedulerStarted) return;
+
+  const settings = getBunnyMirrorAutoSettings();
+  if (!settings.enabledByEnv) return;
+
+  AUTO_GLOBAL.__msBunnyMirrorAutoSchedulerStarted = true;
+
+  // Initial warm run shortly after server startup
+  const bootTimer = setTimeout(() => {
+    if (isBunnyMirrorAutoEnabled()) {
+      void runBunnyMirrorAutoTick({ trigger: "boot" }).catch(() => {});
+    }
+  }, 18_000);
+  if (typeof bootTimer === "object" && bootTimer && "unref" in bootTimer) {
+    bootTimer.unref();
+  }
+
+  // Continuous background interval until the entire catalog is mirrored
+  const intervalTimer = setInterval(() => {
+    if (isBunnyMirrorAutoEnabled()) {
+      void runBunnyMirrorAutoTick({ trigger: "scheduled" }).catch(() => {});
+    }
+  }, settings.intervalSeconds * 1000);
+  if (typeof intervalTimer === "object" && intervalTimer && "unref" in intervalTimer) {
+    intervalTimer.unref();
+  }
 }

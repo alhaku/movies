@@ -8,6 +8,7 @@ import {
   CloudUpload,
   Link2,
   Loader2,
+  Pause,
   Play,
   RefreshCw,
   Search,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Unlink,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +38,8 @@ import {
   enqueueBunnyMirrorBatchFn,
   getBunnyMirrorDashboardFn,
   linkManualBunnyMirrorFn,
+  runBunnyMirrorAutoTickFn,
+  setBunnyMirrorAutoPausedFn,
   syncBunnyMirrorStatusesFn,
   testBunnyMirrorConnectionFn,
   type BunnyMirrorDashboardItem,
@@ -79,6 +83,8 @@ function AdminBunnyMirrorPage() {
   const linkManual = useServerFn(linkManualBunnyMirrorFn);
   const syncStatuses = useServerFn(syncBunnyMirrorStatusesFn);
   const deleteMirror = useServerFn(deleteBunnyMirrorFn);
+  const runAutoTick = useServerFn(runBunnyMirrorAutoTickFn);
+  const setAutoPaused = useServerFn(setBunnyMirrorAutoPausedFn);
 
   const [filter, setFilter] = useState<BunnyMirrorFilter>("all");
   const [search, setSearch] = useState("");
@@ -110,6 +116,13 @@ function AdminBunnyMirrorPage() {
       }),
     staleTime: 15_000,
     refetchOnWindowFocus: false,
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      if (d?.autoStatus?.enabled && (d.stats.processingCount > 0 || d.stats.notMirroredCount > 0)) {
+        return 20_000;
+      }
+      return false;
+    },
   });
 
   const refreshDashboard = useCallback(() => {
@@ -206,8 +219,41 @@ function AdminBunnyMirrorPage() {
     },
   });
 
+  const autoTickMutation = useMutation({
+    mutationFn: () => runAutoTick(),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        toast.error(res.skippedReason || "Auto-upload batch could not run.");
+      } else {
+        toast.success(
+          `Auto-upload cycle finished: ${res.enqueuedCount} queued to Bunny, ${res.syncedReady} marked Ready HLS (${res.remainingEstimate.toLocaleString()} left).`,
+        );
+      }
+      refreshDashboard();
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Auto-upload trigger failed.");
+    },
+  });
+
+  const pauseToggleMutation = useMutation({
+    mutationFn: (paused: boolean) => setAutoPaused({ data: { paused } }),
+    onSuccess: (status) => {
+      toast.success(
+        status.paused
+          ? "Automatic Bunny Stream uploads paused."
+          : "Automatic Bunny Stream uploads resumed.",
+      );
+      refreshDashboard();
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Could not update auto-upload state.");
+    },
+  });
+
   const data = dashboardQuery.data;
   const cfg = data?.config;
+  const autoStatus = data?.autoStatus;
   const stats = data?.stats;
   const totalPages = data ? Math.max(1, Math.ceil(data.totalFiltered / data.pageSize)) : 1;
 
@@ -282,6 +328,79 @@ function AdminBunnyMirrorPage() {
             )}
             Sync Encoding Status
           </Button>
+        </div>
+      </div>
+
+      {/* Automatic Self-Upload Status Banner */}
+      <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Zap className="size-4 text-primary" />
+              <span className="text-sm font-semibold">Automatic Hands-Free Upload</span>
+              {autoStatus?.enabled ? (
+                <Badge variant="default">Active — Running Automatically</Badge>
+              ) : autoStatus?.paused ? (
+                <Badge variant="secondary">Paused</Badge>
+              ) : (
+                <Badge variant="outline">Waiting for Library Secrets</Badge>
+              )}
+              {autoStatus?.runningNow && (
+                <Badge variant="secondary" className="gap-1">
+                  <Loader2 className="size-3 animate-spin" />
+                  Uploading Batch…
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Movies and episodes upload themselves automatically—both on a background timer (every{" "}
+              <strong>{autoStatus?.intervalSeconds ?? 90}s</strong>, up to{" "}
+              <strong>{autoStatus?.maxConcurrent ?? 6}</strong> concurrent Bunny encodings) and
+              instantly whenever any viewer hits Play. No manual selection needed.
+            </p>
+            {autoStatus?.lastRunAt && autoStatus.lastResult && (
+              <p className="text-xs text-muted-foreground">
+                Last auto-cycle ({new Date(autoStatus.lastRunAt).toLocaleTimeString()}):{" "}
+                <strong>{autoStatus.lastResult.enqueuedCount}</strong> sent to Bunny ·{" "}
+                <strong>{autoStatus.lastResult.syncedReady}</strong> newly ready ·{" "}
+                <strong>{autoStatus.lastResult.activeEncodingCount}</strong> encoding now
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              disabled={autoTickMutation.isPending || !cfg?.configured}
+              onClick={() => autoTickMutation.mutate()}
+            >
+              {autoTickMutation.isPending ? (
+                <Loader2 className="mr-1.5 size-4 animate-spin" />
+              ) : (
+                <Zap className="mr-1.5 size-4" />
+              )}
+              Run Auto-Batch Now
+            </Button>
+            {cfg?.configured && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pauseToggleMutation.isPending}
+                onClick={() => pauseToggleMutation.mutate(!autoStatus?.paused)}
+              >
+                {autoStatus?.paused ? (
+                  <>
+                    <Play className="mr-1.5 size-3.5" />
+                    Resume Auto
+                  </>
+                ) : (
+                  <>
+                    <Pause className="mr-1.5 size-3.5" />
+                    Pause Auto
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 

@@ -415,6 +415,9 @@ export default {
             import("./lib/yocinema-sync.server").then(({ ensureYocinemaScheduler }) =>
               ensureYocinemaScheduler(),
             ),
+            import("./lib/bunny-mirror.server").then(({ ensureBunnyMirrorAutoScheduler }) =>
+              ensureBunnyMirrorAutoScheduler(),
+            ),
           ]).catch(() => {
             catalogSchedulersBootstrapped = false;
           });

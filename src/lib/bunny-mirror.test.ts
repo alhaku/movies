@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { getBunnyMirrorServerConfig } from "./bunny-stream.server";
 import {
   buildBunnyMirrorPlayback,
+  getBunnyMirrorAutoSettings,
+  isBunnyMirrorAutoEnabled,
   mapBunnyNumericStatus,
+  setBunnyMirrorAutoPaused,
   validateSafeMirrorFetchUrl,
 } from "./bunny-mirror.server";
 
@@ -112,5 +115,36 @@ describe("dedicated Bunny Stream mirror isolation & security", () => {
     expect(mapBunnyNumericStatus(4, "")).toBe("ready");
     expect(mapBunnyNumericStatus(5)).toBe("failed");
     expect(mapBunnyNumericStatus(6)).toBe("failed");
+  });
+
+  it("enables automatic mirroring by default once dedicated BUNNY_MIRROR_* secrets are configured", () => {
+    setBunnyMirrorAutoPaused(false);
+    const env = {
+      BUNNY_MIRROR_LIBRARY_ID: "999888",
+      BUNNY_MIRROR_API_KEY: "mirror-secret",
+    };
+
+    expect(isBunnyMirrorAutoEnabled({})).toBe(false);
+    expect(isBunnyMirrorAutoEnabled(env)).toBe(true);
+    expect(isBunnyMirrorAutoEnabled({ ...env, BUNNY_MIRROR_AUTO_ENABLED: "false" })).toBe(false);
+
+    setBunnyMirrorAutoPaused(true);
+    expect(isBunnyMirrorAutoEnabled(env)).toBe(false);
+    setBunnyMirrorAutoPaused(false);
+    expect(isBunnyMirrorAutoEnabled(env)).toBe(true);
+  });
+
+  it("clamps automatic concurrency and interval settings safely", () => {
+    const defaults = getBunnyMirrorAutoSettings({});
+    expect(defaults.enabledByEnv).toBe(true);
+    expect(defaults.maxConcurrent).toBe(6);
+    expect(defaults.intervalSeconds).toBe(90);
+
+    const clampedHigh = getBunnyMirrorAutoSettings({
+      BUNNY_MIRROR_MAX_CONCURRENT: "999",
+      BUNNY_MIRROR_INTERVAL_SECONDS: "5",
+    });
+    expect(clampedHigh.maxConcurrent).toBe(15);
+    expect(clampedHigh.intervalSeconds).toBe(90); // below 30 falls back to default 90
   });
 });

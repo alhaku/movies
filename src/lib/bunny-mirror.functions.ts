@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type {
+  BunnyMirrorAutoStatus,
   BunnyMirrorConnectionStatus,
   BunnyMirrorMediaType,
   BunnyMirrorRecord,
@@ -49,6 +50,7 @@ export type BunnyMirrorDashboardResponse = {
     tokenAuthEnabled: boolean;
     sharesPrimaryLibraryId: boolean;
   };
+  autoStatus: BunnyMirrorAutoStatus;
   stats: {
     totalCatalogMovies: number;
     totalCatalogEpisodes: number;
@@ -103,7 +105,7 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
 
     const [
       { getBunnyMirrorServerConfig, getBunnyServerConfig },
-      { listAllBunnyMirrors },
+      { ensureBunnyMirrorAutoScheduler, getBunnyMirrorAutoStatus, listAllBunnyMirrors },
       { getSoftwatchCatalogForMirror },
       { isSafeMunowatchMediaUrl },
     ] = await Promise.all([
@@ -112,6 +114,8 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
       import("./softwatch-backup.server"),
       import("./munowatch.server"),
     ]);
+
+    ensureBunnyMirrorAutoScheduler();
 
     const mirrorCfg = getBunnyMirrorServerConfig();
     const primaryCfg = getBunnyServerConfig();
@@ -229,6 +233,7 @@ export const getBunnyMirrorDashboardFn = createServerFn({ method: "POST" })
             mirrorCfg.libraryId === primaryCfg.defaultLibraryId,
         ),
       },
+      autoStatus: getBunnyMirrorAutoStatus(),
       stats: {
         totalCatalogMovies,
         totalCatalogEpisodes,
@@ -460,4 +465,37 @@ export const deleteBunnyMirrorFn = createServerFn({ method: "POST" })
       deleteFromBunny: data.deleteFromBunny,
     });
     return { ok: true };
+  });
+
+/** Admin: trigger an immediate automatic Bunny Stream mirror cycle right now. */
+export const runBunnyMirrorAutoTickFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await assertAdmin(context);
+    const { ensureBunnyMirrorAutoScheduler, runBunnyMirrorAutoTick } = await import(
+      "./bunny-mirror.server"
+    );
+    ensureBunnyMirrorAutoScheduler();
+    return runBunnyMirrorAutoTick({ trigger: "manual" });
+  });
+
+/** Admin: pause or resume automatic background Bunny Stream uploads. */
+export const setBunnyMirrorAutoPausedFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        paused: z.boolean(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { ensureBunnyMirrorAutoScheduler, setBunnyMirrorAutoPaused } = await import(
+      "./bunny-mirror.server"
+    );
+    if (!data.paused) {
+      ensureBunnyMirrorAutoScheduler();
+    }
+    return setBunnyMirrorAutoPaused(data.paused);
   });

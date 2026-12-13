@@ -1133,6 +1133,43 @@ export const getStream = createServerFn({ method: "POST" })
         };
       }
 
+      // Automatic play-triggered mirroring: queue actively watched titles to the dedicated
+      // Bunny Stream library in the background (0ms added playback delay, no admin action needed).
+      if (munowatchId && resolvedUpstream) {
+        const seriesMetaForAuto = epMeta?.series as
+          | { title?: string | null; vj_name?: string | null }
+          | null
+          | undefined;
+        const autoMediaType: "movie" | "episode" = episodeId ? "episode" : "movie";
+        const autoSeason =
+          autoMediaType === "episode" ? munowatchSeasonNum ?? epMeta?.season_number ?? 1 : null;
+        const autoEpisode =
+          autoMediaType === "episode" ? munowatchEpisodeNum ?? epMeta?.episode_number ?? 1 : null;
+        const autoTitle =
+          autoMediaType === "movie"
+            ? movieMeta?.title?.trim() || `Movie #${munowatchId}`
+            : seriesMetaForAuto?.title?.trim()
+              ? `${seriesMetaForAuto.title.trim()} Episode ${autoEpisode ?? 1}`
+              : `Episode #${munowatchId}`;
+        const autoVj =
+          autoMediaType === "movie" ? movieMeta?.vj_name ?? null : seriesMetaForAuto?.vj_name ?? null;
+        void import("./bunny-mirror.server")
+          .then(({ triggerAutoBunnyMirrorOnPlay }) => {
+            triggerAutoBunnyMirrorOnPlay({
+              externalId: munowatchId,
+              mediaType: autoMediaType,
+              title: autoTitle,
+              seriesTitle: autoMediaType === "episode" ? seriesMetaForAuto?.title ?? null : null,
+              seasonNumber: autoSeason,
+              episodeNumber: autoEpisode,
+              vjName: autoVj,
+              posterUrl: null,
+              sourceUrl: resolvedUpstream,
+            });
+          })
+          .catch(() => {});
+      }
+
       const ticketTtl = premium
         ? PAID_SIGNED_URL_TTL_SECONDS
         : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
