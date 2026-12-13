@@ -115,6 +115,23 @@ export function FloatingMiniPlayer() {
       hlsRef.current = null;
     }
 
+    // Ensure <meta name="referrer" content="no-referrer"> is active while playing external CDN URLs
+    // in Picture-in-Picture so BunnyCDN pull zones never reject Range requests with HTTP 403.
+    let restoredMeta: { el: HTMLMetaElement; prev: string | null; created: boolean } | null = null;
+    if (typeof document !== "undefined" && document.head && /^https:\/\//i.test(activeSrc)) {
+      const existing = document.head.querySelector('meta[name="referrer"]') as HTMLMetaElement | null;
+      if (existing) {
+        restoredMeta = { el: existing, prev: existing.getAttribute("content"), created: false };
+        existing.setAttribute("content", "no-referrer");
+      } else {
+        const created = document.createElement("meta");
+        created.name = "referrer";
+        created.content = "no-referrer";
+        document.head.appendChild(created);
+        restoredMeta = { el: created, prev: null, created: true };
+      }
+    }
+
     const startAt = Math.max(0, session.currentTime || 0);
     v.muted = session.muted;
     v.volume = Math.min(1, Math.max(0, session.volume ?? 1));
@@ -195,6 +212,15 @@ export function FloatingMiniPlayer() {
     return () => {
       cancelled = true;
       v.removeEventListener("loadedmetadata", onLoadedMetadata);
+      if (restoredMeta) {
+        if (restoredMeta.created) {
+          restoredMeta.el.remove();
+        } else if (restoredMeta.prev !== null) {
+          restoredMeta.el.setAttribute("content", restoredMeta.prev);
+        } else {
+          restoredMeta.el.removeAttribute("content");
+        }
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -380,6 +406,7 @@ export function FloatingMiniPlayer() {
           poster={session.poster}
           playsInline
           preload="auto"
+          {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}
           onPlay={() => {
             setPlaying(true);
             lastTickAtRef.current = Date.now();

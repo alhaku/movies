@@ -94,6 +94,7 @@ export type BunnyMirrorAutoTickResult = {
 export type BunnyMirrorAutoStatus = {
   enabled: boolean;
   configured: boolean;
+  playbackEnabled: boolean;
   schedulerRunning: boolean;
   runningNow: boolean;
   intervalSeconds: number;
@@ -1285,6 +1286,19 @@ export function getBunnyMirrorAutoSettings(
   return { enabledByEnv, maxConcurrent, intervalSeconds, batchSize };
 }
 
+/**
+ * Controls whether live viewer playback switches over to ready Bunny Stream mirror HLS URLs.
+ * Defaults to `false` so live playback stays on the SoftWatch backup while the full catalog
+ * finishes uploading automatically in the background. Set `BUNNY_MIRROR_PLAYBACK_ENABLED=true`
+ * when ready to serve viewers from Bunny Stream.
+ */
+export function isBunnyMirrorPlaybackEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = getServerEnv("BUNNY_MIRROR_PLAYBACK_ENABLED", env)?.trim().toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes" || raw === "on";
+}
+
 export function isBunnyMirrorAutoEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
@@ -1301,6 +1315,7 @@ export function getBunnyMirrorAutoStatus(
   return {
     enabled: cfg.configured && settings.enabledByEnv,
     configured: cfg.configured,
+    playbackEnabled: cfg.configured && isBunnyMirrorPlaybackEnabled(env),
     schedulerRunning: Boolean(globalMirrorState.__msBunnyMirrorAutoSchedulerStarted),
     runningNow: Boolean(globalMirrorState.__msBunnyMirrorAutoInFlight),
     intervalSeconds: settings.intervalSeconds,

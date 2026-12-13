@@ -456,6 +456,25 @@ function isDisallowedHostname(hostname: string): boolean {
   return false;
 }
 
+function hasRedactedUrlPlaceholder(parsed: URL): boolean {
+  // Reject masked/redacted placeholder URLs returned by catalog endpoints
+  // (e.g. "https://munotek-vault.b-cdn.net/......", "/stream/67906?api_key=......", or "/...").
+  // Allow real media filenames that legitimately contain an ellipsis ("..."), such as
+  // "TWELVE LEGENDS 1...vj baros.mp4" or "EP.13. Emperors Secret Army vj banks...END.mp4".
+  if (/\.{4,}/.test(parsed.pathname) || /\.{3,}/.test(parsed.search)) {
+    return true;
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.some((seg) => seg === "..." || /^\.{3,}$/.test(seg))) {
+    return true;
+  }
+  if (parsed.pathname.includes("...")) {
+    const looksLikeMediaFile = /\.(?:mp4|m3u8|mkv|webm|mov|m4v|ts)$/i.test(parsed.pathname);
+    if (!looksLikeMediaFile) return true;
+  }
+  return false;
+}
+
 export function isSafeMunowatchMediaUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   try {
@@ -463,12 +482,32 @@ export function isSafeMunowatchMediaUrl(rawUrl: string | null | undefined): bool
     if (parsed.protocol !== "https:") return false;
     if (parsed.username || parsed.password) return false;
     if (isDisallowedHostname(parsed.hostname)) return false;
-    // Reject masked/redacted placeholder URLs returned by Munowatch catalog endpoints
-    // (e.g., "https://munotek-vault.b-cdn.net/......" or "/stream/67906?api_key=......").
-    if (parsed.pathname.includes("...") || parsed.search.includes("...")) return false;
+    if (hasRedactedUrlPlaceholder(parsed)) return false;
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Returns true when a direct media URL is hosted on a legacy non-BunnyCDN server that either
+ * rejects browser Referer headers with HTTP 403 or omits CORS headers (`Access-Control-Allow-Origin`),
+ * making direct browser `<video>` playback unreliable across mobile browsers, WebViews, and PiP.
+ * Those hosts should stream through our signed Referer-stripped `/api/munowatch/play` proxy first.
+ */
+export function shouldProxyMunowatchMediaUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return true;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    // BunnyCDN pull zones (`.b-cdn.net`) support CORS `*`, fast HTTP Range, and work directly
+    // when `<meta name="referrer" content="no-referrer">` is active (with proxy kept as fallback).
+    if (host.endsWith(".b-cdn.net")) {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
   }
 }
 
@@ -2295,7 +2334,9 @@ export async function resolveMunowatchPlayRecord(
         if (!isSoftwatchBackupEnabled() || backupPlayChecked) return null;
         backupPlayChecked = true;
         const { resolveSoftwatchBackupPlayUrl } = await import("./softwatch-backup.server");
-        const backupHit = await resolveSoftwatchBackupPlayUrl(cleanId, isSafeMunowatchMediaUrl);
+        const backupHit = await resolveSoftwatchBackupPlayUrl(cleanId, isSafeMunowatchMediaUrl, {
+          forceRefresh: Boolean(options.forceRefresh),
+        });
         if (backupHit && !isStreamUrlExpiredOrExpiring(backupHit.resolvedUrl)) {
           unavailableMovieIds.delete(cleanId);
           return {

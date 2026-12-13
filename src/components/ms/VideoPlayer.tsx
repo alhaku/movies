@@ -1968,10 +1968,14 @@ export function VideoPlayer({
           reportPlaybackFailureToServer(activeSrc, errCodeStr, errMsgStr);
 
           // 1. Immediate deterministic failover when an authorized fallback exists and the
-          // current source failed with HTTP 403/404/unsupported/decode error (no 3s wasted retries).
+          // current source failed before first frame or with HTTP 403/404/unsupported/decode error
+          // (browsers often surface HTTP 403/503 as MEDIA_ERR_NETWORK=2 before metadata loads).
           const hasFallback = fallbackIndex + 1 < orderedFallbacks.length;
           const isImmediateFailoverErr =
-            mediaErrCode === 4 || mediaErrCode === 3 || mediaErrCode === undefined;
+            !hasFirstFrameRef.current ||
+            mediaErrCode === 4 ||
+            mediaErrCode === 3 ||
+            mediaErrCode === undefined;
           if (hasFallback && isImmediateFailoverErr) {
             mp4RetryCountRef.current = 0;
             setRetryAttemptUi(0);

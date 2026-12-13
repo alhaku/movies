@@ -8,6 +8,7 @@ import {
   deduplicateMirrorCatalogEntries,
   getBunnyMirrorAutoSettings,
   isBunnyMirrorAutoEnabled,
+  isBunnyMirrorPlaybackEnabled,
   mapBunnyNumericStatus,
   normalizeBunnyTitleForMatch,
   validateSafeMirrorFetchUrl,
@@ -246,5 +247,13 @@ describe("dedicated Bunny Stream mirror isolation, deduplication & security", ()
     });
     expect(clampedHigh.maxConcurrent).toBe(15);
     expect(clampedHigh.intervalSeconds).toBe(60);
+  });
+
+  it("keeps live Bunny mirror playback disabled by default until BUNNY_MIRROR_PLAYBACK_ENABLED=true", () => {
+    expect(isBunnyMirrorPlaybackEnabled({})).toBe(false);
+    expect(isBunnyMirrorPlaybackEnabled({ BUNNY_MIRROR_PLAYBACK_ENABLED: "false" })).toBe(false);
+    expect(isBunnyMirrorPlaybackEnabled({ BUNNY_MIRROR_PLAYBACK_ENABLED: "0" })).toBe(false);
+    expect(isBunnyMirrorPlaybackEnabled({ BUNNY_MIRROR_PLAYBACK_ENABLED: "true" })).toBe(true);
+    expect(isBunnyMirrorPlaybackEnabled({ BUNNY_MIRROR_PLAYBACK_ENABLED: "1" })).toBe(true);
   });
 });

@@ -1440,5 +1440,61 @@ describe("munowatch parsers & validators", () => {
       setSoftwatchBackupEnabledForTests(null);
     }
   });
+
+  it("allows real media filenames containing ellipsis (...) while still blocking redacted placeholder URLs and routes legacy non-CORS hosts via proxy", async () => {
+    const { isSafeMunowatchMediaUrl, shouldProxyMunowatchMediaUrl } = await import(
+      "./munowatch.server"
+    );
+    // Real working SoftWatch backup MP4 URLs with '...' in filenames must be accepted
+    expect(
+      isSafeMunowatchMediaUrl(
+        "https://munotech2.b-cdn.net/af50/hger/TWELVE%20LEGENDS%201...vj%20baros.mp4",
+      ),
+    ).toBe(true);
+    expect(
+      isSafeMunowatchMediaUrl(
+        "https://munotech3.b-cdn.net/mbaata/mbaata21/EP.13.%20Emperors%20Secret%20Army%20vj%20banks...END.mp4",
+      ),
+    ).toBe(true);
+
+    // Masked/redacted placeholder URLs must still be rejected
+    expect(isSafeMunowatchMediaUrl("https://munotek-vault.b-cdn.net/......")).toBe(false);
+    expect(
+      isSafeMunowatchMediaUrl("https://mumowatch.ai.studio/stream/67906?api_key=......"),
+    ).toBe(false);
+    expect(isSafeMunowatchMediaUrl("https://munotek-vault.b-cdn.net/.../video.mp4")).toBe(false);
+    expect(isSafeMunowatchMediaUrl("https://munotek-vault.b-cdn.net/masked....mp4")).toBe(false);
+
+    // BunnyCDN pull zones stay direct-eligible; legacy non-CORS / Referer-blocking hosts route through proxy first
+    expect(shouldProxyMunowatchMediaUrl("https://munotech2.b-cdn.net/v/movie.mp4")).toBe(false);
+    expect(shouldProxyMunowatchMediaUrl("https://act.iuk.mybluehost.me/v/movie.mp4")).toBe(true);
+    expect(shouldProxyMunowatchMediaUrl("https://labamuno.com/v/movie.mp4")).toBe(true);
+    expect(shouldProxyMunowatchMediaUrl("https://munoserver12.co/v/movie.mp4")).toBe(true);
+    expect(shouldProxyMunowatchMediaUrl("https://munotech3.com/v/movie.mp4")).toBe(true);
+  });
+
+  it("automatically rescues dead-host SoftWatch backup movies (e.g. munoserver56.club) to a healthy .b-cdn.net copy", async () => {
+    const { isSafeMunowatchMediaUrl } = await import("./munowatch.server");
+    const { isKnownOfflineBackupMediaUrl, resolveSoftwatchBackupPlayUrl } = await import(
+      "./softwatch-backup.server"
+    );
+    try {
+      resetSoftwatchBackupForTests();
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("503", { status: 503 }));
+
+      expect(isKnownOfflineBackupMediaUrl("https://munoserver56.club/abc/movie.mp4")).toBe(true);
+      expect(isKnownOfflineBackupMediaUrl("https://munotech2.b-cdn.net/abc/movie.mp4")).toBe(false);
+
+      // Fountain of Youth ID 57036 points to offline munoserver56.club in the static index,
+      // while ID 57178 has a healthy munotech2.b-cdn.net copy of the exact same title.
+      const rescued = await resolveSoftwatchBackupPlayUrl("57036", isSafeMunowatchMediaUrl);
+      expect(rescued).not.toBeNull();
+      expect(rescued!.sourceEndpoint).toBe("/softwatch/alt-host-rescue");
+      expect(rescued!.resolvedUrl).toContain(".b-cdn.net/");
+      expect(isKnownOfflineBackupMediaUrl(rescued!.resolvedUrl)).toBe(false);
+    } finally {
+      resetSoftwatchBackupForTests();
+    }
+  });
 });
 

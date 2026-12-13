@@ -161,6 +161,11 @@ function AdminBunnyMirrorPage() {
               ) : (
                 <Badge variant="outline">Waiting for Library Secrets</Badge>
               )}
+              {autoStatus?.playbackEnabled ? (
+                <Badge variant="default">Live Playback: Bunny Stream HLS</Badge>
+              ) : (
+                <Badge variant="secondary">Live Playback: Backup Server (Uploading Only)</Badge>
+              )}
               {autoStatus?.runningNow && (
                 <Badge variant="secondary" className="gap-1">
                   <Loader2 className="size-3 animate-spin" />
@@ -172,7 +177,10 @@ function AdminBunnyMirrorPage() {
               Every unique movie and episode uploads itself automatically every{" "}
               <strong>{autoStatus?.intervalSeconds ?? 60}s</strong> (up to{" "}
               <strong>{autoStatus?.maxConcurrent ?? 6}</strong> concurrent Bunny encodings) and
-              immediately when viewers press Play. No admin clicks required.
+              immediately when viewers press Play.{" "}
+              {autoStatus?.playbackEnabled
+                ? "Ready titles are actively streaming via Bunny Stream HLS."
+                : "Viewers are streaming on the backup server for now while Bunny Stream uploads in the background. Set BUNNY_MIRROR_PLAYBACK_ENABLED=true when ready to switch."}
             </p>
           </div>
           <div className="text-right">

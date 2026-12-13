@@ -287,25 +287,29 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         }
       }
 
-      // Dedicated Bunny Stream mirror preconnect fast-path (adaptive HLS on BUNNY_MIRROR_* CDN)
+      // Dedicated Bunny Stream mirror preconnect fast-path (only when Bunny playback is explicitly enabled)
       if (munowatchId) {
-        const { buildBunnyMirrorPlayback, lookupReadyBunnyMirror } = await import(
-          "./bunny-mirror.server"
-        );
-        const mirror = await lookupReadyBunnyMirror(
-          munowatchId,
-          "movieId" in data ? "movie" : "episode",
-        );
-        if (mirror) {
-          const mirrorPlayback = buildBunnyMirrorPlayback(mirror, {
-            expiresUnixSec: Math.floor(Date.now() / 1000) + 60,
-          });
-          if (mirrorPlayback) {
-            return {
-              ok: true,
-              preconnectOrigin: mirrorPlayback.preconnectOrigin,
-              isHls: mirrorPlayback.isHls,
-            };
+        const {
+          buildBunnyMirrorPlayback,
+          isBunnyMirrorPlaybackEnabled,
+          lookupReadyBunnyMirror,
+        } = await import("./bunny-mirror.server");
+        if (isBunnyMirrorPlaybackEnabled()) {
+          const mirror = await lookupReadyBunnyMirror(
+            munowatchId,
+            "movieId" in data ? "movie" : "episode",
+          );
+          if (mirror) {
+            const mirrorPlayback = buildBunnyMirrorPlayback(mirror, {
+              expiresUnixSec: Math.floor(Date.now() / 1000) + 60,
+            });
+            if (mirrorPlayback) {
+              return {
+                ok: true,
+                preconnectOrigin: mirrorPlayback.preconnectOrigin,
+                isHls: mirrorPlayback.isHls,
+              };
+            }
           }
         }
       }
@@ -818,11 +822,13 @@ export const getStream = createServerFn({ method: "POST" })
     let cacheStatus: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | "bypass" | undefined;
 
     // Direct CDN fast-path: check verified direct MP4/HLS/supported CDN URLs from DB or movieslinks.txt index
-    const { classifyStreamingUrl, doesDirectRecordMatchMovie } = await import("./direct-cdn");
+    const [{ classifyStreamingUrl, doesDirectRecordMatchMovie }, { isKnownOfflineBackupMediaUrl }] =
+      await Promise.all([import("./direct-cdn"), import("./softwatch-backup.server")]);
     const { lookupDirectCdnRecordByExternalId } = await import("./direct-cdn.server");
     const directCandidates: string[] = [];
     const pushDirectCandidate = (candidate: string | null | undefined) => {
       if (!candidate) return;
+      if (isKnownOfflineBackupMediaUrl(candidate)) return;
       const cls = classifyStreamingUrl(candidate);
       if (cls.isPlayableDirect && cls.normalizedUrl && !directCandidates.includes(cls.normalizedUrl)) {
         directCandidates.push(cls.normalizedUrl);
@@ -859,9 +865,18 @@ export const getStream = createServerFn({ method: "POST" })
       pushDirectCandidate(fb);
     }
 
-    const directPrimaryUrl = directCandidates[0] ?? null;
+    // Only take the raw direct CDN fast-path for paid users on CORS-friendly hosts;
+    // free-preview users and Referer-blocking legacy hosts route via the signed proxy path.
+    const rawDirectPrimary = directCandidates[0] ?? null;
+    const directPrimaryUrl =
+      rawDirectPrimary &&
+      (premium || (!munowatchId && !munowatchSeriesCode)) &&
+      (!munowatchId || !munoMod.shouldProxyMunowatchMediaUrl(rawDirectPrimary))
+        ? rawDirectPrimary
+        : null;
 
-    // Check dedicated Bunny Stream mirror library (BUNNY_MIRROR_*) for ready adaptive HLS playback
+    // Keep automatic background Bunny Stream uploader running 24/7, while only switching live
+    // viewer playback to Bunny Stream when BUNNY_MIRROR_PLAYBACK_ENABLED=true is explicitly set.
     let mirrorPlayback: ReturnType<
       (typeof import("./bunny-mirror.server"))["buildBunnyMirrorPlayback"]
     > = null;
@@ -870,47 +885,50 @@ export const getStream = createServerFn({ method: "POST" })
         buildBunnyMirrorDedupeKey,
         buildBunnyMirrorPlayback,
         ensureBunnyMirrorAutoScheduler,
+        isBunnyMirrorPlaybackEnabled,
         lookupReadyBunnyMirror,
       } = await import("./bunny-mirror.server");
       ensureBunnyMirrorAutoScheduler();
-      const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
-      const seriesForLookup = epMeta?.series as
-        | { title?: string | null; vj_name?: string | null }
-        | null
-        | undefined;
-      const lookupDedupeKey =
-        mediaKind === "movie" && movieMeta?.title
-          ? buildBunnyMirrorDedupeKey({
-              mediaType: "movie",
-              title: movieMeta.title,
-              vjName: movieMeta.vj_name ?? null,
-            })
-          : mediaKind === "episode" && seriesForLookup?.title
+      if (isBunnyMirrorPlaybackEnabled()) {
+        const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
+        const seriesForLookup = epMeta?.series as
+          | { title?: string | null; vj_name?: string | null }
+          | null
+          | undefined;
+        const lookupDedupeKey =
+          mediaKind === "movie" && movieMeta?.title
             ? buildBunnyMirrorDedupeKey({
-                mediaType: "episode",
-                title: seriesForLookup.title,
-                seriesTitle: seriesForLookup.title,
-                seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
-                episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
-                vjName: seriesForLookup.vj_name ?? null,
+                mediaType: "movie",
+                title: movieMeta.title,
+                vjName: movieMeta.vj_name ?? null,
               })
-            : null;
-      const readyBunnyMirror = await lookupReadyBunnyMirror(
-        munowatchId,
-        mediaKind,
-        lookupDedupeKey,
-      );
-      if (readyBunnyMirror) {
-        const ttlSeconds = premium
-          ? PAID_SIGNED_URL_TTL_SECONDS
-          : Math.max(
-              30,
-              Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
-            );
-        mirrorPlayback = buildBunnyMirrorPlayback(readyBunnyMirror, {
-          expiresUnixSec: Math.floor(Date.now() / 1000) + ttlSeconds,
-          resumeSeconds: resumePosition,
-        });
+            : mediaKind === "episode" && seriesForLookup?.title
+              ? buildBunnyMirrorDedupeKey({
+                  mediaType: "episode",
+                  title: seriesForLookup.title,
+                  seriesTitle: seriesForLookup.title,
+                  seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
+                  episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
+                  vjName: seriesForLookup.vj_name ?? null,
+                })
+              : null;
+        const readyBunnyMirror = await lookupReadyBunnyMirror(
+          munowatchId,
+          mediaKind,
+          lookupDedupeKey,
+        );
+        if (readyBunnyMirror) {
+          const ttlSeconds = premium
+            ? PAID_SIGNED_URL_TTL_SECONDS
+            : Math.max(
+                30,
+                Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+              );
+          mirrorPlayback = buildBunnyMirrorPlayback(readyBunnyMirror, {
+            expiresUnixSec: Math.floor(Date.now() / 1000) + ttlSeconds,
+            resumeSeconds: resumePosition,
+          });
+        }
       }
     }
 
@@ -971,10 +989,30 @@ export const getStream = createServerFn({ method: "POST" })
       videoQuality = mirrorPlayback.isHls ? "Auto HLS" : "Bunny Stream";
       cacheStatus = "hit-l1";
     } else if (directPrimaryUrl) {
-      // Stream directly from the authorized CDN (MP4 progressive / HTTP Range / HLS) — zero backend byte proxying
+      // Stream directly from the authorized CDN (MP4 progressive / HTTP Range / HLS) — zero backend byte proxying,
+      // while attaching a signed Referer-stripped proxy fallback so browsers/WebViews that send Referer never hit 403.
       provider = "direct";
       url = directPrimaryUrl;
       fallbackUrls = directCandidates.slice(1);
+      if (munoMod.isSafeMunowatchMediaUrl(directPrimaryUrl)) {
+        const directTicketTtl = premium
+          ? PAID_SIGNED_URL_TTL_SECONDS
+          : Math.max(25, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
+        const directProxyTicket = munoMod.signMunowatchTicket({
+          kind: episodeId ? "episode" : "movie",
+          munowatchId: munowatchId ?? resolvedMovieId ?? episodeId ?? "direct",
+          season: munowatchSeasonNum,
+          episode: munowatchEpisodeNum,
+          userId: context.userId,
+          isFreePreview: !premium,
+          sealedUrl: munoMod.sealMunowatchUpstreamUrl(directPrimaryUrl),
+          exp: Math.floor(Date.now() / 1000) + directTicketTtl,
+        });
+        const directProxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(directProxyTicket)}`;
+        if (!fallbackUrls.includes(directProxyUrl)) {
+          fallbackUrls.push(directProxyUrl);
+        }
+      }
       fallbackUrl = fallbackUrls[0] ?? null;
       cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
     } else if (munowatchId || munowatchSeriesCode) {
@@ -1002,12 +1040,13 @@ export const getStream = createServerFn({ method: "POST" })
       let diagUrlExpired = false;
       let diagAttempts = 0;
 
-      // 0ms fast-path when live catalog/backup registry already holds a valid, unexpired CDN URL
+      // 0ms fast-path when live catalog/backup registry already holds a valid, healthy, unexpired CDN URL
       if (
         munowatchId &&
         !forceRefresh &&
         liveDirectPlayingUrl &&
         munoMod.isSafeMunowatchMediaUrl(liveDirectPlayingUrl) &&
+        !isKnownOfflineBackupMediaUrl(liveDirectPlayingUrl) &&
         !isStreamUrlExpiredOrExpiring(liveDirectPlayingUrl)
       ) {
         resolvedUpstream = liveDirectPlayingUrl;
@@ -1061,8 +1100,12 @@ export const getStream = createServerFn({ method: "POST" })
         }
       }
 
-      // Title-based SoftWatch rescue for legacy DB rows whose numeric MunoWatch ID differs from SoftWatch
-      if (!resolvedUpstream && munoMod.isSoftwatchBackupAvailable()) {
+      // Title-based SoftWatch rescue when a DB row holds a legacy MunoWatch ID absent on SoftWatch,
+      // OR when the resolved URL points to a known offline legacy server (503/NXDOMAIN).
+      if (
+        (!resolvedUpstream || isKnownOfflineBackupMediaUrl(resolvedUpstream)) &&
+        munoMod.isSoftwatchBackupAvailable()
+      ) {
         const seriesMeta = epMeta?.series as { title?: string | null; vj_name?: string | null } | null | undefined;
         const rescueTitle =
           contentKind === "movie"
@@ -1082,7 +1125,11 @@ export const getStream = createServerFn({ method: "POST" })
             episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
             validateUrl: munoMod.isSafeMunowatchMediaUrl,
           }).catch(() => null);
-          if (titleHit && !isStreamUrlExpiredOrExpiring(titleHit.resolvedUrl)) {
+          if (
+            titleHit &&
+            !isKnownOfflineBackupMediaUrl(titleHit.resolvedUrl) &&
+            !isStreamUrlExpiredOrExpiring(titleHit.resolvedUrl)
+          ) {
             resolvedUpstream = titleHit.resolvedUrl;
             resolvedFormat = detectStreamFormat(titleHit.resolvedUrl);
             resolvedQuality = titleHit.quality ?? "1080p";
@@ -1213,20 +1260,25 @@ export const getStream = createServerFn({ method: "POST" })
       });
       const proxyUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
 
-      // Paid subscribers stream directly from the nearest BunnyCDN edge PoP (zero Vercel
-      // serverless hop, single-request EOF moov fetch) because VideoPlayer sets
-      // `<meta name="referrer" content="no-referrer">` before attaching `<video src>`.
-      // Keep the signed Referer-stripped proxy as an instant automatic fallbackUrl if any
-      // browser/webview still sends a Referer header. Free-preview users ALWAYS stay on
-      // the server-enforced proxy so the 2-minute allowance remains strictly enforced.
-      const canUseDirectCdn =
+      // Paid subscribers stream directly from BunnyCDN edge PoPs (`.b-cdn.net`) with our signed
+      // Referer-stripped proxy kept as an instant automatic fallbackUrl if any browser/WebView still
+      // sends a Referer header. Legacy non-BunnyCDN hosts (e.g. mybluehost.me, labamuno.com,
+      // munotech3.com, munoserver12.co) omit CORS or return HTTP 403 on Referer, so they stream
+      // through the Referer-stripped proxy FIRST (with direct URL as fallback for paid users).
+      // Free-preview users ALWAYS stay strictly on the server-enforced proxy.
+      const isDirectEligible =
         premium &&
         munoMod.isSafeMunowatchMediaUrl(resolvedUpstream) &&
         !munoMod.isMunowatchApiOriginUrl(resolvedUpstream);
+      const preferProxyFirst = munoMod.shouldProxyMunowatchMediaUrl(resolvedUpstream);
 
-      if (canUseDirectCdn) {
+      if (isDirectEligible && !preferProxyFirst) {
         url = resolvedUpstream;
         fallbackUrl = proxyUrl;
+        cdnDomain = classifyStreamingUrl(resolvedUpstream).cdnDomain;
+      } else if (isDirectEligible && preferProxyFirst) {
+        url = proxyUrl;
+        fallbackUrl = resolvedUpstream;
         cdnDomain = classifyStreamingUrl(resolvedUpstream).cdnDomain;
       } else {
         url = proxyUrl;

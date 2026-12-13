@@ -117,6 +117,32 @@ let cachedIndex: SoftwatchIndex | null = null;
 let cachedSnapshotIndex: SoftwatchIndex | null = null;
 let inFlightDashboardLoad: Promise<SoftwatchIndex | null> | null = null;
 
+/**
+ * Legacy upstream media hosts currently returning persistent HTTP 503 or DNS/connection failures.
+ * When a SoftWatch entry points to one of these hosts, we automatically check for a healthy
+ * alternate copy of the same title (or live SoftWatch refresh) before falling back to it.
+ */
+const OFFLINE_BACKUP_MEDIA_HOSTS = new Set<string>([
+  "munoserver56.club",
+  "munoserver64.club",
+  "munoserver10.club",
+  "munoserver9.club",
+  "munoserver67.club",
+  "munoserver13.club",
+  "s822330132.onlinehome.us",
+]);
+
+export function isKnownOfflineBackupMediaUrl(raw: string | null | undefined): boolean {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return false;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return OFFLINE_BACKUP_MEDIA_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
 /** Encodes raw spaces/unsafe characters in CDN media URLs while verifying strict public HTTPS. */
 export function normalizeBackupMediaUrl(
   raw: string | null | undefined,
@@ -229,14 +255,32 @@ function getSeriesEpisodeCount(series: SoftwatchSeriesItem): number {
   return Math.max(inlineCount, Number(series.totalEpisodesCount ?? 0) || 0);
 }
 
+function pickPreferredBackupRawUrl(
+  primary: string | null | undefined,
+  secondary: string | null | undefined,
+): string | null {
+  const a = primary?.trim() || null;
+  const b = secondary?.trim() || null;
+  if (!a) return b;
+  if (!b) return a;
+  const aDead = isKnownOfflineBackupMediaUrl(a);
+  const bDead = isKnownOfflineBackupMediaUrl(b);
+  if (aDead && !bDead) return b;
+  return a;
+}
+
 function mergeSoftwatchMovie(prev: SoftwatchMovieItem | undefined, next: SoftwatchMovieItem): SoftwatchMovieItem {
   if (!prev) return next;
   const genres = Array.from(new Set([...(prev.genres ?? []), ...(next.genres ?? [])]));
+  const bestUrl = pickPreferredBackupRawUrl(
+    next.playingurl ?? next.videoUrl,
+    prev.playingurl ?? prev.videoUrl,
+  );
   return {
     ...prev,
     ...next,
-    playingurl: next.playingurl ?? prev.playingurl ?? next.videoUrl ?? prev.videoUrl ?? null,
-    videoUrl: next.videoUrl ?? prev.videoUrl ?? next.playingurl ?? prev.playingurl ?? null,
+    playingurl: bestUrl,
+    videoUrl: bestUrl,
     ...(next.poster || prev.poster ? { poster: next.poster || prev.poster } : {}),
     ...(next.backdrop || prev.backdrop ? { backdrop: next.backdrop || prev.backdrop } : {}),
     ...(next.translator || prev.translator ? { translator: next.translator || prev.translator } : {}),
@@ -1000,10 +1044,76 @@ export async function fetchSoftwatchBackupSeries(
   return mapSoftwatchSeriesToDetail(cachedSeries, validateUrl);
 }
 
-/** Resolves a playable CDN URL for a movie or episode ID via SoftWatch backup (instant index/snapshot, then `/movie/:id/play`). */
+function findHealthyAlternateMovieInIndexes(params: {
+  excludeId: string;
+  excludeUrl?: string | null;
+  title: string;
+  vjName?: string | null;
+  validateUrl: (u: string) => boolean;
+}): { resolvedUrl: string; quality?: string | null; matchedId: string } | null {
+  const normTarget = normalizeTitleForBackupMatch(params.title);
+  if (!normTarget || normTarget.length < 2) return null;
+  const normVj = normalizeVjForBackupMatch(params.vjName);
+
+  const candidates: Array<{
+    id: string;
+    url: string;
+    vj: string | null;
+    quality: string | null;
+    isBunnyCdn: boolean;
+  }> = [];
+  const seenIds = new Set<string>();
+
+  for (const idx of [cachedIndex, getLocalSnapshotIndex()]) {
+    if (!idx) continue;
+    for (const m of idx.moviesById.values()) {
+      const id = String(m.id ?? "").trim();
+      if (!id || id === params.excludeId || seenIds.has(id)) continue;
+      if (normalizeTitleForBackupMatch(m.title) !== normTarget) continue;
+      const url = normalizeBackupMediaUrl(m.playingurl ?? m.videoUrl, params.validateUrl);
+      if (!url || isKnownOfflineBackupMediaUrl(url)) continue;
+      if (params.excludeUrl && url === params.excludeUrl) continue;
+      seenIds.add(id);
+      let isBunnyCdn = false;
+      try {
+        isBunnyCdn = new URL(url).hostname.toLowerCase().endsWith(".b-cdn.net");
+      } catch {
+        isBunnyCdn = false;
+      }
+      candidates.push({
+        id,
+        url,
+        vj: m.translator ?? null,
+        quality: m.quality ?? null,
+        isBunnyCdn,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  // Rank: exact VJ + BunnyCDN -> exact VJ -> BunnyCDN -> any healthy host
+  candidates.sort((a, b) => {
+    const aVj = normVj && normalizeVjForBackupMatch(a.vj) === normVj ? 1 : 0;
+    const bVj = normVj && normalizeVjForBackupMatch(b.vj) === normVj ? 1 : 0;
+    if (aVj !== bVj) return bVj - aVj;
+    if (a.isBunnyCdn !== b.isBunnyCdn) return a.isBunnyCdn ? -1 : 1;
+    return 0;
+  });
+
+  const best = candidates[0]!;
+  return {
+    resolvedUrl: best.url,
+    quality: best.quality ?? "1080p",
+    matchedId: best.id,
+  };
+}
+
+/** Resolves a playable CDN URL for a movie or episode ID via SoftWatch backup (instant index/snapshot, dead-host rescue, then `/movie/:id/play`). */
 export async function resolveSoftwatchBackupPlayUrl(
   contentId: string,
   validateUrl: (u: string) => boolean,
+  options?: { forceRefresh?: boolean },
 ): Promise<{
   resolvedUrl: string;
   quality?: string | null;
@@ -1011,6 +1121,7 @@ export async function resolveSoftwatchBackupPlayUrl(
 } | null> {
   const cleanId = contentId.trim();
   if (!cleanId) return null;
+  const forceRefresh = Boolean(options?.forceRefresh);
 
   const findInIndex = (index: SoftwatchIndex | null) => {
     if (!index) return null;
@@ -1024,6 +1135,9 @@ export async function resolveSoftwatchBackupPlayUrl(
         resolvedUrl: cachedMovieUrl,
         quality: cachedMovie?.quality ?? "1080p",
         sourceEndpoint: "/softwatch/dashboard",
+        title: cachedMovie?.title ?? null,
+        vjName: cachedMovie?.translator ?? null,
+        isMovie: true,
       };
     }
     const cachedEp = index.episodeById.get(cleanId);
@@ -1036,24 +1150,48 @@ export async function resolveSoftwatchBackupPlayUrl(
         resolvedUrl: cachedEpUrl,
         quality: cachedEp?.parentSeries.quality ?? "1080p",
         sourceEndpoint: "/softwatch/dashboard",
+        title: cachedEp?.parentSeries.title ?? null,
+        vjName: cachedEp?.parentSeries.translator ?? null,
+        isMovie: false,
       };
     }
     return null;
   };
 
   // 1. Instant 0–2ms lookup from warm index or local snapshot (never blocks on a 2–3s cold /dashboard fetch)
-  const warmHit = findInIndex(cachedIndex);
-  if (warmHit) {
+  const indexHit = findInIndex(cachedIndex) ?? findInIndex(getLocalSnapshotIndex());
+  const indexHitIsOffline = Boolean(indexHit && isKnownOfflineBackupMediaUrl(indexHit.resolvedUrl));
+
+  if (indexHit && !indexHitIsOffline && !forceRefresh) {
     if (cachedIndex && Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS) {
       void triggerLiveDashboardRefresh().catch(() => {});
+    } else if (!cachedIndex) {
+      void triggerLiveDashboardRefresh().catch(() => {});
     }
-    return warmHit;
+    return {
+      resolvedUrl: indexHit.resolvedUrl,
+      quality: indexHit.quality,
+      sourceEndpoint: indexHit.sourceEndpoint,
+    };
   }
 
-  const snapshotHit = findInIndex(getLocalSnapshotIndex());
-  if (snapshotHit) {
-    void triggerLiveDashboardRefresh().catch(() => {});
-    return snapshotHit;
+  // 1b. If the indexed movie points to a known offline host (503/NXDOMAIN) OR forceRefresh was triggered
+  // after an upstream playback failure, immediately rescue using a healthy alternate copy of the same title.
+  if (indexHit?.isMovie && indexHit.title) {
+    const altRescue = findHealthyAlternateMovieInIndexes({
+      excludeId: cleanId,
+      excludeUrl: indexHit.resolvedUrl,
+      title: indexHit.title,
+      vjName: indexHit.vjName,
+      validateUrl,
+    });
+    if (altRescue) {
+      return {
+        resolvedUrl: altRescue.resolvedUrl,
+        quality: altRescue.quality ?? indexHit.quality ?? "1080p",
+        sourceEndpoint: "/softwatch/alt-host-rescue",
+      };
+    }
   }
 
   // 2. Hit live SoftWatch `/movie/:id/play` directly (fast ~40ms 302 redirect to BunnyCDN MP4)
@@ -1074,7 +1212,7 @@ export async function resolveSoftwatchBackupPlayUrl(
       const loc = res.headers.get("location");
       await res.body?.cancel().catch(() => {});
       const normalized = normalizeBackupMediaUrl(loc, validateUrl);
-      if (normalized) {
+      if (normalized && !isKnownOfflineBackupMediaUrl(normalized)) {
         return {
           resolvedUrl: normalized,
           quality: "1080p",
@@ -1089,7 +1227,7 @@ export async function resolveSoftwatchBackupPlayUrl(
         (typeof body?.["url"] === "string" && body["url"]) ||
         null;
       const normalized = normalizeBackupMediaUrl(raw, validateUrl);
-      if (normalized) {
+      if (normalized && !isKnownOfflineBackupMediaUrl(normalized)) {
         return {
           resolvedUrl: normalized,
           quality: typeof body?.["quality"] === "string" ? body["quality"] : "1080p",
@@ -1105,11 +1243,20 @@ export async function resolveSoftwatchBackupPlayUrl(
 
   // 3. Fallback to SoftWatch `/movie/:id` metadata
   const detail = await fetchSoftwatchBackupMovie(cleanId, validateUrl);
-  if (detail?.playingurl) {
+  if (detail?.playingurl && !isKnownOfflineBackupMediaUrl(detail.playingurl)) {
     return {
       resolvedUrl: detail.playingurl,
       quality: detail.quality ?? "1080p",
       sourceEndpoint: "/softwatch/movie/{id}",
+    };
+  }
+
+  // 4. If forceRefresh still couldn't find a newer URL but we have an indexed URL, return it as last resort
+  if (indexHit) {
+    return {
+      resolvedUrl: indexHit.resolvedUrl,
+      quality: indexHit.quality,
+      sourceEndpoint: indexHit.sourceEndpoint,
     };
   }
 
@@ -1167,11 +1314,30 @@ export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
   const pickBestMovie = (candidates: Array<{ id: string; title: string; vj?: string | null; playingurl?: string | null; quality?: string | null }>) => {
     const exact = candidates.filter((c) => normalizeTitleForBackupMatch(c.title) === normTarget);
     if (exact.length === 0) return null;
+    const isHealthy = (c: { playingurl?: string | null }) => {
+      const normalized = normalizeBackupMediaUrl(c.playingurl, params.validateUrl);
+      return Boolean(normalized && !isKnownOfflineBackupMediaUrl(normalized));
+    };
+    const isBunnyCdn = (c: { playingurl?: string | null }) => {
+      try {
+        return new URL((c.playingurl ?? "").trim()).hostname.toLowerCase().endsWith(".b-cdn.net");
+      } catch {
+        return false;
+      }
+    };
+    const healthy = exact.filter(isHealthy);
+    const pool = healthy.length > 0 ? healthy : exact;
     if (normTargetVj) {
-      const vjMatch = exact.find((c) => normalizeVjForBackupMatch(c.vj) === normTargetVj);
-      if (vjMatch) return vjMatch;
+      const vjMatches = pool.filter((c) => normalizeVjForBackupMatch(c.vj) === normTargetVj);
+      if (vjMatches.length > 0) {
+        return vjMatches.find(isBunnyCdn) ?? vjMatches[0]!;
+      }
     }
-    return exact.find((c) => Boolean(normalizeBackupMediaUrl(c.playingurl, params.validateUrl))) ?? exact[0]!;
+    return (
+      pool.find(isBunnyCdn) ??
+      pool.find((c) => Boolean(normalizeBackupMediaUrl(c.playingurl, params.validateUrl))) ??
+      pool[0]!
+    );
   };
 
   if (mediaType === "movie") {
