@@ -269,6 +269,7 @@ export const warmStreamSource = createServerFn({ method: "POST" })
       }
 
       // Live MunoWatch catalog lookup when movie/episode is served directly from MunoWatch API (not in Supabase DB)
+      let livePreconnectUrl: string | null = null;
       if (!munowatchId && !munowatchSeriesCode && !HIDE_MUNOWATCH_CATALOG) {
         const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
         const liveRef =
@@ -278,16 +279,43 @@ export const warmStreamSource = createServerFn({ method: "POST" })
                 ...(data.movieSlug ? { movieSlug: data.movieSlug } : {}),
               })
             : await lookupLiveMunowatchStreamRef({ episodeId: data.episodeId });
-        if (liveRef?.playingurl && munoMod.isSafeMunowatchMediaUrl(liveRef.playingurl)) {
-          return {
-            ok: true,
-            preconnectOrigin: yo.extractSafePreconnectOrigin(liveRef.playingurl),
-            isHls: /\.m3u8($|\?)/i.test(liveRef.playingurl),
-          };
-        }
         if (liveRef?.munowatchId) {
           munowatchId = liveRef.munowatchId;
         }
+        if (liveRef?.playingurl && munoMod.isSafeMunowatchMediaUrl(liveRef.playingurl)) {
+          livePreconnectUrl = liveRef.playingurl;
+        }
+      }
+
+      // Dedicated Bunny Stream mirror preconnect fast-path (adaptive HLS on BUNNY_MIRROR_* CDN)
+      if (munowatchId) {
+        const { buildBunnyMirrorPlayback, lookupReadyBunnyMirror } = await import(
+          "./bunny-mirror.server"
+        );
+        const mirror = await lookupReadyBunnyMirror(
+          munowatchId,
+          "movieId" in data ? "movie" : "episode",
+        );
+        if (mirror) {
+          const mirrorPlayback = buildBunnyMirrorPlayback(mirror, {
+            expiresUnixSec: Math.floor(Date.now() / 1000) + 60,
+          });
+          if (mirrorPlayback) {
+            return {
+              ok: true,
+              preconnectOrigin: mirrorPlayback.preconnectOrigin,
+              isHls: mirrorPlayback.isHls,
+            };
+          }
+        }
+      }
+
+      if (livePreconnectUrl) {
+        return {
+          ok: true,
+          preconnectOrigin: yo.extractSafePreconnectOrigin(livePreconnectUrl),
+          isHls: /\.m3u8($|\?)/i.test(livePreconnectUrl),
+        };
       }
 
       // Direct CDN preconnect fast-path (movies.playback_url, media_sources.video_url, or verified movieslinks.txt ID)
@@ -833,6 +861,32 @@ export const getStream = createServerFn({ method: "POST" })
 
     const directPrimaryUrl = directCandidates[0] ?? null;
 
+    // Check dedicated Bunny Stream mirror library (BUNNY_MIRROR_*) for ready adaptive HLS playback
+    let mirrorPlayback: ReturnType<
+      (typeof import("./bunny-mirror.server"))["buildBunnyMirrorPlayback"]
+    > = null;
+    if (!bunnyRef && !hasBunnyCdnFallback && munowatchId) {
+      const { buildBunnyMirrorPlayback, lookupReadyBunnyMirror } = await import(
+        "./bunny-mirror.server"
+      );
+      const readyBunnyMirror = await lookupReadyBunnyMirror(
+        munowatchId,
+        episodeId ? "episode" : "movie",
+      );
+      if (readyBunnyMirror) {
+        const ttlSeconds = premium
+          ? PAID_SIGNED_URL_TTL_SECONDS
+          : Math.max(
+              30,
+              Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+            );
+        mirrorPlayback = buildBunnyMirrorPlayback(readyBunnyMirror, {
+          expiresUnixSec: Math.floor(Date.now() / 1000) + ttlSeconds,
+          resumeSeconds: resumePosition,
+        });
+      }
+    }
+
     if (bunnyRef) {
       provider = "bunny";
       bunnyLibraryId = bunnyRef.libraryId;
@@ -878,6 +932,17 @@ export const getStream = createServerFn({ method: "POST" })
           tokenAuthKey: bunnyCfg.tokenAuthKey,
           expiresUnixSec,
         }) ?? `https://${bunnyCfg.cdnHostname}/${trimmedBunnyId}/playlist.m3u8`;
+    } else if (mirrorPlayback) {
+      provider = "bunny";
+      url = mirrorPlayback.url;
+      embedUrl = mirrorPlayback.embedUrl;
+      fallbackUrl = mirrorPlayback.fallbackUrl;
+      bunnyLibraryId = mirrorPlayback.bunnyLibraryId;
+      bunnyVideoId = mirrorPlayback.bunnyVideoId;
+      cdnDomain = mirrorPlayback.cdnDomain;
+      videoFormat = mirrorPlayback.videoFormat;
+      videoQuality = mirrorPlayback.isHls ? "Auto HLS" : "Bunny Stream";
+      cacheStatus = "hit-l1";
     } else if (directPrimaryUrl) {
       // Stream directly from the authorized CDN (MP4 progressive / HTTP Range / HLS) — zero backend byte proxying
       provider = "direct";

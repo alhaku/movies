@@ -1402,6 +1402,71 @@ export async function getSoftwatchBackupAllSeriesDetails(
   return all.map((s) => mapSoftwatchSeriesToDetail(s, validateUrl));
 }
 
+export type SoftwatchMirrorCatalogEntry = {
+  externalId: string;
+  mediaType: "movie" | "episode";
+  title: string;
+  seriesTitle: string | null;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  vjName: string | null;
+  posterUrl: string | null;
+  releaseYear: string | number | null;
+  sourceUrl: string | null;
+};
+
+/**
+ * Returns a deduplicated list of SoftWatch movies and series episodes for the Admin
+ * Bunny Stream Mirror migration dashboard.
+ */
+export async function getSoftwatchCatalogForMirror(
+  validateUrl: (u: string) => boolean,
+): Promise<SoftwatchMirrorCatalogEntry[]> {
+  const index = await loadSoftwatchIndex({ preferInstantSnapshot: false });
+  if (!index) return [];
+
+  const entries: SoftwatchMirrorCatalogEntry[] = [];
+
+  for (const movie of index.moviesById.values()) {
+    const id = String(movie.id ?? "").trim();
+    if (!id) continue;
+    entries.push({
+      externalId: id,
+      mediaType: "movie",
+      title: (movie.title ?? `Movie #${id}`).trim(),
+      seriesTitle: null,
+      seasonNumber: null,
+      episodeNumber: null,
+      vjName: movie.translator?.trim() || null,
+      posterUrl: movie.poster || movie.backdrop || null,
+      releaseYear: movie.releaseYear ?? null,
+      sourceUrl: normalizeBackupMediaUrl(movie.playingurl ?? movie.videoUrl, validateUrl),
+    });
+  }
+
+  for (const ep of index.episodeById.values()) {
+    const epId = String(ep.id ?? "").trim();
+    if (!epId) continue;
+    const seasonNumber = Math.max(1, Number(ep.seasonNumber ?? 1) || 1);
+    const episodeNumber = Math.max(1, Number(ep.episodeNumber ?? 1) || 1);
+    const seriesTitle = (ep.parentSeries.title ?? "").trim() || null;
+    entries.push({
+      externalId: epId,
+      mediaType: "episode",
+      title: (ep.title ?? seriesTitle ?? `Episode ${episodeNumber}`).trim(),
+      seriesTitle,
+      seasonNumber,
+      episodeNumber,
+      vjName: ep.parentSeries.translator?.trim() || null,
+      posterUrl: ep.thumbnail || ep.parentSeries.poster || ep.parentSeries.backdrop || null,
+      releaseYear: ep.parentSeries.releaseYear ?? null,
+      sourceUrl: normalizeBackupMediaUrl(ep.playingurl ?? ep.videoUrl, validateUrl),
+    });
+  }
+
+  return entries;
+}
+
 /** Test-only reset helper. */
 export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;
