@@ -420,6 +420,14 @@ export default {
         !isDevMode ||
         (typeof process !== "undefined" &&
           process.env["AUTO_BOOT_SYNC_IN_DEV"]?.trim().toLowerCase() === "true");
+      if (!HIDE_ALL_PUBLIC_CATALOG) {
+        // Always ensure automatic Backblaze B2 archiver starts when B2 credentials & auto-enabled are set
+        void import("./lib/softwatch-backblaze.server")
+          .then(({ ensureSoftwatchBackblazeAutoScheduler }) =>
+            ensureSoftwatchBackblazeAutoScheduler(),
+          )
+          .catch(() => {});
+      }
       if (!HIDE_ALL_PUBLIC_CATALOG && allowBootSync) {
         const startSchedulers = () => {
           void Promise.all([
@@ -431,10 +439,6 @@ export default {
             ),
             import("./lib/bunny-mirror.server").then(({ ensureBunnyMirrorAutoScheduler }) =>
               ensureBunnyMirrorAutoScheduler(),
-            ),
-            import("./lib/softwatch-backblaze.server").then(
-              ({ ensureSoftwatchBackblazeAutoScheduler }) =>
-                ensureSoftwatchBackblazeAutoScheduler(),
             ),
           ]).catch(() => {
             catalogSchedulersBootstrapped = false;

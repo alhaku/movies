@@ -6,7 +6,6 @@ import {
   ExternalLink,
   FastForward,
   Loader2,
-  Lock,
   Maximize,
   Maximize2,
   Minimize2,
@@ -15,17 +14,13 @@ import {
   RefreshCw,
   Rewind,
   RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Subtitles,
   Tv,
-  Unlock,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -142,9 +137,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   const [episode, setEpisode] = useState(initialEpisode);
   const [theaterWide, setTheaterWide] = useState(true);
   const [showOptions, setShowOptions] = useState(false);
-  const [showShieldPanel, setShowShieldPanel] = useState(false);
-  const [clicksUnlocked, setClicksUnlocked] = useState(false);
-  const [unlockSecondsLeft, setUnlockSecondsLeft] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [restartedFromZero, setRestartedFromZero] = useState(false);
 
@@ -258,28 +250,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     setStatus("idle");
     setCurrentTime(0);
     setDuration(0);
-    setClicksUnlocked(false);
-    setUnlockSecondsLeft(0);
   }, [embedUrl, reloadNonce]);
-
-  // Auto re-lock Click-Shield 20s after user unlocks direct player clicks
-  useEffect(() => {
-    if (!clicksUnlocked) {
-      setUnlockSecondsLeft(0);
-      return;
-    }
-    setUnlockSecondsLeft(20);
-    const interval = window.setInterval(() => {
-      setUnlockSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setClicksUnlocked(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1_000);
-    return () => window.clearInterval(interval);
-  }, [clicksUnlocked]);
 
   const toggleStageFullscreen = useCallback(async () => {
     const el = containerRef.current;
@@ -626,9 +597,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   const progressPercent =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
-  const clickShieldActive = Boolean(
-    embedUrl && adShield.enabled && adShield.categories.clickShield && !clicksUnlocked,
-  );
+  const clickShieldActive = Boolean(embedUrl && adShield.enabled && adShield.categories.clickShield);
 
   const handleSafePlayToggle = useCallback(
     (fromClickShield = false) => {
@@ -697,33 +666,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
           {/* Toolbar Actions */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowShieldPanel((v) => !v)}
-              data-testid="ad-shield-toggle-btn"
-              className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors",
-                adShield.enabled
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                  : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
-              )}
-            >
-              {adShield.enabled ? (
-                <ShieldCheck className="size-3.5" />
-              ) : (
-                <ShieldAlert className="size-3.5" />
-              )}
-              <span className="whitespace-nowrap">AdBlock Shield</span>
-              {adShield.blockedCount > 0 && (
-                <span
-                  data-testid="ad-shield-count"
-                  className="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
-                >
-                  {adShield.blockedCount}
-                </span>
-              )}
-            </button>
-
             <button
               type="button"
               onClick={() => setShowOptions((v) => !v)}
@@ -849,31 +791,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
             >
               <RotateCcw className="size-3" />
               Restart from 0:00
-            </button>
-          </div>
-        )}
-
-        {/* Built-in Standard AdBlock Shield Control Panel */}
-        {showShieldPanel && <AdBlockerPanel onClose={() => setShowShieldPanel(false)} />}
-
-        {/* Direct-Clicks Unlocked Auto-Relock Warning Strip */}
-        {clicksUnlocked && adShield.enabled && adShield.categories.clickShield && (
-          <div
-            data-testid="click-shield-unlocked-banner"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/50 px-4 py-2 text-xs text-amber-100"
-          >
-            <span className="flex items-center gap-2">
-              <Unlock className="size-3.5 shrink-0 text-amber-400" />
-              Direct player menu clicks unlocked — auto re-locks in{" "}
-              <strong className="font-mono tabular-nums text-white">{unlockSecondsLeft}s</strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => setClicksUnlocked(false)}
-              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500"
-            >
-              <Lock className="size-3" />
-              Re-lock Click-Shield
             </button>
           </div>
         )}
@@ -1160,7 +1077,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     <div className="flex flex-col items-center gap-3 px-4 text-center">
                       <button
                         type="button"
-                        aria-label="Play with Click-Shield"
+                        aria-label="Play video"
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -1169,11 +1086,8 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                         className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                       >
                         <Play className="size-5 fill-current" />
-                        <span>Play Ad-Free</span>
+                        <span>Play</span>
                       </button>
-                      <p className="text-xs font-medium text-white/85">
-                        Click-Shield active · Blocks new-tab ad popups on play
-                      </p>
                     </div>
                   )}
                 </div>
@@ -1279,37 +1193,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {adShield.enabled && adShield.categories.clickShield && (
-                  <button
-                    type="button"
-                    data-testid="click-shield-lock-btn"
-                    onClick={() => setClicksUnlocked((u) => !u)}
-                    title={
-                      clicksUnlocked
-                        ? "Re-lock Click-Shield to block new-tab ad clicks"
-                        : "Temporarily unlock clicks to use VidSrc's inner server or caption menu"
-                    }
-                    className={cn(
-                      "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition",
-                      clicksUnlocked
-                        ? "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
-                        : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25",
-                    )}
-                  >
-                    {clicksUnlocked ? (
-                      <>
-                        <Unlock className="size-3.5" />
-                        <span>Re-lock Shield</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="size-3.5" />
-                        <span>Click-Shield On</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
                 <span
                   data-testid="vidsrc-time-display"
                   className="font-mono text-xs tabular-nums text-white/75"

@@ -320,9 +320,9 @@ describe("TheaterPlayer (inline VidSrc theater player)", () => {
       "https://vidsrc.sh",
     );
 
-    // Ad Shield panel shows honest Same-Origin Policy disclosure
-    fireEvent.click(screen.getByTestId("ad-shield-toggle-btn"));
-    expect(screen.getByTestId("ad-shield-panel").textContent).toContain("Same-Origin Policy");
+    // Ad-blocker settings controls are hidden from regular users (managed only in Admin)
+    expect(screen.queryByTestId("ad-shield-toggle-btn")).toBeNull();
+    expect(screen.queryByTestId("ad-shield-panel")).toBeNull();
 
     // Escape closes TheaterPlayer
     fireEvent.keyDown(window, { key: "Escape" });

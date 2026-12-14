@@ -741,6 +741,7 @@ const MAINTENANCE_EXEMPT_PREFIXES = [
   "/admin",
   "/api/auth",
   "/api/maintenance/",
+  "/api/public/ad-blocker-config",
   "/api/public/marzpay/webhook",
   "/_serverFn",
 ];
@@ -758,9 +759,12 @@ export function isMaintenanceExemptPath(pathname: string): boolean {
 const MAINTENANCE_EXEMPT_SERVER_FNS = new Set([
   "getPublicSupabaseRuntimeConfig",
   "getPublicMaintenanceStatusFn",
+  "getPublicAdBlockerConfigFn",
   "verifyAdminSessionFn",
   "getAdminMaintenanceSettingsFn",
   "updateAdminMaintenanceSettingsFn",
+  "getAdminAdBlockerConfigFn",
+  "updateAdminAdBlockerConfigFn",
   "registerOrVerifyDeviceFn",
   "verifyDeviceSessionFn",
   "getAdminSecurityEventsFn",

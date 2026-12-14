@@ -3,8 +3,6 @@
 
 import { useSyncExternalStore } from "react";
 
-const SHIELD_STORAGE_KEY_LEGACY = "ms_vidsrc_ad_shield_enabled_v1";
-const SHIELD_CONFIG_STORAGE_KEY = "ms_adblock_shield_config_v2";
 const MAX_RECENT_EVENTS = 40;
 
 export type AdBlockCategory = "ads" | "popups" | "trackers" | "clickShield" | "cosmetic";
@@ -88,75 +86,17 @@ export function normalizeDomainRule(raw: string): string | null {
   return candidate;
 }
 
-function readInitialConfig(): PersistedAdShieldConfig {
-  const fallback: PersistedAdShieldConfig = {
+function createDefaultConfig(): PersistedAdShieldConfig {
+  return {
     enabled: true,
     protectionLevel: "strict",
     categories: { ...DEFAULT_CATEGORIES },
     customBlockedDomains: [],
     customAllowedDomains: [],
   };
-
-  if (typeof window === "undefined") return fallback;
-
-  try {
-    const rawV2 = window.localStorage.getItem(SHIELD_CONFIG_STORAGE_KEY);
-    if (rawV2) {
-      const parsed = JSON.parse(rawV2) as Partial<PersistedAdShieldConfig>;
-      return {
-        enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : true,
-        protectionLevel: parsed.protectionLevel === "standard" ? "standard" : "strict",
-        categories: {
-          ads: parsed.categories?.ads !== false,
-          popups: parsed.categories?.popups !== false,
-          trackers: parsed.categories?.trackers !== false,
-          clickShield: parsed.categories?.clickShield !== false,
-          cosmetic: parsed.categories?.cosmetic !== false,
-        },
-        customBlockedDomains: Array.isArray(parsed.customBlockedDomains)
-          ? parsed.customBlockedDomains
-              .map((d) => (typeof d === "string" ? normalizeDomainRule(d) : null))
-              .filter((d): d is string => Boolean(d))
-              .slice(0, 100)
-          : [],
-        customAllowedDomains: Array.isArray(parsed.customAllowedDomains)
-          ? parsed.customAllowedDomains
-              .map((d) => (typeof d === "string" ? normalizeDomainRule(d) : null))
-              .filter((d): d is string => Boolean(d))
-              .slice(0, 100)
-          : [],
-      };
-    }
-
-    const legacy = window.localStorage.getItem(SHIELD_STORAGE_KEY_LEGACY);
-    if (legacy === "false") {
-      return { ...fallback, enabled: false };
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-
-  return fallback;
 }
 
-function persistConfig(snap: AdShieldSnapshot): void {
-  if (typeof window === "undefined") return;
-  try {
-    const payload: PersistedAdShieldConfig = {
-      enabled: snap.enabled,
-      protectionLevel: snap.protectionLevel,
-      categories: { ...snap.categories },
-      customBlockedDomains: [...snap.customBlockedDomains],
-      customAllowedDomains: [...snap.customAllowedDomains],
-    };
-    window.localStorage.setItem(SHIELD_CONFIG_STORAGE_KEY, JSON.stringify(payload));
-    window.localStorage.setItem(SHIELD_STORAGE_KEY_LEGACY, String(snap.enabled));
-  } catch {
-    // Ignore storage write errors
-  }
-}
-
-const initialConfig = readInitialConfig();
+const initialConfig = createDefaultConfig();
 
 let snapshot: AdShieldSnapshot = {
   enabled: initialConfig.enabled,
@@ -193,10 +133,51 @@ export function subscribeAdShield(listener: () => void): () => void {
   };
 }
 
+/** Applies the server-persisted admin AdBlocker policy globally for all users. */
+export function applyAdminAdShieldConfig(input: Partial<PersistedAdShieldConfig>): void {
+  const nextBlocked = Array.isArray(input.customBlockedDomains)
+    ? input.customBlockedDomains
+        .map((d) => (typeof d === "string" ? normalizeDomainRule(d) : null))
+        .filter((d): d is string => Boolean(d))
+        .slice(0, 100)
+    : [...snapshot.customBlockedDomains];
+  const blockedSet = new Set(nextBlocked);
+  const nextAllowed = Array.isArray(input.customAllowedDomains)
+    ? input.customAllowedDomains
+        .map((d) => (typeof d === "string" ? normalizeDomainRule(d) : null))
+        .filter((d): d is string => Boolean(d) && !blockedSet.has(d))
+        .slice(0, 100)
+    : [...snapshot.customAllowedDomains];
+
+  const nextEnabled = typeof input.enabled === "boolean" ? input.enabled : snapshot.enabled;
+  const nextLevel: AdBlockProtectionLevel =
+    input.protectionLevel === "standard"
+      ? "standard"
+      : input.protectionLevel === "strict"
+        ? "strict"
+        : snapshot.protectionLevel;
+  const nextCategories: AdBlockCategoryConfig = {
+    ads: input.categories?.ads ?? snapshot.categories.ads,
+    popups: input.categories?.popups ?? snapshot.categories.popups,
+    trackers: input.categories?.trackers ?? snapshot.categories.trackers,
+    clickShield: input.categories?.clickShield ?? snapshot.categories.clickShield,
+    cosmetic: input.categories?.cosmetic ?? snapshot.categories.cosmetic,
+  };
+
+  snapshot = {
+    ...snapshot,
+    enabled: nextEnabled,
+    protectionLevel: nextLevel,
+    categories: nextCategories,
+    customBlockedDomains: nextBlocked,
+    customAllowedDomains: nextAllowed,
+  };
+  emitChange();
+}
+
 export function setAdShieldEnabled(enabled: boolean): void {
   if (snapshot.enabled === enabled) return;
   snapshot = { ...snapshot, enabled };
-  persistConfig(snapshot);
   emitChange();
 }
 
@@ -210,7 +191,6 @@ export function setAdShieldProtectionLevel(protectionLevel: AdBlockProtectionLev
         ? { ads: true, popups: true, trackers: true, clickShield: true, cosmetic: true }
         : snapshot.categories,
   };
-  persistConfig(snapshot);
   emitChange();
 }
 
@@ -223,7 +203,6 @@ export function setAdShieldCategory(category: AdBlockCategory, enabled: boolean)
       [category]: enabled,
     },
   };
-  persistConfig(snapshot);
   emitChange();
 }
 
@@ -294,7 +273,6 @@ export function addCustomBlockedDomain(rawDomain: string): boolean {
     customBlockedDomains: [normalized, ...snapshot.customBlockedDomains].slice(0, 100),
     customAllowedDomains: snapshot.customAllowedDomains.filter((d) => d !== normalized),
   };
-  persistConfig(snapshot);
   emitChange();
   return true;
 }
@@ -303,7 +281,6 @@ export function removeCustomBlockedDomain(domain: string): void {
   const next = snapshot.customBlockedDomains.filter((d) => d !== domain);
   if (next.length === snapshot.customBlockedDomains.length) return;
   snapshot = { ...snapshot, customBlockedDomains: next };
-  persistConfig(snapshot);
   emitChange();
 }
 
@@ -317,7 +294,6 @@ export function addCustomAllowedDomain(rawDomain: string): boolean {
     customAllowedDomains: [normalized, ...snapshot.customAllowedDomains].slice(0, 100),
     customBlockedDomains: snapshot.customBlockedDomains.filter((d) => d !== normalized),
   };
-  persistConfig(snapshot);
   emitChange();
   return true;
 }
@@ -326,7 +302,6 @@ export function removeCustomAllowedDomain(domain: string): void {
   const next = snapshot.customAllowedDomains.filter((d) => d !== domain);
   if (next.length === snapshot.customAllowedDomains.length) return;
   snapshot = { ...snapshot, customAllowedDomains: next };
-  persistConfig(snapshot);
   emitChange();
 }
 

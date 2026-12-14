@@ -6,8 +6,6 @@ import type {
   SoftwatchB2MediaType,
   SoftwatchB2MirrorStatus,
   SoftwatchBackblazeAutoStatus,
-  SoftwatchBackblazeAutoTickResult,
-  SoftwatchBackblazeImportItemResult,
   SoftwatchBackblazeMirrorRecord,
 } from "./softwatch-backblaze.server";
 
@@ -70,6 +68,8 @@ export type SoftwatchBackblazeDashboardResponse = {
     autoEnabled: boolean;
     intervalSeconds: number;
     maxBatch: number;
+    concurrentMovies: number;
+    partConcurrency: number;
   };
   autoStatus: SoftwatchBackblazeAutoStatus;
   stats: {
@@ -103,7 +103,7 @@ async function assertAdmin(ctx: AdminCheckContext) {
   return requireAdminAccess(ctx);
 }
 
-/** Admin: read live status and paginated catalog for SoftWatch -> Backblaze B2 pipeline. */
+/** Admin: read-only monitor of automatic SoftWatch -> Backblaze B2 backup progress (zero manual uploads). */
 export const getSoftwatchBackblazeDashboardFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) =>
@@ -292,6 +292,8 @@ export const getSoftwatchBackblazeDashboardFn = createServerFn({ method: "POST" 
         autoEnabled: cfg.autoEnabled,
         intervalSeconds: cfg.intervalSeconds,
         maxBatch: cfg.maxBatch,
+        concurrentMovies: cfg.concurrentMovies,
+        partConcurrency: cfg.partConcurrency,
       },
       autoStatus: getSoftwatchBackblazeAutoStatus(),
       stats: {
@@ -323,90 +325,4 @@ export const testSoftwatchBackblazeConnectionFn = createServerFn({ method: "POST
     await assertAdmin(context);
     const { testSoftwatchBackblazeConnection } = await import("./softwatch-backblaze.server");
     return testSoftwatchBackblazeConnection();
-  });
-
-/** Admin: trigger an immediate automatic SoftWatch -> Backblaze B2 batch import. */
-export const runSoftwatchBackblazeBatchFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
-        maxBatch: z.number().int().min(1).max(10).optional(),
-        includeEpisodes: z.boolean().optional(),
-        retryFailed: z.boolean().optional(),
-      })
-      .parse(d ?? {}),
-  )
-  .handler(async ({ data, context }): Promise<SoftwatchBackblazeAutoTickResult> => {
-    await assertAdmin(context);
-    const { runSoftwatchBackblazeAutoTick } = await import("./softwatch-backblaze.server");
-    return runSoftwatchBackblazeAutoTick({
-      trigger: "manual",
-      ...(data.maxBatch !== undefined ? { maxBatch: data.maxBatch } : {}),
-      ...(data.includeEpisodes !== undefined ? { includeEpisodes: data.includeEpisodes } : {}),
-      ...(data.retryFailed !== undefined ? { retryFailed: data.retryFailed } : {}),
-    });
-  });
-
-/** Admin: import or retry a specific SoftWatch movie/episode into Backblaze B2 immediately. */
-export const importSingleSoftwatchToBackblazeFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d: unknown) =>
-    z
-      .object({
-        externalId: z.string().trim().min(1).max(120),
-        mediaType: z.enum(["movie", "episode"]),
-        forceReimport: z.boolean().default(false),
-      })
-      .parse(d),
-  )
-  .handler(async ({ data, context }): Promise<SoftwatchBackblazeImportItemResult> => {
-    await assertAdmin(context);
-    const [
-      {
-        importSoftwatchItemToBackblaze,
-        isSafeSoftwatchMediaUrl,
-        syncSoftwatchBackblazeCatalogIndex,
-      },
-      { getSoftwatchCatalogForMirror },
-    ] = await Promise.all([
-      import("./softwatch-backblaze.server"),
-      import("./softwatch-backup.server"),
-    ]);
-
-    const catalog = await getSoftwatchCatalogForMirror(isSafeSoftwatchMediaUrl);
-    const entry = catalog.find(
-      (item) => item.externalId === data.externalId && item.mediaType === data.mediaType,
-    );
-    if (!entry) {
-      return {
-        ok: false,
-        action: "failed",
-        externalId: data.externalId,
-        mediaType: data.mediaType,
-        title: data.externalId,
-        videoKey: null,
-        metadataKey: null,
-        bytesUploaded: 0,
-        error: "Title not found in SoftWatch catalog.",
-      };
-    }
-
-    const result = await importSoftwatchItemToBackblaze({
-      entry,
-      forceReimport: data.forceReimport,
-    });
-    if (result.ok && (result.action === "imported" || result.action === "adopted")) {
-      await syncSoftwatchBackblazeCatalogIndex().catch(() => {});
-    }
-    return result;
-  });
-
-/** Admin: regenerate and publish `{prefix}/catalog/index.json` in Backblaze B2. */
-export const syncSoftwatchBackblazeIndexFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    await assertAdmin(context);
-    const { syncSoftwatchBackblazeCatalogIndex } = await import("./softwatch-backblaze.server");
-    return syncSoftwatchBackblazeCatalogIndex();
   });

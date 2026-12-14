@@ -890,6 +890,7 @@ export function signBackblazeS3Request(params: {
   body?: Uint8Array | string;
   contentType?: string;
   cacheControl?: string;
+  unsignedPayload?: boolean;
   now?: Date;
 }): {
   url: string;
@@ -919,7 +920,7 @@ export function signBackblazeS3Request(params: {
       : typeof params.body === "string"
         ? Buffer.from(params.body, "utf8")
         : params.body;
-  const payloadHash = sha256Hex(payloadBytes);
+  const payloadHash = params.unsignedPayload ? "UNSIGNED-PAYLOAD" : sha256Hex(payloadBytes);
 
   const canonicalHeadersMap: Record<string, string> = {
     host: hostHeader,
@@ -1285,7 +1286,9 @@ export async function testBackblazeB2Connection(
 // Presigned GET URLs & Streaming Multipart Uploads (Full-Length Movie Files)
 // ---------------------------------------------------------------------------
 
-const DEFAULT_MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB (above B2/S3 5 MiB min part size)
+const DEFAULT_MULTIPART_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB parts (fewer HTTP round-trips, high throughput)
+const DEFAULT_MULTIPART_CONCURRENCY = 6; // 6 parallel part uploads per file
+const DEFAULT_MULTIPART_PART_RETRIES = 2;
 const DEFAULT_MAX_STREAM_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB safety cap per video
 const MULTIPART_PART_TIMEOUT_MS = 120_000;
 
@@ -1440,6 +1443,77 @@ export type BackblazeStreamUploadResult = {
   multipart: boolean;
 };
 
+function isRetryablePartStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Pipelines reading fixed-size chunks from `restIterator` concurrently with uploading up to
+ * `concurrency` parts simultaneously so neither the download socket nor Backblaze sits idle.
+ */
+async function runPipelinedPartUploads(params: {
+  firstPart: Uint8Array;
+  secondPart: Uint8Array;
+  restIterator: AsyncGenerator<Uint8Array>;
+  concurrency: number;
+  uploadPart: (partNumber: number, partBytes: Uint8Array) => Promise<void>;
+}): Promise<number> {
+  const maxInFlight = Math.max(1, Math.min(12, Math.floor(params.concurrency)));
+  const active = new Set<Promise<void>>();
+  let firstError: unknown = null;
+  let totalParts = 0;
+
+  const schedule = async (partNumber: number, partBytes: Uint8Array) => {
+    if (firstError) return;
+    while (active.size >= maxInFlight) {
+      await Promise.race(active).catch(() => {});
+      if (firstError) return;
+    }
+    totalParts = Math.max(totalParts, partNumber);
+    const task = params
+      .uploadPart(partNumber, partBytes)
+      .catch((err) => {
+        if (!firstError) firstError = err;
+      })
+      .finally(() => {
+        active.delete(task);
+      });
+    active.add(task);
+  };
+
+  await schedule(1, params.firstPart);
+  await schedule(2, params.secondPart);
+
+  let partNum = 3;
+  try {
+    for await (const nextPart of params.restIterator) {
+      if (firstError) break;
+      if (partNum > 10_000) {
+        firstError = new Error("Backblaze multipart upload exceeded 10,000 parts limit.");
+        break;
+      }
+      await schedule(partNum, nextPart);
+      partNum += 1;
+    }
+  } catch (err) {
+    if (!firstError) firstError = err;
+  }
+
+  // Wait for all in-flight uploads to finish cleanly before completing or aborting
+  if (active.size > 0) {
+    await Promise.allSettled([...active]);
+  }
+
+  if (firstError) {
+    throw firstError;
+  }
+  return totalParts;
+}
+
 async function uploadS3MultipartFromParts(params: {
   config: BackblazeB2Config;
   cleanKey: string;
@@ -1449,6 +1523,8 @@ async function uploadS3MultipartFromParts(params: {
   secondPart: Uint8Array;
   restIterator: AsyncGenerator<Uint8Array>;
   expectedTotalBytes?: number | null;
+  concurrency: number;
+  maxPartRetries: number;
   onProgress?: (bytesUploaded: number, totalBytes: number | null) => void;
   fetchImpl: typeof fetch;
 }): Promise<BackblazeStreamUploadResult> {
@@ -1487,48 +1563,72 @@ async function uploadS3MultipartFromParts(params: {
   let bytesUploaded = 0;
 
   const uploadSinglePart = async (partNumber: number, partBytes: Uint8Array) => {
-    const partSigned = signBackblazeS3Request({
-      config,
-      method: "PUT",
-      objectKey: cleanKey,
-      queryParams: {
-        partNumber: String(partNumber),
-        uploadId,
-      },
-      body: partBytes,
-    });
-    const partRes = await fetchImpl(partSigned.url, {
-      method: "PUT",
-      headers: partSigned.headers,
-      body: new Uint8Array(partBytes),
-      signal: AbortSignal.timeout(MULTIPART_PART_TIMEOUT_MS),
-    });
-    if (!partRes.ok) {
-      const errText = (await partRes.text().catch(() => "")).slice(0, 260);
-      throw new Error(
-        sanitizeServerError(
-          `Backblaze S3 UploadPart #${partNumber} failed (HTTP ${partRes.status}): ${errText || partRes.statusText}`,
-        ),
-      );
+    const maxAttempts = Math.max(1, params.maxPartRetries + 1);
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const partSigned = signBackblazeS3Request({
+          config,
+          method: "PUT",
+          objectKey: cleanKey,
+          queryParams: {
+            partNumber: String(partNumber),
+            uploadId,
+          },
+          unsignedPayload: true,
+        });
+        const partRes = await fetchImpl(partSigned.url, {
+          method: "PUT",
+          headers: {
+            ...partSigned.headers,
+            "Content-Length": String(partBytes.byteLength),
+          },
+          body: partBytes as unknown as BodyInit,
+          signal: AbortSignal.timeout(MULTIPART_PART_TIMEOUT_MS),
+        });
+        if (!partRes.ok) {
+          const errText = (await partRes.text().catch(() => "")).slice(0, 260);
+          const err = new Error(
+            sanitizeServerError(
+              `Backblaze S3 UploadPart #${partNumber} failed (HTTP ${partRes.status}): ${errText || partRes.statusText}`,
+            ),
+          );
+          if (attempt < maxAttempts && isRetryablePartStatus(partRes.status)) {
+            lastError = err;
+            await sleepMs(150 * attempt);
+            continue;
+          }
+          throw err;
+        }
+        const rawEtag = partRes.headers.get("etag") ?? `"part-${partNumber}"`;
+        completedParts.push({ partNumber, etag: rawEtag });
+        bytesUploaded += partBytes.byteLength;
+        params.onProgress?.(bytesUploaded, params.expectedTotalBytes ?? null);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxAttempts && !(err instanceof Error && /HTTP 4\d\d/.test(err.message))) {
+          await sleepMs(150 * attempt);
+          continue;
+        }
+        throw err;
+      }
     }
-    const rawEtag = partRes.headers.get("etag") ?? `"part-${partNumber}"`;
-    completedParts.push({ partNumber, etag: rawEtag });
-    bytesUploaded += partBytes.byteLength;
-    params.onProgress?.(bytesUploaded, params.expectedTotalBytes ?? null);
+    throw lastError ?? new Error(`Backblaze S3 UploadPart #${partNumber} failed.`);
   };
 
   try {
-    await uploadSinglePart(1, params.firstPart);
-    await uploadSinglePart(2, params.secondPart);
+    await runPipelinedPartUploads({
+      firstPart: params.firstPart,
+      secondPart: params.secondPart,
+      restIterator: params.restIterator,
+      concurrency: params.concurrency,
+      uploadPart: uploadSinglePart,
+    });
 
-    let partNum = 3;
-    for await (const nextPart of params.restIterator) {
-      if (partNum > 10_000) {
-        throw new Error("Backblaze S3 multipart upload exceeded 10,000 parts limit.");
-      }
-      await uploadSinglePart(partNum, nextPart);
-      partNum += 1;
-    }
+    // S3 requires CompleteMultipartUpload parts in strictly ascending PartNumber order
+    completedParts.sort((a, b) => a.partNumber - b.partNumber);
 
     // 3. CompleteMultipartUpload
     const completeBody =
@@ -1608,6 +1708,8 @@ async function uploadNativeB2LargeFileFromParts(params: {
   secondPart: Uint8Array;
   restIterator: AsyncGenerator<Uint8Array>;
   expectedTotalBytes?: number | null;
+  concurrency: number;
+  maxPartRetries: number;
   onProgress?: (bytesUploaded: number, totalBytes: number | null) => void;
   fetchImpl: typeof fetch;
 }): Promise<BackblazeStreamUploadResult> {
@@ -1638,10 +1740,15 @@ async function uploadNativeB2LargeFileFromParts(params: {
     throw new Error("Backblaze B2 b2_start_large_file did not return a fileId.");
   }
 
-  const partSha1Array: string[] = [];
-  let bytesUploaded = 0;
+  // Reusable pool of Native B2 upload-part URLs (Backblaze recommends 1 URL per parallel worker,
+  // reused across multiple parts and replaced only on pod error/503).
+  type NativePartSlot = { uploadUrl: string; authorizationToken: string };
+  const idleSlots: NativePartSlot[] = [];
 
-  const uploadNativePart = async (partNumber: number, partBytes: Uint8Array) => {
+  const acquirePartSlot = async (): Promise<NativePartSlot> => {
+    const reused = idleSlots.pop();
+    if (reused) return reused;
+
     const urlRes = await fetchImpl(`${session.apiUrl}/b2api/v2/b2_get_upload_part_url`, {
       method: "POST",
       headers: {
@@ -1656,40 +1763,82 @@ async function uploadNativeB2LargeFileFromParts(params: {
     }
     const urlJson = (await urlRes.json()) as { uploadUrl?: unknown; authorizationToken?: unknown };
     const uploadUrl = typeof urlJson.uploadUrl === "string" ? urlJson.uploadUrl.trim() : "";
-    const uploadAuth =
+    const authorizationToken =
       typeof urlJson.authorizationToken === "string" ? urlJson.authorizationToken.trim() : "";
-    if (!uploadUrl || !uploadAuth || !normalizeSafeB2Endpoint(uploadUrl)) {
+    if (!uploadUrl || !authorizationToken || !normalizeSafeB2Endpoint(uploadUrl)) {
       throw new Error("Backblaze B2 returned an invalid upload part URL.");
     }
+    return { uploadUrl, authorizationToken };
+  };
 
+  const partSha1ByIndex = new Map<number, string>();
+  let bytesUploaded = 0;
+
+  const uploadNativePart = async (partNumber: number, partBytes: Uint8Array) => {
     const sha1 = crypto.createHash("sha1").update(partBytes).digest("hex");
-    const putRes = await fetchImpl(uploadUrl, {
-      method: "POST",
-      headers: {
-        Authorization: uploadAuth,
-        "X-Bz-Part-Number": String(partNumber),
-        "X-Bz-Content-Sha1": sha1,
-        "Content-Length": String(partBytes.byteLength),
-      },
-      body: new Uint8Array(partBytes),
-      signal: AbortSignal.timeout(MULTIPART_PART_TIMEOUT_MS),
-    });
-    if (!putRes.ok) {
-      throw new Error(`Backblaze B2 b2_upload_part #${partNumber} failed (HTTP ${putRes.status}).`);
+    const maxAttempts = Math.max(1, params.maxPartRetries + 1);
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const slot = await acquirePartSlot();
+      try {
+        const putRes = await fetchImpl(slot.uploadUrl, {
+          method: "POST",
+          headers: {
+            Authorization: slot.authorizationToken,
+            "X-Bz-Part-Number": String(partNumber),
+            "X-Bz-Content-Sha1": sha1,
+            "Content-Length": String(partBytes.byteLength),
+          },
+          body: partBytes as unknown as BodyInit,
+          signal: AbortSignal.timeout(MULTIPART_PART_TIMEOUT_MS),
+        });
+        if (!putRes.ok) {
+          // Discard this upload URL slot so the retry acquires a fresh B2 storage pod
+          const err = new Error(
+            `Backblaze B2 b2_upload_part #${partNumber} failed (HTTP ${putRes.status}).`,
+          );
+          if (attempt < maxAttempts && (putRes.status === 401 || isRetryablePartStatus(putRes.status))) {
+            lastError = err;
+            await sleepMs(150 * attempt);
+            continue;
+          }
+          throw err;
+        }
+        // Return healthy slot to pool for reuse by subsequent parts
+        idleSlots.push(slot);
+        partSha1ByIndex.set(partNumber, sha1);
+        bytesUploaded += partBytes.byteLength;
+        params.onProgress?.(bytesUploaded, params.expectedTotalBytes ?? null);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxAttempts) {
+          await sleepMs(150 * attempt);
+          continue;
+        }
+        throw err;
+      }
     }
-    partSha1Array.push(sha1);
-    bytesUploaded += partBytes.byteLength;
-    params.onProgress?.(bytesUploaded, params.expectedTotalBytes ?? null);
+    throw lastError ?? new Error(`Backblaze B2 b2_upload_part #${partNumber} failed.`);
   };
 
   try {
-    await uploadNativePart(1, params.firstPart);
-    await uploadNativePart(2, params.secondPart);
+    const totalParts = await runPipelinedPartUploads({
+      firstPart: params.firstPart,
+      secondPart: params.secondPart,
+      restIterator: params.restIterator,
+      concurrency: params.concurrency,
+      uploadPart: uploadNativePart,
+    });
 
-    let partNum = 3;
-    for await (const nextPart of params.restIterator) {
-      await uploadNativePart(partNum, nextPart);
-      partNum += 1;
+    const partSha1Array: string[] = [];
+    for (let i = 1; i <= totalParts; i++) {
+      const sha1 = partSha1ByIndex.get(i);
+      if (!sha1) {
+        throw new Error(`Missing SHA-1 checksum for Backblaze part #${i}.`);
+      }
+      partSha1Array.push(sha1);
     }
 
     const finishRes = await fetchImpl(`${session.apiUrl}/b2api/v2/b2_finish_large_file`, {
@@ -1734,10 +1883,10 @@ async function uploadNativeB2LargeFileFromParts(params: {
 
 /**
  * Streams a potentially multi-gigabyte video/media ReadableStream into Backblaze B2
- * using bounded memory chunks (default 8 MiB per part):
+ * using pipelined parallel multipart uploads (default 16 MiB parts, 6 concurrent workers):
  * - Single PUT for objects that fit in 1 part
- * - S3 Multipart Upload (Create -> UploadPart -> Complete, with Abort cleanup) on `s3` transport
- * - Native B2 Large File API (start -> upload_part -> finish, with cancel cleanup) on `native-b2`
+ * - S3 Multipart Upload (Create -> parallel UploadPart -> sorted Complete, with Abort cleanup) on `s3`
+ * - Native B2 Large File API (start -> pooled reusable upload-part URLs -> finish) on `native-b2`
  */
 export async function uploadBackblazeStream(params: {
   config: BackblazeB2Config;
@@ -1747,6 +1896,8 @@ export async function uploadBackblazeStream(params: {
   cacheControl?: string;
   expectedTotalBytes?: number | null;
   partSizeBytes?: number;
+  partConcurrency?: number;
+  maxPartRetries?: number;
   maxBytes?: number;
   onProgress?: (bytesUploaded: number, totalBytes: number | null) => void;
   fetchImpl?: typeof fetch;
@@ -1758,6 +1909,8 @@ export async function uploadBackblazeStream(params: {
 
   const activeFetch = params.fetchImpl ?? fetch;
   const partSizeBytes = Math.max(1024, Math.floor(params.partSizeBytes ?? DEFAULT_MULTIPART_CHUNK_BYTES));
+  const concurrency = Math.max(1, Math.min(12, Math.floor(params.partConcurrency ?? DEFAULT_MULTIPART_CONCURRENCY)));
+  const maxPartRetries = Math.max(0, Math.min(5, Math.floor(params.maxPartRetries ?? DEFAULT_MULTIPART_PART_RETRIES)));
   const maxBytes = Math.max(partSizeBytes, Math.floor(params.maxBytes ?? DEFAULT_MAX_STREAM_UPLOAD_BYTES));
 
   const iterator = iterateFixedSizeParts(params.stream, partSizeBytes, maxBytes);
@@ -1799,6 +1952,8 @@ export async function uploadBackblazeStream(params: {
       secondPart: secondStep.value,
       restIterator: iterator,
       expectedTotalBytes: params.expectedTotalBytes,
+      concurrency,
+      maxPartRetries,
       onProgress: params.onProgress,
       fetchImpl: activeFetch,
     });
@@ -1813,6 +1968,8 @@ export async function uploadBackblazeStream(params: {
     secondPart: secondStep.value,
     restIterator: iterator,
     expectedTotalBytes: params.expectedTotalBytes,
+    concurrency,
+    maxPartRetries,
     onProgress: params.onProgress,
     fetchImpl: activeFetch,
   });

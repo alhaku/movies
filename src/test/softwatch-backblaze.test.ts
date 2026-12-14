@@ -11,6 +11,7 @@ import {
   isSafeSoftwatchMediaUrl,
   lookupReadySoftwatchBackblazeMirror,
   resetSoftwatchBackblazeForTests,
+  runSoftwatchBackblazeAutoTick,
   syncSoftwatchBackblazeCatalogIndex,
 } from "@/lib/softwatch-backblaze.server";
 import type { SoftwatchMirrorCatalogEntry } from "@/lib/softwatch-backup.server";
@@ -175,6 +176,7 @@ describe("Backblaze B2 Streaming Multipart & Presigned GET", () => {
         stream: makeChunkedStream(chunks),
         contentType: "video/mp4",
         partSizeBytes: 2048,
+        maxPartRetries: 0,
         fetchImpl: mockFetch,
       }),
     ).rejects.toThrow(/UploadPart #2 failed/i);
@@ -184,8 +186,90 @@ describe("Backblaze B2 Streaming Multipart & Presigned GET", () => {
     );
   });
 
-  it("supports Native B2 Large File API multipart uploads for master keys", async () => {
+  it("uploads S3 multipart parts in parallel with UNSIGNED-PAYLOAD, retries transient 503, and sorts ETags", async () => {
+    let inFlightPuts = 0;
+    let peakInFlightPuts = 0;
+    let part2Attempts = 0;
+    let completedXml = "";
+    const seenPayloadHashes: string[] = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (method === "POST" && url.includes("uploads=")) {
+        return new Response(
+          `<InitiateMultipartUploadResult><UploadId>par-1</UploadId></InitiateMultipartUploadResult>`,
+          { status: 200 },
+        );
+      }
+      if (method === "PUT" && url.includes("uploadId=par-1")) {
+        const headers = new Headers(init?.headers);
+        seenPayloadHashes.push(headers.get("x-amz-content-sha256") ?? "");
+        const partNum = Number(new URL(url).searchParams.get("partNumber"));
+        inFlightPuts += 1;
+        peakInFlightPuts = Math.max(peakInFlightPuts, inFlightPuts);
+        // Deliberately delay earlier parts so later parts finish out of order
+        const delayMs = partNum === 1 ? 35 : partNum === 2 ? 25 : 5;
+        await new Promise((r) => setTimeout(r, delayMs));
+        inFlightPuts -= 1;
+
+        if (partNum === 2 && part2Attempts === 0) {
+          part2Attempts += 1;
+          return new Response("Temporary busy", { status: 503 });
+        }
+        return new Response(null, { status: 200, headers: { etag: `"etag-p${partNum}"` } });
+      }
+      if (method === "POST" && url.includes("uploadId=par-1")) {
+        completedXml = typeof init?.body === "string" ? init.body : "";
+        return new Response(
+          `<CompleteMultipartUploadResult><ETag>"par-final"</ETag></CompleteMultipartUploadResult>`,
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    };
+
+    const chunks = [
+      new Uint8Array(2048).fill(1),
+      new Uint8Array(2048).fill(2),
+      new Uint8Array(2048).fill(3),
+      new Uint8Array(2048).fill(4),
+    ];
+
+    const result = await uploadBackblazeStream({
+      config: TEST_S3_CONFIG,
+      objectKey: "softwatch/movies/parallel-test/video.mp4",
+      stream: makeChunkedStream(chunks),
+      contentType: "video/mp4",
+      partSizeBytes: 2048,
+      partConcurrency: 4,
+      maxPartRetries: 2,
+      fetchImpl: mockFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.partsUploaded).toBe(4);
+    expect(result.bytesUploaded).toBe(8192);
+    expect(peakInFlightPuts).toBeGreaterThan(1);
+    expect(part2Attempts).toBe(1);
+    expect(seenPayloadHashes.every((h) => h === "UNSIGNED-PAYLOAD")).toBe(true);
+
+    const p1Idx = completedXml.indexOf("<PartNumber>1</PartNumber>");
+    const p2Idx = completedXml.indexOf("<PartNumber>2</PartNumber>");
+    const p3Idx = completedXml.indexOf("<PartNumber>3</PartNumber>");
+    const p4Idx = completedXml.indexOf("<PartNumber>4</PartNumber>");
+    expect(p1Idx).toBeGreaterThan(-1);
+    expect(p1Idx).toBeLessThan(p2Idx);
+    expect(p2Idx).toBeLessThan(p3Idx);
+    expect(p3Idx).toBeLessThan(p4Idx);
+  });
+
+  it("supports Native B2 Large File API parallel uploads with upload-part URL reuse", async () => {
     let finishPayload: { fileId?: string; partSha1Array?: string[] } | null = null;
+    let getUploadPartUrlCalls = 0;
+    const uploadedPartsBySha = new Map<number, string>();
+
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("b2_authorize_account")) {
@@ -204,16 +288,22 @@ describe("Backblaze B2 Streaming Multipart & Presigned GET", () => {
         return new Response(JSON.stringify({ fileId: "4_zlarge_123" }), { status: 200 });
       }
       if (url.includes("b2_get_upload_part_url")) {
+        getUploadPartUrlCalls += 1;
         return new Response(
           JSON.stringify({
-            uploadUrl: "https://pod-004.backblazeb2.com/b2api/v2/b2_upload_part/4_zlarge_123",
-            authorizationToken: "part-tok",
+            uploadUrl: `https://pod-004.backblazeb2.com/b2api/v2/b2_upload_part/slot-${getUploadPartUrlCalls}`,
+            authorizationToken: `part-tok-${getUploadPartUrlCalls}`,
           }),
           { status: 200 },
         );
       }
       if (url.includes("b2_upload_part")) {
-        return new Response(JSON.stringify({ partNumber: 1 }), { status: 200 });
+        const headers = new Headers(init?.headers);
+        const partNumber = Number(headers.get("X-Bz-Part-Number"));
+        const sha1 = headers.get("X-Bz-Content-Sha1") ?? "";
+        uploadedPartsBySha.set(partNumber, sha1);
+        await new Promise((r) => setTimeout(r, partNumber === 1 ? 20 : 4));
+        return new Response(JSON.stringify({ partNumber }), { status: 200 });
       }
       if (url.includes("b2_finish_large_file")) {
         finishPayload = JSON.parse(String(init?.body ?? "{}")) as {
@@ -228,18 +318,30 @@ describe("Backblaze B2 Streaming Multipart & Presigned GET", () => {
     const result = await uploadBackblazeStream({
       config: TEST_NATIVE_CONFIG,
       objectKey: "softwatch/movies/native-test/video.mp4",
-      stream: makeChunkedStream([new Uint8Array(2048).fill(9), new Uint8Array(1024).fill(8)]),
+      stream: makeChunkedStream([
+        new Uint8Array(2048).fill(1),
+        new Uint8Array(2048).fill(2),
+        new Uint8Array(2048).fill(3),
+        new Uint8Array(1024).fill(4),
+      ]),
       contentType: "video/mp4",
       partSizeBytes: 2048,
+      partConcurrency: 2,
       fetchImpl: mockFetch,
     });
 
     expect(result.ok).toBe(true);
     expect(result.multipart).toBe(true);
-    expect(result.partsUploaded).toBe(2);
-    expect(result.bytesUploaded).toBe(3072);
+    expect(result.partsUploaded).toBe(4);
+    expect(result.bytesUploaded).toBe(7168);
+    expect(getUploadPartUrlCalls).toBeLessThanOrEqual(2);
     expect(finishPayload?.fileId).toBe("4_zlarge_123");
-    expect(finishPayload?.partSha1Array).toHaveLength(2);
+    expect(finishPayload?.partSha1Array).toEqual([
+      uploadedPartsBySha.get(1),
+      uploadedPartsBySha.get(2),
+      uploadedPartsBySha.get(3),
+      uploadedPartsBySha.get(4),
+    ]);
   });
 
   it("generates AWS SigV4 presigned GET URLs without leaking the applicationKey", () => {
@@ -434,7 +536,7 @@ describe("SoftWatch -> Backblaze B2 Full Movie Pipeline & Security", () => {
     // Playback resolver should return a signed SigV4 URL for private bucket
     const readyRecord = await lookupReadySoftwatchBackblazeMirror("42", "movie");
     expect(readyRecord).not.toBeNull();
-    const playback = buildSoftwatchBackblazePlayback(readyRecord!, {
+    const playback = await buildSoftwatchBackblazePlayback(readyRecord!, {
       config: TEST_S3_CONFIG,
       expiresInSeconds: 900,
     });
@@ -442,6 +544,25 @@ describe("SoftWatch -> Backblaze B2 Full Movie Pipeline & Security", () => {
     expect(playback?.signed).toBe(true);
     expect(playback?.videoFormat).toBe("mp4");
     expect(playback?.url).toContain("X-Amz-Signature=");
+  });
+
+  it("skips auto-tick cleanly when Backblaze credentials are not configured instead of failing items", async () => {
+    const prevKey = process.env["B2_KEY_ID"];
+    const prevApp = process.env["B2_APPLICATION_KEY"];
+    const prevBucket = process.env["B2_BUCKET_NAME"];
+    delete process.env["B2_KEY_ID"];
+    delete process.env["B2_APPLICATION_KEY"];
+    delete process.env["B2_BUCKET_NAME"];
+    try {
+      const tick = await runSoftwatchBackblazeAutoTick({ trigger: "scheduled" });
+      expect(tick.ok).toBe(false);
+      expect(tick.failedCount).toBe(0);
+      expect(tick.skippedReason).toMatch(/not configured/i);
+    } finally {
+      if (prevKey !== undefined) process.env["B2_KEY_ID"] = prevKey;
+      if (prevApp !== undefined) process.env["B2_APPLICATION_KEY"] = prevApp;
+      if (prevBucket !== undefined) process.env["B2_BUCKET_NAME"] = prevBucket;
+    }
   });
 
   it("blocks upstream HTTP redirects targeting private metadata hosts", async () => {

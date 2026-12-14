@@ -101,6 +101,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
 const NAV = [
   { to: "/admin", label: "Overview", icon: BarChart3, exact: true },
   { to: "/admin/maintenance", label: "Maintenance Mode", icon: Wrench },
+  { to: "/admin/ad-blocker", label: "Ad Blocker", icon: ShieldCheck },
   { to: "/admin/security", label: "Security Events", icon: ShieldAlert },
   { to: "/admin/performance", label: "Web Vitals", icon: Gauge },
   { to: "/admin/movies", label: "Movies", icon: Clapperboard },

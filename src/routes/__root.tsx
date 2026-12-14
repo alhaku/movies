@@ -25,6 +25,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { isCatalogueSelectionExemptPath } from "@/lib/content-preference";
 import {
+  applyAdminAdShieldConfig,
   incrementAdShieldBlockedCount,
   recordAdShieldBlock,
   useAdShieldState,
@@ -413,6 +414,61 @@ function MaintenanceWatcher({ pathname }: { pathname: string }) {
 
 function SiteAdBlockerHost() {
   const { enabled } = useAdShieldState();
+
+  useEffect(() => {
+    let active = true;
+    const syncGlobalPolicy = async () => {
+      try {
+        const res = await fetch("/api/public/ad-blocker-config", { cache: "no-store" });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          enabled?: boolean;
+          protectionLevel?: "strict" | "standard";
+          categories?: {
+            ads?: boolean;
+            popups?: boolean;
+            trackers?: boolean;
+            clickShield?: boolean;
+            cosmetic?: boolean;
+          };
+          customBlockedDomains?: string[];
+          customAllowedDomains?: string[];
+        };
+        if (active && data && typeof data === "object") {
+          applyAdminAdShieldConfig({
+            enabled: typeof data.enabled === "boolean" ? data.enabled : true,
+            protectionLevel: data.protectionLevel === "standard" ? "standard" : "strict",
+            categories: {
+              ads: data.categories?.ads !== false,
+              popups: data.categories?.popups !== false,
+              trackers: data.categories?.trackers !== false,
+              clickShield: data.categories?.clickShield !== false,
+              cosmetic: data.categories?.cosmetic !== false,
+            },
+            customBlockedDomains: Array.isArray(data.customBlockedDomains)
+              ? data.customBlockedDomains
+              : [],
+            customAllowedDomains: Array.isArray(data.customAllowedDomains)
+              ? data.customAllowedDomains
+              : [],
+          });
+        }
+      } catch {
+        // Keep current policy on transient network error
+      }
+    };
+
+    void syncGlobalPolicy();
+    const interval = window.setInterval(() => void syncGlobalPolicy(), 60_000);
+    const onFocus = () => void syncGlobalPolicy();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;

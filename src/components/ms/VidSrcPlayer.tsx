@@ -6,21 +6,16 @@ import {
   ChevronRight,
   ExternalLink,
   FastForward,
-  Lock,
   Maximize,
   Minimize,
   Pause,
   Play,
   RefreshCw,
   Rewind,
-  ShieldAlert,
-  ShieldCheck,
-  Unlock,
   Volume2,
   VolumeX,
   WifiOff,
 } from "lucide-react";
-import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import type { PreviewBeatAction } from "@/components/ms/VideoPlayer";
 import { supabase } from "@/integrations/supabase/client";
@@ -149,9 +144,6 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [showShieldPanel, setShowShieldPanel] = useState(false);
-  const [clicksUnlocked, setClicksUnlocked] = useState(false);
-  const [unlockSecondsLeft, setUnlockSecondsLeft] = useState(0);
   const [previewLeft, setPreviewLeft] = useState<number | null>(
     preview ? Math.max(0, Math.min(FREE_PREVIEW_SECONDS, preview.remaining)) : null,
   );
@@ -271,25 +263,6 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
       void Promise.resolve(doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.()).catch(() => {});
     }
   }, [sendCommand]);
-
-  // Auto re-lock Click-Shield 20s after direct player clicks are unlocked
-  useEffect(() => {
-    if (!clicksUnlocked) {
-      setUnlockSecondsLeft(0);
-      return;
-    }
-    setUnlockSecondsLeft(20);
-    const interval = window.setInterval(() => {
-      setUnlockSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setClicksUnlocked(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1_000);
-    return () => window.clearInterval(interval);
-  }, [clicksUnlocked]);
 
   // Guard parent window against popups & external _top redirects while player is active
   useEffect(() => {
@@ -612,34 +585,6 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => setShowShieldPanel((v) => !v)}
-            data-testid="ad-shield-toggle-btn"
-            title="Configure built-in AdBlock Shield"
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors",
-              adShield.enabled
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
-            )}
-          >
-            {adShield.enabled ? (
-              <ShieldCheck className="size-3.5" />
-            ) : (
-              <ShieldAlert className="size-3.5" />
-            )}
-            <span className="hidden sm:inline">AdBlock Shield</span>
-            {adShield.blockedCount > 0 && (
-              <span
-                data-testid="vidsrc-blocked-badge"
-                className="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
-              >
-                {adShield.blockedCount}
-              </span>
-            )}
-          </button>
-
           {previewLeft !== null && !locked && (
             <div
               className="hidden items-center gap-1.5 rounded-md border border-primary/40 bg-black/80 px-2.5 py-1.5 text-xs font-medium text-white sm:flex"
@@ -719,35 +664,6 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
         </div>
       </div>
 
-      {/* Built-in Standard AdBlock Shield Control Panel */}
-      {showShieldPanel && (
-        <div className="z-30 max-h-[60vh] overflow-y-auto">
-          <AdBlockerPanel onClose={() => setShowShieldPanel(false)} />
-        </div>
-      )}
-
-      {/* Direct-Clicks Unlocked Auto-Relock Warning Strip */}
-      {clicksUnlocked && adShield.enabled && adShield.categories.clickShield && (
-        <div
-          data-testid="click-shield-unlocked-banner"
-          className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/65 px-4 py-1.5 text-xs text-amber-100"
-        >
-          <span className="flex items-center gap-2">
-            <Unlock className="size-3.5 shrink-0 text-amber-400" />
-            Direct player clicks unlocked — auto re-locks in{" "}
-            <strong className="font-mono tabular-nums text-white">{unlockSecondsLeft}s</strong>
-          </span>
-          <button
-            type="button"
-            onClick={() => setClicksUnlocked(false)}
-            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500"
-          >
-            <Lock className="size-3" />
-            Re-lock Click-Shield
-          </button>
-        </div>
-      )}
-
       {/* Sandboxed Preview Host Warning Banner */}
       {sandboxedHost && (
         <div
@@ -802,7 +718,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
             />
 
             {/* Click-Shield Overlay: prevents clicks over VidSrc from opening new ad tabs */}
-            {adShield.enabled && adShield.categories.clickShield && !clicksUnlocked && (
+            {adShield.enabled && adShield.categories.clickShield && (
               <div
                 data-testid="vidsrc-click-shield-overlay"
                 data-ms-ui="click-shield"
@@ -855,7 +771,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                   <div className="flex flex-col items-center gap-3 px-4 text-center">
                     <button
                       type="button"
-                      aria-label="Play with Click-Shield"
+                      aria-label="Play video"
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -871,11 +787,8 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                       className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                     >
                       <Play className="size-5 fill-current" />
-                      <span>Play Ad-Free</span>
+                      <span>Play</span>
                     </button>
-                    <p className="text-xs font-medium text-white/85">
-                      Click-Shield active · Blocks new-tab ad popups on play
-                    </p>
                   </div>
                 )}
               </div>
@@ -1013,33 +926,6 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {adShield.enabled && adShield.categories.clickShield && (
-              <button
-                type="button"
-                data-testid="click-shield-lock-btn"
-                onClick={() => setClicksUnlocked((u) => !u)}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition",
-                  clicksUnlocked
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
-                    : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25",
-                )}
-              >
-                {clicksUnlocked ? (
-                  <>
-                    <Unlock className="size-3.5" />
-                    <span>Re-lock Shield</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="size-3.5" />
-                    <span>Click-Shield On</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
         </div>
       )}
 

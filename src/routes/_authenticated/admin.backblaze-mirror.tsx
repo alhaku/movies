@@ -11,11 +11,9 @@ import {
   ChevronUp,
   Copy,
   Database,
-  FileJson,
   HardDriveUpload,
   Image as ImageIcon,
   Loader2,
-  Play,
   RefreshCw,
   Search,
   Server,
@@ -27,9 +25,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   getSoftwatchBackblazeDashboardFn,
-  importSingleSoftwatchToBackblazeFn,
-  runSoftwatchBackblazeBatchFn,
-  syncSoftwatchBackblazeIndexFn,
   testSoftwatchBackblazeConnectionFn,
   type SoftwatchBackblazeFilter,
 } from "@/lib/softwatch-backblaze.functions";
@@ -50,6 +45,12 @@ function formatBytes(bytes: number | null | undefined): string {
     idx += 1;
   }
   return `${value >= 100 || idx === 0 ? Math.round(value) : value.toFixed(1)} ${units[idx]}`;
+}
+
+function formatSpeed(bytesPerSec: number | null | undefined): string | null {
+  const n = Number(bytesPerSec ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return `${formatBytes(n)}/s`;
 }
 
 function formatRelativeTime(iso: string | null | undefined): string {
@@ -75,9 +76,9 @@ function statusBadgeProps(status: string | undefined): {
     case "queued":
       return { label: "Queued", variant: "secondary" };
     case "failed":
-      return { label: "Failed", variant: "destructive" };
+      return { label: "Failed (Auto-Retry 6h)", variant: "destructive" };
     default:
-      return { label: "Waiting", variant: "outline" };
+      return { label: "Waiting in Auto-Queue", variant: "outline" };
   }
 }
 
@@ -110,16 +111,12 @@ function AdminBackblazeMirrorPage() {
   const qc = useQueryClient();
   const getDashboard = useServerFn(getSoftwatchBackblazeDashboardFn);
   const testConnection = useServerFn(testSoftwatchBackblazeConnectionFn);
-  const runBatch = useServerFn(runSoftwatchBackblazeBatchFn);
-  const importSingle = useServerFn(importSingleSoftwatchToBackblazeFn);
-  const syncIndex = useServerFn(syncSoftwatchBackblazeIndexFn);
 
   const [filter, setFilter] = useState<SoftwatchBackblazeFilter>("all");
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [connResult, setConnResult] = useState<BackblazeB2ConnectionTestResult | null>(null);
-  const [importingRowKey, setImportingRowKey] = useState<string | null>(null);
   const [showSetup, setShowSetup] = useState(false);
 
   const dashboardQuery = useQuery({
@@ -133,7 +130,7 @@ function AdminBackblazeMirrorPage() {
           pageSize: 25,
         },
       }),
-    staleTime: 8_000,
+    staleTime: 6_000,
     refetchOnWindowFocus: false,
     refetchInterval: (query) => {
       const d = query.state.data;
@@ -141,7 +138,7 @@ function AdminBackblazeMirrorPage() {
         return 4_000;
       }
       if (d?.autoStatus?.enabled && (d.stats.uploadingCount > 0 || d.stats.waitingQueueCount > 0)) {
-        return 20_000;
+        return 15_000;
       }
       return false;
     },
@@ -166,90 +163,20 @@ function AdminBackblazeMirrorPage() {
     },
   });
 
-  const runBatchMutation = useMutation({
-    mutationFn: (opts?: { retryFailed?: boolean }) =>
-      runBatch({
-        data: {
-          retryFailed: opts?.retryFailed ?? false,
-        },
-      }),
-    onSuccess: (res) => {
-      refreshDashboard();
-      if (!res.ok) {
-        toast.error(res.skippedReason || "Backblaze auto-import batch could not run.");
-        return;
-      }
-      if (res.skippedReason) {
-        toast.message(res.skippedReason);
-        return;
-      }
-      toast.success(
-        `Batch complete: ${res.importedCount} imported, ${res.adoptedCount} adopted, ${res.failedCount} failed (${formatBytes(res.bytesUploaded)}).`,
-      );
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Auto-import batch failed.");
-    },
-  });
-
-  const syncIndexMutation = useMutation({
-    mutationFn: () => syncIndex(),
-    onSuccess: (res) => {
-      if (res.ok) {
-        toast.success(`Published ${res.objectKey} with ${res.itemCount} titles.`);
-      } else {
-        toast.error(res.error || "Failed to publish catalog index.");
-      }
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Catalog index update failed.");
-    },
-  });
-
-  const importSingleMutation = useMutation({
-    mutationFn: async (params: {
-      externalId: string;
-      mediaType: "movie" | "episode";
-      forceReimport?: boolean;
-    }) => {
-      setImportingRowKey(`${params.mediaType}:${params.externalId}`);
-      return importSingle({
-        data: {
-          externalId: params.externalId,
-          mediaType: params.mediaType,
-          forceReimport: params.forceReimport ?? false,
-        },
-      });
-    },
-    onSuccess: (res) => {
-      refreshDashboard();
-      if (res.ok) {
-        if (res.action === "skipped_duplicate") {
-          toast.message(`"${res.title}" is already backed up in Backblaze B2.`);
-        } else if (res.action === "adopted") {
-          toast.success(`Adopted existing B2 video & updated metadata for "${res.title}".`);
-        } else {
-          toast.success(
-            `Imported "${res.title}" (${formatBytes(res.bytesUploaded)}) + metadata to Backblaze B2.`,
-          );
-        }
-      } else {
-        toast.error(res.error || `Failed to import "${res.title}".`);
-      }
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Import failed.");
-    },
-    onSettled: () => {
-      setImportingRowKey(null);
-    },
-  });
-
   const data = dashboardQuery.data;
   const cfg = data?.config;
   const autoStatus = data?.autoStatus;
   const stats = data?.stats;
-  const activeUpload = autoStatus?.activeUpload ?? null;
+  const activeUploads =
+    autoStatus?.activeUploads && autoStatus.activeUploads.length > 0
+      ? autoStatus.activeUploads
+      : autoStatus?.activeUpload
+        ? [autoStatus.activeUpload]
+        : [];
+  const totalBytesPerSecond = activeUploads.reduce(
+    (acc, item) => acc + (Number(item.bytesPerSecond) || 0),
+    0,
+  );
   const totalPages = data ? Math.max(1, Math.ceil(data.totalFiltered / data.pageSize)) : 1;
   const completionPct =
     stats && stats.totalUniqueTitles > 0
@@ -278,10 +205,10 @@ function AdminBackblazeMirrorPage() {
         <div>
           <h1 className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
             <HardDriveUpload className="size-6 text-primary" />
-            Backblaze B2 Backup
+            Automatic Backblaze B2 Backup
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Automatic SoftWatch full-movie streaming archive, artwork mirroring, and JSON metadata pipeline.
+            Fully automatic background archiving of SoftWatch movies, episodes, artwork, and JSON metadata to Backblaze B2. No manual uploads required.
           </p>
         </div>
 
@@ -302,36 +229,11 @@ function AdminBackblazeMirrorPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={!cfg?.configured || syncIndexMutation.isPending}
-            onClick={() => syncIndexMutation.mutate()}
-          >
-            {syncIndexMutation.isPending ? (
-              <Loader2 className="mr-1.5 size-4 animate-spin" />
-            ) : (
-              <FileJson className="mr-1.5 size-4" />
-            )}
-            Publish Index
-          </Button>
-          <Button
-            size="sm"
-            disabled={!cfg?.configured || runBatchMutation.isPending || Boolean(autoStatus?.runningNow)}
-            onClick={() => runBatchMutation.mutate({ retryFailed: false })}
-          >
-            {runBatchMutation.isPending || autoStatus?.runningNow ? (
-              <Loader2 className="mr-1.5 size-4 animate-spin" />
-            ) : (
-              <Play className="mr-1.5 size-4" />
-            )}
-            Run Auto-Import Batch
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
             disabled={dashboardQuery.isFetching}
             onClick={refreshDashboard}
           >
             <RefreshCw className={`mr-1.5 size-4 ${dashboardQuery.isFetching ? "animate-spin" : ""}`} />
-            Refresh
+            Refresh Status
           </Button>
         </div>
       </div>
@@ -344,11 +246,11 @@ function AdminBackblazeMirrorPage() {
             Backblaze B2 credentials are not configured
           </div>
           <p className="text-muted-foreground">
-            Add server-side environment variables{" "}
+            Set server environment variables{" "}
             <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
               {cfg.missingVars.join(", ") || "B2_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET_NAME"}
             </code>{" "}
-            to start archiving SoftWatch movies automatically.
+            and automatic background archiving will start immediately.
           </p>
         </div>
       )}
@@ -390,30 +292,54 @@ function AdminBackblazeMirrorPage() {
         </div>
       )}
 
-      {/* Active Upload Progress Banner */}
-      {activeUpload && (
-        <div className="rounded-lg border border-primary/30 bg-card p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <div className="flex items-center gap-2 font-medium">
-              <Loader2 className="size-4 animate-spin text-primary" />
-              <span>
-                Importing <span className="text-foreground">{activeUpload.title}</span>
+      {/* Active Parallel Upload Progress Panel */}
+      {activeUploads.length > 0 && (
+        <div className="space-y-3 rounded-lg border border-primary/30 bg-card p-4">
+          {activeUploads.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 text-xs">
+              <span className="font-medium text-foreground">
+                {activeUploads.length} concurrent automatic uploads active
               </span>
-              <Badge variant="secondary" className="text-xs font-normal">
-                {stageLabel(activeUpload.stage)}
-              </Badge>
+              {totalBytesPerSecond > 0 && (
+                <span className="font-mono text-primary tabular-nums">
+                  Combined speed: {formatSpeed(totalBytesPerSecond)}
+                </span>
+              )}
             </div>
-            <div className="font-mono text-xs text-muted-foreground tabular-nums">
-              {formatBytes(activeUpload.bytesUploaded)}
-              {activeUpload.totalBytes ? ` / ${formatBytes(activeUpload.totalBytes)}` : ""} (
-              {activeUpload.progressPct}%)
-            </div>
-          </div>
-          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-muted">
-            <div
-              className="h-full bg-primary transition-[width] duration-300"
-              style={{ width: `${Math.min(100, Math.max(2, activeUpload.progressPct))}%` }}
-            />
+          )}
+          <div className="space-y-3">
+            {activeUploads.map((item) => {
+              const speedLabel = formatSpeed(item.bytesPerSecond);
+              return (
+                <div key={`${item.mediaType}:${item.externalId}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <div className="flex flex-wrap items-center gap-2 font-medium">
+                      <Loader2 className="size-4 animate-spin text-primary" />
+                      <span>
+                        Auto-archiving <span className="text-foreground">{item.title}</span>
+                      </span>
+                      <Badge variant="secondary" className="text-xs font-normal">
+                        {stageLabel(item.stage)}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono text-xs text-muted-foreground tabular-nums">
+                      {speedLabel && <span className="font-medium text-primary">{speedLabel}</span>}
+                      <span>
+                        {formatBytes(item.bytesUploaded)}
+                        {item.totalBytes ? ` / ${formatBytes(item.totalBytes)}` : ""} (
+                        {item.progressPct}%)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full bg-primary transition-[width] duration-300"
+                      style={{ width: `${Math.min(100, Math.max(2, item.progressPct))}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -442,13 +368,13 @@ function AdminBackblazeMirrorPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">Queue & Catalog</div>
+          <div className="text-xs font-medium text-muted-foreground">Auto-Queue & Catalog</div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold tabular-nums">
               {stats ? stats.waitingQueueCount.toLocaleString() : "—"}
             </span>
             <span className="text-xs text-muted-foreground tabular-nums">
-              {stats ? `${stats.failedCount} failed` : ""}
+              {stats ? `${stats.failedCount} retrying` : ""}
             </span>
           </div>
           <div className="mt-2.5 flex items-center justify-between text-xs text-muted-foreground tabular-nums">
@@ -484,21 +410,27 @@ function AdminBackblazeMirrorPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">Pipeline & Playback</div>
+          <div className="text-xs font-medium text-muted-foreground">Background Pipeline</div>
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-base font-semibold">
-              {autoStatus?.enabled ? "Auto-Import Active" : "Manual Mode"}
+              {autoStatus?.runningNow
+                ? "Uploading Now"
+                : autoStatus?.enabled
+                  ? "Running Automatically"
+                  : "Waiting for B2 Keys"}
             </span>
             <Badge variant={cfg?.playbackEnabled ? "default" : "outline"} className="text-xs">
               {cfg?.playbackEnabled ? "B2 Playback On" : "Archive Only"}
             </Badge>
           </div>
           <div className="mt-2.5 flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-            <span>Every {cfg?.intervalSeconds ?? 120}s</span>
-            <span>Batch {cfg?.maxBatch ?? 2}</span>
+            <span>
+              {cfg?.concurrentMovies ?? 2} parallel · {cfg?.partConcurrency ?? 6}× parts
+            </span>
+            <span>{cfg?.maxBatch ?? 4} per batch</span>
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
-            Last tick: {formatRelativeTime(autoStatus?.lastRunAt)}
+            Continuous chain · Last run: {formatRelativeTime(autoStatus?.lastRunAt)}
           </div>
         </div>
       </div>
@@ -526,17 +458,6 @@ function AdminBackblazeMirrorPage() {
               </button>
             );
           })}
-          {stats && stats.failedCount > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-1 h-7 text-xs"
-              disabled={!cfg?.configured || runBatchMutation.isPending}
-              onClick={() => runBatchMutation.mutate({ retryFailed: true })}
-            >
-              Retry Failed Batch
-            </Button>
-          )}
         </div>
 
         <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
@@ -570,7 +491,7 @@ function AdminBackblazeMirrorPage() {
         </form>
       </div>
 
-      {/* Catalog Backup Table */}
+      {/* Read-Only Automatic Backup Table */}
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
@@ -579,21 +500,20 @@ function AdminBackblazeMirrorPage() {
                 <th className="px-4 py-3">Title & Metadata</th>
                 <th className="px-4 py-3">Backblaze Objects</th>
                 <th className="px-4 py-3 text-right">Size</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="px-4 py-3">Automatic Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {dashboardQuery.isLoading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">
+                  <td colSpan={4} className="px-4 py-12 text-center text-muted-foreground">
                     <Loader2 className="mx-auto mb-2 size-5 animate-spin" />
                     Loading SoftWatch catalog & Backblaze B2 status...
                   </td>
                 </tr>
               ) : !data || data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-12 text-center text-muted-foreground">
+                  <td colSpan={4} className="px-4 py-12 text-center text-muted-foreground">
                     No titles matched the current filter.
                   </td>
                 </tr>
@@ -601,8 +521,6 @@ function AdminBackblazeMirrorPage() {
                 data.items.map((item) => {
                   const rowKey = `${item.mediaType}:${item.externalId}`;
                   const badge = statusBadgeProps(item.mirror?.status);
-                  const isImportingThis = importingRowKey === rowKey;
-                  const isReady = item.mirror?.status === "ready";
                   return (
                     <tr key={rowKey} className="transition-colors hover:bg-muted/20">
                       <td className="px-4 py-3">
@@ -654,7 +572,7 @@ function AdminBackblazeMirrorPage() {
                         {item.mirror ? (
                           <div className="space-y-1 text-xs">
                             <div
-                              className="max-w-[260px] truncate font-mono text-[11px] text-foreground"
+                              className="max-w-[300px] truncate font-mono text-[11px] text-foreground"
                               title={item.mirror.videoKey}
                             >
                               {item.mirror.videoKey}
@@ -673,7 +591,9 @@ function AdminBackblazeMirrorPage() {
                           </div>
                         ) : (
                           <span className="text-xs text-muted-foreground">
-                            {item.hasHealthySourceUrl ? "Ready for B2 upload" : "Awaiting live URL resolve"}
+                            {item.hasHealthySourceUrl
+                              ? "Queued for automatic B2 upload"
+                              : "Queued (will resolve live SoftWatch URL)"}
                           </span>
                         )}
                       </td>
@@ -694,7 +614,7 @@ function AdminBackblazeMirrorPage() {
                           </Badge>
                           {item.mirror?.lastError && (
                             <div
-                              className="max-w-[220px] truncate text-xs text-destructive"
+                              className="max-w-[260px] truncate text-xs text-destructive"
                               title={item.mirror.lastError}
                             >
                               {item.mirror.lastError}
@@ -706,39 +626,6 @@ function AdminBackblazeMirrorPage() {
                             </div>
                           )}
                         </div>
-                      </td>
-
-                      <td className="px-4 py-3 text-right">
-                        <Button
-                          variant={isReady ? "ghost" : "outline"}
-                          size="sm"
-                          className="h-8 text-xs"
-                          disabled={
-                            !cfg?.configured ||
-                            isImportingThis ||
-                            importSingleMutation.isPending
-                          }
-                          onClick={() =>
-                            importSingleMutation.mutate({
-                              externalId: item.externalId,
-                              mediaType: item.mediaType,
-                              forceReimport: isReady,
-                            })
-                          }
-                        >
-                          {isImportingThis ? (
-                            <>
-                              <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                              Importing
-                            </>
-                          ) : isReady ? (
-                            "Re-sync"
-                          ) : item.mirror?.status === "failed" ? (
-                            "Retry"
-                          ) : (
-                            "Import to B2"
-                          )}
-                        </Button>
                       </td>
                     </tr>
                   );
@@ -795,7 +682,7 @@ function AdminBackblazeMirrorPage() {
             <div className="space-y-1.5">
               <div className="font-medium text-foreground">External Cron Endpoint</div>
               <p className="text-muted-foreground">
-                Trigger batches automatically on serverless deployments using your server{" "}
+                For serverless hosts without long-running timers, call this endpoint on a schedule using your server{" "}
                 <code className="rounded bg-muted px-1 py-0.5 font-mono">CRON_SECRET</code>:
               </p>
               <pre className="overflow-x-auto rounded-md border border-border bg-muted/50 p-3 font-mono text-[11px]">

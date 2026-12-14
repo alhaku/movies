@@ -160,7 +160,7 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
     cleanup();
   });
 
-  it("mounts Click-Shield overlay in TheaterPlayer, intercepts clicks safely via postMessage, and supports Unlock/Re-lock", async () => {
+  it("mounts silent Click-Shield overlay in TheaterPlayer without exposing adblocker settings UI to users", async () => {
     globalThis.fetch = vi.fn(async () =>
       new Response(JSON.stringify({ title: "Inception", year: 2010, quality: "HD" }), {
         status: 200,
@@ -184,29 +184,31 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
       configurable: true,
     });
 
-    // Click-Shield overlay is active by default
+    // User-facing adblocker buttons & settings panels are strictly hidden
+    expect(screen.queryByTestId("ad-shield-toggle-btn")).toBeNull();
+    expect(screen.queryByTestId("ad-shield-panel")).toBeNull();
+    expect(screen.queryByTestId("click-shield-lock-btn")).toBeNull();
+
+    // Silent Click-Shield overlay is active by default from admin policy
     const overlay = screen.getByTestId("vidsrc-click-shield-overlay");
     expect(overlay).toBeTruthy();
 
-    // Clicking the Safe Play button starts playback via postMessage without touching the iframe
-    fireEvent.click(screen.getByRole("button", { name: "Play with Click-Shield" }));
+    // Clicking Play starts playback via postMessage without touching the iframe
+    fireEvent.click(screen.getByRole("button", { name: "Play video" }));
     expect(postMessageSpy).toHaveBeenCalledWith(
       { player: true, action: "play" },
       "https://vidsrc.sh",
     );
     expect(getAdShieldSnapshot().categoryCounts.clickShield).toBeGreaterThanOrEqual(1);
 
-    // Unlocking clicks temporarily removes the overlay and displays auto-relock banner
-    fireEvent.click(screen.getByTestId("click-shield-lock-btn"));
+    // When admin disables Click-Shield globally, overlay disappears automatically
+    act(() => {
+      setAdShieldCategory("clickShield", false);
+    });
     expect(screen.queryByTestId("vidsrc-click-shield-overlay")).toBeNull();
-    expect(screen.getByTestId("click-shield-unlocked-banner")).toBeTruthy();
-
-    // Re-locking restores Click-Shield immediately
-    fireEvent.click(screen.getByRole("button", { name: "Re-lock Click-Shield" }));
-    expect(screen.getByTestId("vidsrc-click-shield-overlay")).toBeTruthy();
   });
 
-  it("mounts Click-Shield and safe transport bar in fullscreen VidSrcPlayer", () => {
+  it("mounts silent Click-Shield and safe transport bar in fullscreen VidSrcPlayer without user adblocker settings", () => {
     render(
       <VidSrcPlayer
         mediaType="movie"
@@ -218,10 +220,12 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
 
     expect(screen.getByTestId("vidsrc-click-shield-overlay")).toBeTruthy();
     expect(screen.getByTestId("vidsrc-transport-bar")).toBeTruthy();
-    expect(screen.getByTestId("click-shield-lock-btn")).toBeTruthy();
+    expect(screen.queryByTestId("ad-shield-toggle-btn")).toBeNull();
+    expect(screen.queryByTestId("ad-shield-panel")).toBeNull();
+    expect(screen.queryByTestId("click-shield-lock-btn")).toBeNull();
   });
 
-  it("lets users manage custom domain rules and inspect blocked logs inside AdBlockerPanel", () => {
+  it("lets admins manage custom domain rules and inspect blocked logs inside AdBlockerPanel", () => {
     render(<AdBlockerPanel />);
 
     fireEvent.click(screen.getByRole("button", { name: /Custom Rules/i }));

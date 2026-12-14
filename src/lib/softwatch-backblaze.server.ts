@@ -91,6 +91,7 @@ export type SoftwatchBackblazeActiveUpload = {
   bytesUploaded: number;
   totalBytes: number | null;
   progressPct: number;
+  bytesPerSecond: number;
   startedAt: string;
 };
 
@@ -119,9 +120,12 @@ export type SoftwatchBackblazeAutoStatus = {
   prefix: string;
   intervalSeconds: number;
   maxBatch: number;
+  concurrentMovies: number;
+  partConcurrency: number;
   lastRunAt: string | null;
   lastResult: SoftwatchBackblazeAutoTickResult | null;
   activeUpload: SoftwatchBackblazeActiveUpload | null;
+  activeUploads: SoftwatchBackblazeActiveUpload[];
   totalAutoImported: number;
   totalAdoptedExisting: number;
   totalDuplicatesPrevented: number;
@@ -227,11 +231,12 @@ const globalB2State = globalThis as unknown as {
   __msSwB2DbAvailable?: boolean;
   __msSwB2DbRetryAfterMs?: number;
   __msSwB2SchedulerStarted?: boolean;
+  __msSwB2ChainTimer?: ReturnType<typeof setTimeout> | null;
   __msSwB2InFlightTick?: Promise<SoftwatchBackblazeAutoTickResult> | null;
   __msSwB2InFlightKeys?: Set<string>;
   __msSwB2LastRunAt?: string | null;
   __msSwB2LastResult?: SoftwatchBackblazeAutoTickResult | null;
-  __msSwB2ActiveUpload?: SoftwatchBackblazeActiveUpload | null;
+  __msSwB2ActiveUploads?: Map<string, SoftwatchBackblazeActiveUpload>;
   __msSwB2TotalImported?: number;
   __msSwB2TotalAdopted?: number;
   __msSwB2TotalDupes?: number;
@@ -259,6 +264,13 @@ function getInFlightKeys(): Set<string> {
   return globalB2State.__msSwB2InFlightKeys;
 }
 
+function getActiveUploadsMap(): Map<string, SoftwatchBackblazeActiveUpload> {
+  if (!globalB2State.__msSwB2ActiveUploads) {
+    globalB2State.__msSwB2ActiveUploads = new Map();
+  }
+  return globalB2State.__msSwB2ActiveUploads;
+}
+
 function makeRecordMapKey(mediaType: SoftwatchB2MediaType, externalId: string): string {
   return `${mediaType}:${externalId.trim()}`;
 }
@@ -272,6 +284,8 @@ export type SoftwatchBackblazePipelineSettings = {
   autoEnabled: boolean;
   intervalSeconds: number;
   maxBatch: number;
+  concurrentMovies: number;
+  partConcurrency: number;
   includeEpisodes: boolean;
   playbackEnabled: boolean;
 };
@@ -292,21 +306,33 @@ export function getSoftwatchBackblazeSettings(
     .replace(/^\/+|\/+$/g, "");
   const prefix = sanitizeB2ObjectKey(rawPrefix) ?? "softwatch";
 
-  const rawInterval = Number(getServerEnv("B2_SOFTWATCH_INTERVAL_SECONDS", env) ?? "120");
+  const rawInterval = Number(getServerEnv("B2_SOFTWATCH_INTERVAL_SECONDS", env) ?? "30");
   const intervalSeconds = Number.isFinite(rawInterval)
-    ? Math.max(30, Math.min(3600, Math.floor(rawInterval)))
-    : 120;
+    ? Math.max(10, Math.min(3600, Math.floor(rawInterval)))
+    : 30;
 
-  const rawBatch = Number(getServerEnv("B2_SOFTWATCH_MAX_BATCH", env) ?? "2");
+  const rawBatch = Number(getServerEnv("B2_SOFTWATCH_MAX_BATCH", env) ?? "4");
   const maxBatch = Number.isFinite(rawBatch)
-    ? Math.max(1, Math.min(10, Math.floor(rawBatch)))
+    ? Math.max(1, Math.min(12, Math.floor(rawBatch)))
+    : 4;
+
+  const rawConcurrentMovies = Number(getServerEnv("B2_SOFTWATCH_CONCURRENT_MOVIES", env) ?? "2");
+  const concurrentMovies = Number.isFinite(rawConcurrentMovies)
+    ? Math.max(1, Math.min(4, Math.floor(rawConcurrentMovies)))
     : 2;
+
+  const rawPartConcurrency = Number(getServerEnv("B2_SOFTWATCH_PART_CONCURRENCY", env) ?? "6");
+  const partConcurrency = Number.isFinite(rawPartConcurrency)
+    ? Math.max(1, Math.min(12, Math.floor(rawPartConcurrency)))
+    : 6;
 
   return {
     prefix,
     autoEnabled: parseBoolEnv(getServerEnv("B2_SOFTWATCH_AUTO_ENABLED", env), true),
     intervalSeconds,
     maxBatch,
+    concurrentMovies,
+    partConcurrency,
     includeEpisodes: parseBoolEnv(getServerEnv("B2_SOFTWATCH_INCLUDE_EPISODES", env), true),
     playbackEnabled: parseBoolEnv(getServerEnv("B2_SOFTWATCH_PLAYBACK_ENABLED", env), false),
   };
@@ -327,6 +353,8 @@ export function getSoftwatchBackblazePublicConfig(
   autoEnabled: boolean;
   intervalSeconds: number;
   maxBatch: number;
+  concurrentMovies: number;
+  partConcurrency: number;
 } {
   const b2Status = getBackblazeB2ConfigStatus(env);
   const settings = getSoftwatchBackblazeSettings(env);
@@ -338,7 +366,23 @@ export function getSoftwatchBackblazePublicConfig(
     autoEnabled: settings.autoEnabled,
     intervalSeconds: settings.intervalSeconds,
     maxBatch: settings.maxBatch,
+    concurrentMovies: settings.concurrentMovies,
+    partConcurrency: settings.partConcurrency,
   };
+}
+
+async function resolveSafeBackblazeConfig(
+  env: Record<string, string | undefined> = process.env,
+  fetchImpl?: typeof fetch,
+): Promise<BackblazeB2Config | null> {
+  if (!getBackblazeB2ConfigStatus(env).configured) {
+    return null;
+  }
+  try {
+    return await resolveBackblazeB2Config(env, fetchImpl);
+  } catch {
+    return null;
+  }
 }
 
 // =============================================================================
@@ -1027,10 +1071,12 @@ export async function importSoftwatchItemToBackblaze(params: {
   forceReimport?: boolean;
   skipLiveEnrich?: boolean;
   partSizeBytes?: number;
+  partConcurrency?: number;
   fetchImpl?: typeof fetch;
 }): Promise<SoftwatchBackblazeImportItemResult> {
   const settings = getSoftwatchBackblazeSettings();
-  const config = params.config ?? resolveBackblazeB2Config();
+  const config =
+    params.config ?? (await resolveSafeBackblazeConfig(process.env, params.fetchImpl));
   if (!config) {
     return {
       ok: false,
@@ -1063,11 +1109,22 @@ export async function importSoftwatchItemToBackblaze(params: {
   inFlight.add(inFlightKey);
 
   const startedAtIso = new Date().toISOString();
+  let videoStreamStartedAtMs = 0;
+  const activeUploads = getActiveUploadsMap();
   const setActiveStage = (
     stage: SoftwatchBackblazeActiveUpload["stage"],
     bytesUploaded = 0,
     totalBytes: number | null = null,
   ) => {
+    if (stage === "streaming-video" && videoStreamStartedAtMs === 0) {
+      videoStreamStartedAtMs = Date.now();
+    }
+    const elapsedSec =
+      videoStreamStartedAtMs > 0 ? (Date.now() - videoStreamStartedAtMs) / 1000 : 0;
+    const bytesPerSecond =
+      stage === "streaming-video" && bytesUploaded > 0 && elapsedSec > 0.25
+        ? Math.round(bytesUploaded / elapsedSec)
+        : 0;
     const pct =
       totalBytes && totalBytes > 0
         ? Math.min(99, Math.max(1, Math.round((bytesUploaded / totalBytes) * 100)))
@@ -1076,7 +1133,7 @@ export async function importSoftwatchItemToBackblaze(params: {
           : stage === "artwork"
             ? 5
             : 2;
-    globalB2State.__msSwB2ActiveUpload = {
+    activeUploads.set(inFlightKey, {
       externalId: params.entry.externalId,
       mediaType: params.entry.mediaType,
       title: params.entry.title,
@@ -1084,8 +1141,9 @@ export async function importSoftwatchItemToBackblaze(params: {
       bytesUploaded,
       totalBytes,
       progressPct: pct,
+      bytesPerSecond,
       startedAt: startedAtIso,
-    };
+    });
   };
 
   let entry: SoftwatchMirrorCatalogEntry = { ...params.entry };
@@ -1265,37 +1323,82 @@ export async function importSoftwatchItemToBackblaze(params: {
 
     await saveSoftwatchBackblazeMirror(baseRecord);
 
-    // 6. Mirror Poster & Backdrop artwork to Backblaze B2
+    // 6. Launch Poster & Backdrop artwork mirroring concurrently so it overlaps with video streaming
     setActiveStage("artwork", 0, null);
-    const posterMirror = await mirrorImageToBackblaze({
-      config,
-      imageUrl: entry.posterUrl,
-      folderPrefix,
-      baseName: "poster",
-      fetchImpl: params.fetchImpl,
-    });
-    const backdropMirror =
-      entry.backdropUrl && entry.backdropUrl !== entry.posterUrl
-        ? await mirrorImageToBackblaze({
-            config,
-            imageUrl: entry.backdropUrl,
-            folderPrefix,
-            baseName: "backdrop",
-            fetchImpl: params.fetchImpl,
-          })
-        : posterMirror;
-
-    // 7. Stream full video file directly from SoftWatch CDN into Backblaze B2 (bounded memory)
-    if (!adoptedExisting) {
-      const { response: videoResponse, finalUrl } = await fetchPublicRemoteResource(
-        resolvedVideoUrl,
-        {
-          timeoutMs: UPSTREAM_HEADERS_TIMEOUT_MS,
-          accept: "video/*,application/octet-stream,*/*;q=0.5",
-          fetchImpl: params.fetchImpl,
-        },
+    const artworkPromise = (async () => {
+      const hasDistinctBackdrop = Boolean(
+        entry.backdropUrl && entry.backdropUrl !== entry.posterUrl,
       );
+      const [posterRes, backdropRes] = await Promise.all([
+        mirrorImageToBackblaze({
+          config,
+          imageUrl: entry.posterUrl,
+          folderPrefix,
+          baseName: "poster",
+          fetchImpl: params.fetchImpl,
+        }).catch(() => null),
+        hasDistinctBackdrop
+          ? mirrorImageToBackblaze({
+              config,
+              imageUrl: entry.backdropUrl,
+              folderPrefix,
+              baseName: "backdrop",
+              fetchImpl: params.fetchImpl,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      return {
+        posterMirror: posterRes,
+        backdropMirror: hasDistinctBackdrop ? backdropRes : posterRes,
+      };
+    })();
 
+    // 7. Stream full video file directly from SoftWatch CDN into Backblaze B2 (parallel multipart, bounded memory)
+    if (!adoptedExisting) {
+      let fetched = await fetchPublicRemoteResource(resolvedVideoUrl, {
+        timeoutMs: UPSTREAM_HEADERS_TIMEOUT_MS,
+        accept: "video/*,application/octet-stream,*/*;q=0.5",
+        fetchImpl: params.fetchImpl,
+      });
+
+      const isBadUpstream = (res: Response): boolean => {
+        if (!res.ok || !res.body) return true;
+        const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+        return ct.includes("text/html");
+      };
+
+      // If cached SoftWatch CDN link returned 404/403/5xx or HTML, try rescuing a live working URL once
+      if (isBadUpstream(fetched.response)) {
+        const failedStatus = fetched.response.status;
+        await fetched.response.body?.cancel().catch(() => {});
+        const rescued = await resolveSoftwatchBackupPlayUrl(
+          entry.externalId,
+          isSafeSoftwatchMediaUrl,
+        ).catch(() => null);
+        const rescuedUrl = normalizeSoftwatchRemoteUrl(rescued?.resolvedUrl);
+        if (
+          rescuedUrl &&
+          rescuedUrl !== resolvedVideoUrl &&
+          !isKnownOfflineBackupMediaUrl(rescuedUrl)
+        ) {
+          resolvedVideoUrl = rescuedUrl;
+          sourceUrlHost = new URL(resolvedVideoUrl).hostname.toLowerCase();
+          sourceUrlHash = hashSourceMediaUrl(resolvedVideoUrl);
+          fetched = await fetchPublicRemoteResource(resolvedVideoUrl, {
+            timeoutMs: UPSTREAM_HEADERS_TIMEOUT_MS,
+            accept: "video/*,application/octet-stream,*/*;q=0.5",
+            fetchImpl: params.fetchImpl,
+          });
+        } else {
+          throw new Error(
+            failedStatus >= 400
+              ? `Upstream video download failed (HTTP ${failedStatus}).`
+              : "Upstream returned an HTML error page instead of a video stream.",
+          );
+        }
+      }
+
+      const { response: videoResponse, finalUrl } = fetched;
       if (!videoResponse.ok || !videoResponse.body) {
         await videoResponse.body?.cancel().catch(() => {});
         throw new Error(`Upstream video download failed (HTTP ${videoResponse.status}).`);
@@ -1328,6 +1431,7 @@ export async function importSoftwatchItemToBackblaze(params: {
         cacheControl: "public, max-age=31536000, immutable",
         expectedTotalBytes,
         partSizeBytes: params.partSizeBytes,
+        partConcurrency: params.partConcurrency ?? settings.partConcurrency,
         maxBytes: MAX_VIDEO_BYTES,
         fetchImpl: params.fetchImpl,
         onProgress: (uploadedNow, total) => {
@@ -1342,6 +1446,8 @@ export async function importSoftwatchItemToBackblaze(params: {
     } else {
       globalB2State.__msSwB2TotalAdopted = (globalB2State.__msSwB2TotalAdopted ?? 0) + 1;
     }
+
+    const { posterMirror, backdropMirror } = await artworkPromise;
 
     // 8. Upload full movie/episode `metadata.json` to Backblaze B2
     setActiveStage("metadata", bytesUploaded, bytesUploaded);
@@ -1458,12 +1564,7 @@ export async function importSoftwatchItemToBackblaze(params: {
     };
   } finally {
     inFlight.delete(inFlightKey);
-    if (
-      globalB2State.__msSwB2ActiveUpload?.externalId === params.entry.externalId &&
-      globalB2State.__msSwB2ActiveUpload?.mediaType === params.entry.mediaType
-    ) {
-      globalB2State.__msSwB2ActiveUpload = null;
-    }
+    activeUploads.delete(inFlightKey);
   }
 }
 
@@ -1476,7 +1577,8 @@ export async function syncSoftwatchBackblazeCatalogIndex(options?: {
   prefix?: string;
   fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; objectKey: string | null; itemCount: number; error?: string }> {
-  const config = options?.config ?? resolveBackblazeB2Config();
+  const config =
+    options?.config ?? (await resolveSafeBackblazeConfig(process.env, options?.fetchImpl));
   if (!config) {
     return { ok: false, objectKey: null, itemCount: 0, error: "Backblaze B2 is not configured." };
   }
@@ -1562,9 +1664,9 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
   retryFailed?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<SoftwatchBackblazeAutoTickResult> {
-  const trigger = options?.trigger ?? "manual";
+  const trigger = options?.trigger ?? "scheduled";
   const settings = getSoftwatchBackblazeSettings();
-  const config = resolveBackblazeB2Config();
+  const config = await resolveSafeBackblazeConfig(process.env, options?.fetchImpl);
 
   if (!config) {
     return {
@@ -1603,7 +1705,7 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
   }
 
   const work = (async (): Promise<SoftwatchBackblazeAutoTickResult> => {
-    const maxBatch = Math.max(1, Math.min(10, Math.floor(options?.maxBatch ?? settings.maxBatch)));
+    const maxBatch = Math.max(1, Math.min(12, Math.floor(options?.maxBatch ?? settings.maxBatch)));
     const includeEpisodes = options?.includeEpisodes ?? settings.includeEpisodes;
     const retryFailed = options?.retryFailed ?? false;
 
@@ -1638,9 +1740,17 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
         if (existing.status === "uploading" && nowMs - updatedMs < STALE_UPLOADING_TIMEOUT_MS) {
           continue;
         }
+        const isConfigBugFailure =
+          existing.status === "failed" &&
+          existing.bytes_uploaded === 0 &&
+          Boolean(
+            existing.last_error &&
+              /undefined|not configured|cannot read properties/i.test(existing.last_error),
+          );
         if (
           existing.status === "failed" &&
           !retryFailed &&
+          !isConfigBugFailure &&
           nowMs - updatedMs < FAILED_RETRY_COOLDOWN_MS
         ) {
           continue;
@@ -1666,25 +1776,39 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
     let failedCount = 0;
     let bytesUploaded = 0;
 
-    for (const entry of batch) {
-      const res = await importSoftwatchItemToBackblaze({
-        entry,
-        config,
-        prefix: settings.prefix,
-        fetchImpl: options?.fetchImpl,
-      });
-      if (res.action === "imported") {
-        importedCount += 1;
-        bytesUploaded += res.bytesUploaded;
-      } else if (res.action === "adopted") {
-        adoptedCount += 1;
-        bytesUploaded += res.bytesUploaded;
-      } else if (res.action === "skipped_duplicate") {
-        duplicatesSkippedCount += 1;
-      } else {
-        failedCount += 1;
+    // Upload multiple movies concurrently while keeping total in-flight memory bounded
+    const workerCount = Math.max(1, Math.min(settings.concurrentMovies, batch.length));
+    const perMoviePartConcurrency =
+      workerCount > 1
+        ? Math.max(2, Math.min(settings.partConcurrency, 4))
+        : settings.partConcurrency;
+
+    let cursor = 0;
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < batch.length) {
+        const entry = batch[cursor++];
+        if (!entry) break;
+        const res = await importSoftwatchItemToBackblaze({
+          entry,
+          config,
+          prefix: settings.prefix,
+          partConcurrency: perMoviePartConcurrency,
+          fetchImpl: options?.fetchImpl,
+        });
+        if (res.action === "imported") {
+          importedCount += 1;
+          bytesUploaded += res.bytesUploaded;
+        } else if (res.action === "adopted") {
+          adoptedCount += 1;
+          bytesUploaded += res.bytesUploaded;
+        } else if (res.action === "skipped_duplicate") {
+          duplicatesSkippedCount += 1;
+        } else {
+          failedCount += 1;
+        }
       }
-    }
+    });
+    await Promise.all(workers);
 
     let indexUpdated = false;
     if (importedCount > 0 || adoptedCount > 0) {
@@ -1716,18 +1840,41 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
   })();
 
   globalB2State.__msSwB2InFlightTick = work;
+  let tickResult: SoftwatchBackblazeAutoTickResult | null = null;
   try {
-    return await work;
+    tickResult = await work;
+    return tickResult;
   } finally {
     globalB2State.__msSwB2InFlightTick = null;
+    // Continuously chain the next batch immediately (2s breather) while backlog remains
+    if (
+      tickResult &&
+      (trigger === "boot" || trigger === "scheduled") &&
+      tickResult.remainingEstimate > 0 &&
+      tickResult.importedCount + tickResult.adoptedCount > 0 &&
+      settings.autoEnabled &&
+      typeof setTimeout === "function"
+    ) {
+      if (globalB2State.__msSwB2ChainTimer) {
+        clearTimeout(globalB2State.__msSwB2ChainTimer);
+      }
+      const nextTimer = setTimeout(() => {
+        globalB2State.__msSwB2ChainTimer = null;
+        void runSoftwatchBackblazeAutoTick({ trigger: "scheduled" }).catch(() => {});
+      }, 2_000);
+      if (typeof nextTimer === "object" && nextTimer && "unref" in nextTimer) {
+        (nextTimer as { unref?: () => void }).unref?.();
+      }
+      globalB2State.__msSwB2ChainTimer = nextTimer;
+    }
   }
 }
 
 export function ensureSoftwatchBackblazeAutoScheduler(): void {
   if (globalB2State.__msSwB2SchedulerStarted) return;
   const settings = getSoftwatchBackblazeSettings();
-  const config = resolveBackblazeB2Config();
-  if (!config || !settings.autoEnabled) return;
+  const b2Status = getBackblazeB2ConfigStatus();
+  if (!b2Status.configured || !settings.autoEnabled) return;
 
   globalB2State.__msSwB2SchedulerStarted = true;
   const intervalMs = settings.intervalSeconds * 1000;
@@ -1735,7 +1882,7 @@ export function ensureSoftwatchBackblazeAutoScheduler(): void {
   if (typeof setTimeout === "function") {
     const bootTimer = setTimeout(() => {
       void runSoftwatchBackblazeAutoTick({ trigger: "boot" }).catch(() => {});
-    }, 25_000);
+    }, 3_000);
     if (typeof bootTimer === "object" && bootTimer && "unref" in bootTimer) {
       (bootTimer as { unref?: () => void }).unref?.();
     }
@@ -1753,7 +1900,8 @@ export function ensureSoftwatchBackblazeAutoScheduler(): void {
 
 export function getSoftwatchBackblazeAutoStatus(): SoftwatchBackblazeAutoStatus {
   const settings = getSoftwatchBackblazeSettings();
-  const configured = Boolean(resolveBackblazeB2Config());
+  const configured = getBackblazeB2ConfigStatus().configured;
+  const activeUploads = Array.from(getActiveUploadsMap().values());
   return {
     enabled: settings.autoEnabled && configured,
     configured,
@@ -1765,9 +1913,12 @@ export function getSoftwatchBackblazeAutoStatus(): SoftwatchBackblazeAutoStatus 
     prefix: settings.prefix,
     intervalSeconds: settings.intervalSeconds,
     maxBatch: settings.maxBatch,
+    concurrentMovies: settings.concurrentMovies,
+    partConcurrency: settings.partConcurrency,
     lastRunAt: globalB2State.__msSwB2LastRunAt ?? null,
     lastResult: globalB2State.__msSwB2LastResult ?? null,
-    activeUpload: globalB2State.__msSwB2ActiveUpload ?? null,
+    activeUpload: activeUploads[0] ?? null,
+    activeUploads,
     totalAutoImported: globalB2State.__msSwB2TotalImported ?? 0,
     totalAdoptedExisting: globalB2State.__msSwB2TotalAdopted ?? 0,
     totalDuplicatesPrevented: globalB2State.__msSwB2TotalDupes ?? 0,
@@ -1777,10 +1928,6 @@ export function getSoftwatchBackblazeAutoStatus(): SoftwatchBackblazeAutoStatus 
 
 export async function testSoftwatchBackblazeConnection(): Promise<BackblazeB2ConnectionTestResult> {
   const settings = getSoftwatchBackblazeSettings();
-  const config = resolveBackblazeB2Config();
-  if (!config) {
-    return testBackblazeB2Connection();
-  }
   return testBackblazeB2Connection({
     ...process.env,
     B2_RIVESTREAM_PREFIX: settings.prefix,
@@ -1820,12 +1967,12 @@ export async function lookupReadySoftwatchBackblazeMirror(
   return ready;
 }
 
-export function buildSoftwatchBackblazePlayback(
+export async function buildSoftwatchBackblazePlayback(
   record: SoftwatchBackblazeMirrorRecord,
   options?: { expiresInSeconds?: number; config?: BackblazeB2Config | null },
-): SoftwatchBackblazePlaybackResolution | null {
+): Promise<SoftwatchBackblazePlaybackResolution | null> {
   if (record.status !== "ready" || !record.b2_video_key) return null;
-  const config = options?.config ?? resolveBackblazeB2Config();
+  const config = options?.config ?? (await resolveSafeBackblazeConfig());
   if (!config) return null;
 
   const expiresInSeconds = Math.max(60, Math.min(86400, Math.floor(options?.expiresInSeconds ?? 1800)));
@@ -1886,6 +2033,11 @@ export function resetSoftwatchBackblazeForTests(): void {
   globalB2State.__msSwB2FallbackStore?.clear();
   globalB2State.__msSwB2LookupCache?.clear();
   globalB2State.__msSwB2InFlightKeys?.clear();
+  globalB2State.__msSwB2ActiveUploads?.clear();
+  if (globalB2State.__msSwB2ChainTimer) {
+    clearTimeout(globalB2State.__msSwB2ChainTimer);
+    globalB2State.__msSwB2ChainTimer = null;
+  }
   globalB2State.__msSwB2BootstrapPromise = null;
   globalB2State.__msSwB2DbAvailable = false;
   globalB2State.__msSwB2DbRetryAfterMs = 0;
@@ -1893,7 +2045,6 @@ export function resetSoftwatchBackblazeForTests(): void {
   globalB2State.__msSwB2InFlightTick = null;
   globalB2State.__msSwB2LastRunAt = null;
   globalB2State.__msSwB2LastResult = null;
-  globalB2State.__msSwB2ActiveUpload = null;
   globalB2State.__msSwB2TotalImported = 0;
   globalB2State.__msSwB2TotalAdopted = 0;
   globalB2State.__msSwB2TotalDupes = 0;

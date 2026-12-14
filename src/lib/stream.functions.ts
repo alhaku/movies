@@ -300,7 +300,7 @@ export const warmStreamSource = createServerFn({ method: "POST" })
             "movieId" in data ? "movie" : "episode",
           );
           if (b2Mirror) {
-            const b2Playback = buildSoftwatchBackblazePlayback(b2Mirror, {
+            const b2Playback = await buildSoftwatchBackblazePlayback(b2Mirror, {
               expiresInSeconds: 120,
             });
             if (b2Playback) {
@@ -961,8 +961,8 @@ export const getStream = createServerFn({ method: "POST" })
 
     // Keep automatic SoftWatch -> Backblaze B2 archiver running in background;
     // only serve live viewers directly from B2 when B2_SOFTWATCH_PLAYBACK_ENABLED=true.
-    let backblazePlayback: ReturnType<
-      (typeof import("./softwatch-backblaze.server"))["buildSoftwatchBackblazePlayback"]
+    let backblazePlayback: Awaited<
+      ReturnType<(typeof import("./softwatch-backblaze.server"))["buildSoftwatchBackblazePlayback"]>
     > = null;
     if (!bunnyRef && !hasBunnyCdnFallback && !mirrorPlayback && munowatchId) {
       const {
@@ -1008,7 +1008,7 @@ export const getStream = createServerFn({ method: "POST" })
                 60,
                 Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
               );
-          backblazePlayback = buildSoftwatchBackblazePlayback(readyB2Mirror, {
+          backblazePlayback = await buildSoftwatchBackblazePlayback(readyB2Mirror, {
             expiresInSeconds: ttlSeconds,
           });
         }
