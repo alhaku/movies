@@ -21,6 +21,7 @@ import type {
   VidSrcPublicConfig,
   VidSrcUrlFormat,
 } from "./vidsrc.server";
+import type { TmdbBulkImportSummary, TmdbMediaCategory } from "./tmdb-catalog.server";
 
 export type {
   VidSrcAuthorizedPlaybackResult,
@@ -40,6 +41,8 @@ export type {
   VidSrcProviderConfig,
   VidSrcPublicConfig,
   VidSrcUrlFormat,
+  TmdbBulkImportSummary,
+  TmdbMediaCategory,
 };
 
 const VidSrcIdSchema = z.union([
@@ -150,8 +153,23 @@ const IdListSchema = z
 const VidSrcCatalogInputSchema = z
   .object({
     tab: z.enum(["all", "movie", "tv", "episode"]).optional(),
+    category: z.enum(["trending", "popular", "top_rated", "new_releases"]).optional(),
+    genre: z.string().trim().max(40).optional(),
     query: z.string().trim().max(120).optional(),
     page: z.number().int().min(1).max(5_000).optional(),
+  })
+  .strict();
+
+const BulkImportTmdbSchema = z
+  .object({
+    includeMovies: z.boolean().optional(),
+    includeTv: z.boolean().optional(),
+    categories: z
+      .array(z.enum(["trending", "popular", "top_rated", "new_releases"]))
+      .max(4)
+      .optional(),
+    pagesPerCategory: z.number().int().min(1).max(5).optional(),
+    includePopularGenres: z.boolean().optional(),
   })
   .strict();
 
@@ -169,9 +187,46 @@ export const getVidSrcCatalogFn = createServerFn({ method: "GET" })
     const { getVidSrcCatalog } = await import("./vidsrc.server");
     return getVidSrcCatalog({
       tab: data.tab ?? "all",
+      category: data.category ?? "trending",
+      genre: data.genre ?? "",
       query: data.query ?? "",
       page: data.page ?? 1,
     });
+  });
+
+export const importAdminTmdbCatalogFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => BulkImportTmdbSchema.parse(d ?? {}))
+  .handler(async ({ context, data }): Promise<TmdbBulkImportSummary> => {
+    const { logAdminAction, requireAdminAccess } = await import("./admin-auth.server");
+    const admin = await requireAdminAccess(context);
+    const { importTmdbCategoriesToDb } = await import("./tmdb-catalog.server");
+
+    const summary = await importTmdbCategoriesToDb({
+      includeMovies: data.includeMovies ?? true,
+      includeTv: data.includeTv ?? true,
+      categories: data.categories,
+      pagesPerCategory: data.pagesPerCategory ?? 2,
+      includePopularGenres: data.includePopularGenres ?? true,
+    });
+
+    await logAdminAction({
+      actor: admin,
+      action: "vidsrc.catalog.import_tmdb_all",
+      targetType: "catalog",
+      targetId: summary.categoriesProcessed.join(","),
+      metadata: {
+        moviesDiscovered: summary.moviesDiscovered,
+        moviesImported: summary.moviesImported,
+        moviesUpdated: summary.moviesUpdated,
+        seriesDiscovered: summary.seriesDiscovered,
+        seriesImported: summary.seriesImported,
+        seriesUpdated: summary.seriesUpdated,
+        genresLinked: summary.genresLinked,
+      },
+    });
+
+    return summary;
   });
 
 export const resolveVidSrcPlaybackFn = createServerFn({ method: "POST" })

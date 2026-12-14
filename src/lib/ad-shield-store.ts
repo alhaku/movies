@@ -69,10 +69,19 @@ export function resetAdShieldBlockedCount(): void {
   emitChange();
 }
 
+const SERVER_SNAPSHOT: AdShieldSnapshot = Object.freeze({
+  enabled: true,
+  blockedCount: 0,
+});
+
+export function getServerAdShieldSnapshot(): AdShieldSnapshot {
+  return SERVER_SNAPSHOT;
+}
+
 export function useAdShieldState(): AdShieldSnapshot {
   return useSyncExternalStore(
     subscribeAdShield,
     getAdShieldSnapshot,
-    () => ({ enabled: true, blockedCount: 0 }),
+    getServerAdShieldSnapshot,
   );
 }

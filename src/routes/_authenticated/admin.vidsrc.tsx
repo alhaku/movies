@@ -39,9 +39,11 @@ import {
   fetchAdminVidSrcIdListFn,
   fetchAdminVidSrcLatestFn,
   getAdminVidSrcDashboardFn,
+  importAdminTmdbCatalogFn,
   importAdminVidSrcLatestFn,
   testAdminVidSrcIntegrationFn,
   updateAdminVidSrcConfigFn,
+  type TmdbBulkImportSummary,
   type VidSrcAuthorizedPlaybackResult,
   type VidSrcCatalogImportSummary,
   type VidSrcContentInfoResult,
@@ -69,6 +71,7 @@ function AdminVidSrcPage() {
   const fetchInfo = useServerFn(fetchAdminVidSrcContentInfoFn);
   const fetchLatest = useServerFn(fetchAdminVidSrcLatestFn);
   const importLatest = useServerFn(importAdminVidSrcLatestFn);
+  const importAllTmdb = useServerFn(importAdminTmdbCatalogFn);
   const fetchIdList = useServerFn(fetchAdminVidSrcIdListFn);
 
   const dashboard = useQuery({
@@ -108,6 +111,7 @@ function AdminVidSrcPage() {
     null,
   );
   const [lastImport, setLastImport] = useState<VidSrcCatalogImportSummary | null>(null);
+  const [lastBulkImport, setLastBulkImport] = useState<TmdbBulkImportSummary | null>(null);
 
   // Content ID Lists inspector (`/ids/*.txt`)
   const [idListFile, setIdListFile] = useState<VidSrcIdListFile>("movie_tmdb.txt");
@@ -268,6 +272,28 @@ function AdminVidSrcPage() {
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to import VidSrc listing.");
+    },
+  });
+
+  const bulkTmdbImportMutation = useMutation({
+    mutationFn: () =>
+      importAllTmdb({
+        data: {
+          includeMovies: true,
+          includeTv: true,
+          pagesPerCategory: 2,
+          includePopularGenres: true,
+        },
+      }),
+    onSuccess: (summary) => {
+      setLastBulkImport(summary);
+      toast.success(
+        `Bulk import finished: ${summary.moviesImported} new movies (${summary.moviesUpdated} updated) and ${summary.seriesImported} new TV shows (${summary.seriesUpdated} updated).`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin-vidsrc-dashboard"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Bulk TMDB import failed.");
     },
   });
 
@@ -897,6 +923,45 @@ function AdminVidSrcPage() {
               )}
             </div>
           </div>
+
+          {/* Bulk TMDB Category Importer (Trending, Popular, Top Rated, New Releases & Genres) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3.5">
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-foreground">
+                Bulk Import All TMDB Categories (Movies &amp; TV)
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Imports Trending, Popular, Top Rated, New Releases, and top genres directly into
+                MovieStream&apos;s catalog with TMDB IDs, posters, ratings, and genre links.
+              </p>
+            </div>
+            <Button
+              type="button"
+              onClick={() => bulkTmdbImportMutation.mutate()}
+              disabled={bulkTmdbImportMutation.isPending}
+            >
+              <DownloadCloud className="size-4" />
+              {bulkTmdbImportMutation.isPending ? "Importing All…" : "Import All Movies & TV"}
+            </Button>
+          </div>
+
+          {lastBulkImport && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+              <p className="font-medium">
+                Bulk TMDB Import: {lastBulkImport.moviesDiscovered} movies discovered (
+                {lastBulkImport.moviesImported} new, {lastBulkImport.moviesUpdated} updated) ·{" "}
+                {lastBulkImport.seriesDiscovered} TV shows discovered (
+                {lastBulkImport.seriesImported} new, {lastBulkImport.seriesUpdated} updated) ·{" "}
+                {lastBulkImport.genresLinked} genre links · Bunny uploads:{" "}
+                {lastBulkImport.bunnyUploadsTriggered}
+              </p>
+              {lastBulkImport.errors.length > 0 && (
+                <p className="mt-1 text-amber-300">
+                  Notes: {lastBulkImport.errors.slice(0, 3).join(" | ")}
+                </p>
+              )}
+            </div>
+          )}
 
           {lastImport && (
             <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">

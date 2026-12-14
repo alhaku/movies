@@ -1,29 +1,41 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
+  Award,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  DownloadCloud,
   Film,
+  Flame,
   ListVideo,
   Loader2,
   Play,
   PlayCircle,
   Search,
   Settings,
+  Sparkles,
   Star,
+  TrendingUp,
   Tv,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { PageHeader } from "@/components/ms/PageHeader";
 import { TheaterPlayer } from "@/components/ms/TheaterPlayer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/use-auth";
 import {
+  getGenresForMediaType,
+  TMDB_CATEGORY_OPTIONS,
+  type TmdbMediaCategory,
+} from "@/lib/tmdb-categories";
+import {
   getVidSrcCatalogFn,
+  importAdminTmdbCatalogFn,
   type VidSrcCatalogItem,
   type VidSrcCatalogTab,
 } from "@/lib/vidsrc.functions";
@@ -37,12 +49,13 @@ export const Route = createFileRoute("/vidsrc")({
       {
         name: "description",
         content:
-          "Browse and stream movies, TV shows, and latest episodes with VidSrc playback on MovieStream.",
+          "Browse Trending, Popular, Top Rated, and New Releases movies & TV shows with genre filters and instant VidSrc playback on MovieStream.",
       },
       { property: "og:title", content: "VidSrc Movies & TV — MovieStream" },
       {
         property: "og:description",
-        content: "Stream movies, TV series, and latest episodes on MovieStream via VidSrc.",
+        content:
+          "Stream Trending, Popular, Top Rated, and New Release movies & TV series on MovieStream via VidSrc.",
       },
     ],
   }),
@@ -61,6 +74,13 @@ type ActiveTheaterItem = {
   season?: number;
   episode?: number;
   seasonsCount?: number | null;
+};
+
+const CATEGORY_ICONS: Record<TmdbMediaCategory, typeof Flame> = {
+  trending: Flame,
+  popular: TrendingUp,
+  top_rated: Award,
+  new_releases: Sparkles,
 };
 
 const POSTER_PALETTES = [
@@ -208,14 +228,16 @@ function VidSrcTitleCard({
           <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>{item.releaseYear ?? "—"}</span>
             <span>·</span>
-            <span>
+            <span className="truncate">
               {episodeTag
                 ? episodeTag
-                : item.mediaType === "tv"
-                  ? item.seasonsCount
-                    ? `${item.seasonsCount} Season${item.seasonsCount > 1 ? "s" : ""}`
-                    : "TV Series"
-                  : item.quality || "Movie"}
+                : item.genres.length > 0
+                  ? item.genres.slice(0, 2).join(" / ")
+                  : item.mediaType === "tv"
+                    ? item.seasonsCount
+                      ? `${item.seasonsCount} Season${item.seasonsCount > 1 ? "s" : ""}`
+                      : "TV Series"
+                    : item.quality || "Movie"}
             </span>
           </p>
         </div>
@@ -232,19 +254,35 @@ function VidSrcTitleCard({
 function VidSrcBrowsePage() {
   const { isAdmin } = useAuth();
   const fetchCatalog = useServerFn(getVidSrcCatalogFn);
+  const runBulkImport = useServerFn(importAdminTmdbCatalogFn);
   const playerAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const [tab, setTab] = useState<VidSrcCatalogTab>("all");
+  const [category, setCategory] = useState<TmdbMediaCategory>("trending");
+  const [selectedGenre, setSelectedGenre] = useState<string>("");
   const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(48);
   const [activeItem, setActiveItem] = useState<ActiveTheaterItem | null>(null);
 
+  const genreOptions = useMemo(
+    () => getGenresForMediaType(tab === "tv" ? "tv" : tab === "movie" ? "movie" : "all"),
+    [tab],
+  );
+
+  // Clear selected genre if switching to TV/Movie and that genre slug doesn't exist in the new list
+  useEffect(() => {
+    if (!selectedGenre) return;
+    if (!genreOptions.some((g) => g.slug === selectedGenre)) {
+      setSelectedGenre("");
+    }
+  }, [genreOptions, selectedGenre]);
+
   useEffect(() => {
     setVisibleCount(48);
     setPage(1);
-  }, [tab, debouncedQuery]);
+  }, [tab, category, selectedGenre, debouncedQuery]);
 
   useEffect(() => {
     setVisibleCount(48);
@@ -256,15 +294,49 @@ function VidSrcBrowsePage() {
   }, [searchInput]);
 
   const catalogQuery = useQuery({
-    queryKey: ["vidsrc-catalog", tab, debouncedQuery, page],
+    queryKey: ["vidsrc-catalog", tab, category, selectedGenre, debouncedQuery, page],
     staleTime: 60_000,
     placeholderData: (prev) => prev,
-    queryFn: () => fetchCatalog({ data: { tab, query: debouncedQuery, page } }),
+    queryFn: () =>
+      fetchCatalog({
+        data: {
+          tab,
+          category,
+          genre: selectedGenre,
+          query: debouncedQuery,
+          page,
+        },
+      }),
+  });
+
+  const bulkImportMutation = useMutation({
+    mutationFn: () =>
+      runBulkImport({
+        data: {
+          includeMovies: true,
+          includeTv: true,
+          pagesPerCategory: 2,
+          includePopularGenres: true,
+        },
+      }),
+    onSuccess: (summary) => {
+      toast.success(
+        `Imported ${summary.moviesImported} new movies (${summary.moviesUpdated} updated) and ${summary.seriesImported} new TV shows (${summary.seriesUpdated} updated) into MovieStream.`,
+      );
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Failed to import TMDB catalog.");
+    },
   });
 
   const config = catalogQuery.data?.config;
   const items = useMemo(() => catalogQuery.data?.items ?? [], [catalogQuery.data?.items]);
   const hasMorePages = Boolean(catalogQuery.data?.hasMorePages);
+
+  const activeCategoryLabel =
+    TMDB_CATEGORY_OPTIONS.find((c) => c.id === category)?.label ?? "Trending";
+  const activeGenreLabel =
+    genreOptions.find((g) => g.slug === selectedGenre)?.name ?? "";
 
   const directMediaId = useMemo(() => {
     const trimmed = searchInput.trim();
@@ -319,7 +391,7 @@ function VidSrcBrowsePage() {
     <div className="pb-16">
       <PageHeader
         title="VidSrc"
-        subtitle="Browse and stream movies, TV series, and latest episodes inline with VidSrc playback."
+        subtitle="Explore Trending, Popular, Top Rated, and New Release movies & TV shows by genre with instant inline playback."
       />
 
       <div className="mx-auto max-w-[1600px] px-4 md:px-8">
@@ -368,11 +440,11 @@ function VidSrcBrowsePage() {
               )}
             </div>
 
-            {/* Top Controls Row: Content Type Filter + Search + Direct ID Play + Admin */}
-            <div className="mb-6 flex flex-col gap-3 rounded-xl border border-border/80 bg-surface/70 p-3.5 sm:p-4">
+            {/* Discovery Controls Panel: Media Type + Dynamic TMDB Categories + Genre Filter + Search */}
+            <div className="mb-6 flex flex-col gap-3.5 rounded-xl border border-border/80 bg-surface/75 p-3.5 sm:p-4">
+              {/* Row 1: Media Type Switcher & Pagination */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                {/* Content Type Tabs */}
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Media type">
                   {(
                     [
                       { id: "all" as const, label: "All Titles", icon: Clapperboard },
@@ -393,6 +465,8 @@ function VidSrcBrowsePage() {
                       <button
                         key={item.id}
                         type="button"
+                        role="tab"
+                        aria-selected={active}
                         onClick={() => setTab(item.id)}
                         className={cn(
                           "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm",
@@ -438,14 +512,84 @@ function VidSrcBrowsePage() {
                 )}
               </div>
 
-              {/* Search Row */}
-              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              {/* Row 2: Dynamic TMDB Categories (Trending, Popular, Top Rated, New Releases) */}
+              {tab !== "episode" && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-3"
+                  aria-label="Media category"
+                  data-testid="tmdb-category-bar"
+                >
+                  {TMDB_CATEGORY_OPTIONS.map((opt) => {
+                    const Icon = CATEGORY_ICONS[opt.id];
+                    const active = category === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setCategory(opt.id)}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors",
+                          active
+                            ? "border-primary/80 bg-primary/15 text-primary"
+                            : "border-border/80 bg-background/40 text-muted-foreground hover:border-border hover:text-foreground",
+                        )}
+                      >
+                        <Icon className="size-3.5" />
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Row 3: Dynamic Genre Filter Bar */}
+              {tab !== "episode" && (
+                <div
+                  className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]"
+                  aria-label="Genre filters"
+                  data-testid="tmdb-genre-bar"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGenre("")}
+                    className={cn(
+                      "shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                      selectedGenre === ""
+                        ? "border-foreground/50 bg-foreground text-background"
+                        : "border-border/70 bg-background/40 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    All Genres
+                  </button>
+                  {genreOptions.map((genre) => {
+                    const active = selectedGenre === genre.slug;
+                    return (
+                      <button
+                        key={genre.slug}
+                        type="button"
+                        onClick={() => setSelectedGenre(active ? "" : genre.slug)}
+                        className={cn(
+                          "shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border/70 bg-background/40 text-muted-foreground hover:border-border hover:text-foreground",
+                        )}
+                      >
+                        {genre.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Row 4: Search + Direct ID Play + Admin Bulk Import */}
+              <div className="flex flex-col gap-2.5 border-t border-border/60 pt-3 sm:flex-row sm:items-center">
                 <div className="relative flex-1">
                   <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="Search VidSrc titles, IMDb ID (tt1300854), or TMDB ID…"
+                    placeholder="Search any movie or TV show, IMDb ID (tt1300854), or TMDB ID…"
                     className="pl-9 pr-9"
                   />
                   {searchInput && (
@@ -488,7 +632,21 @@ function VidSrcBrowsePage() {
                 )}
 
                 {isAdmin && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="hero"
+                      size="sm"
+                      disabled={bulkImportMutation.isPending}
+                      onClick={() => bulkImportMutation.mutate()}
+                    >
+                      {bulkImportMutation.isPending ? (
+                        <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                      ) : (
+                        <DownloadCloud className="mr-1.5 size-3.5" />
+                      )}
+                      {bulkImportMutation.isPending ? "Importing…" : "Import All Movies & TV"}
+                    </Button>
                     <Button asChild variant="outline" size="sm">
                       <Link to="/admin/vidsrc">
                         <Settings className="mr-1.5 size-3.5" />
@@ -501,47 +659,67 @@ function VidSrcBrowsePage() {
             </div>
 
             {/* Results summary line */}
-            <div className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
                 {catalogQuery.isLoading && items.length === 0
-                  ? "Loading VidSrc titles…"
-                  : `${items.length} title${items.length === 1 ? "" : "s"} available on VidSrc${!debouncedQuery ? ` · Page ${page}` : ""}`}
+                  ? "Loading catalog…"
+                  : `${items.length} title${items.length === 1 ? "" : "s"} · ${
+                      tab === "episode"
+                        ? "Latest Episodes"
+                        : debouncedQuery
+                          ? `Search: "${debouncedQuery}"`
+                          : `${activeCategoryLabel}${activeGenreLabel ? ` · ${activeGenreLabel}` : ""}`
+                    }${!debouncedQuery ? ` · Page ${page}` : ""}`}
               </span>
-              {catalogQuery.isFetching && items.length > 0 && (
-                <span className="inline-flex items-center gap-1.5 text-primary">
-                  <Loader2 className="size-3 animate-spin" /> Updating…
-                </span>
-              )}
+              <div className="flex items-center gap-3">
+                {selectedGenre && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGenre("")}
+                    className="text-primary underline-offset-2 hover:underline"
+                  >
+                    Clear genre filter
+                  </button>
+                )}
+                {catalogQuery.isFetching && items.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5 text-primary">
+                    <Loader2 className="size-3 animate-spin" /> Updating…
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Catalog Grid */}
             {catalogQuery.isLoading && items.length === 0 ? (
               <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3">
                 <Loader2 className="size-8 animate-spin text-primary" />
-                <p className="text-sm text-muted-foreground">Loading VidSrc library…</p>
+                <p className="text-sm text-muted-foreground">Loading TMDB &amp; VidSrc library…</p>
               </div>
             ) : items.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface/60 px-6 py-16 text-center">
                 <Clapperboard className="mb-3 size-10 text-muted-foreground/50" />
                 <p className="text-sm font-medium text-foreground">
                   {searchInput
-                    ? "No VidSrc titles match your search on this page."
-                    : "No VidSrc movies or TV shows are available right now."}
+                    ? "No titles match your search right now."
+                    : "No titles found for this category and genre filter."}
                 </p>
                 <p className="mt-1 max-w-md text-xs text-muted-foreground">
                   {searchInput
-                    ? "Try a different title, clear the search filter, or enter an IMDb ID (e.g. tt1300854) or TMDB ID to play directly."
-                    : "Try refreshing or check your VidSrc provider settings."}
+                    ? "Try a different title, clear the genre/search filter, or enter an IMDb ID (e.g. tt1300854) or TMDB ID to play directly."
+                    : "Try switching categories or clearing the active genre filter."}
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                  {searchInput && (
+                  {(searchInput || selectedGenre) && (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => setSearchInput("")}
+                      onClick={() => {
+                        setSearchInput("");
+                        setSelectedGenre("");
+                      }}
                     >
-                      Clear Search
+                      Reset Filters
                     </Button>
                   )}
                   {isAdmin && (
