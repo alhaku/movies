@@ -23,7 +23,41 @@ export const APPROVED_VIDSRC_DOMAINS = [
 
 export type ApprovedVidSrcDomain = (typeof APPROVED_VIDSRC_DOMAINS)[number];
 
+/**
+ * Active embeddable VidSrc mirrors (default: `vidsrc.sh`).
+ * Excludes `vidsrc.cc` (sends `X-Frame-Options: SAMEORIGIN` / 403) and
+ * `vidsrc.in` / `.xyz` / `.vip` / `.pro` / `.icu` (return 502 Bad Gateway).
+ */
+export const WORKING_VIDSRC_DOMAINS = [
+  "vidsrc.sh",
+  "vidsrc.me",
+  "vidsrc.to",
+  "vidsrc.net",
+  "vidsrc.pm",
+  "vidsrcme.ru",
+  "vidsrcme.su",
+] as const;
+
+export type WorkingVidSrcDomain = (typeof WORKING_VIDSRC_DOMAINS)[number];
+
+const UNAVAILABLE_VIDSRC_DOMAIN_SET: ReadonlySet<string> = new Set([
+  "vidsrc.cc",
+  "vidsrc.in",
+  "vidsrc.xyz",
+  "vidsrc.vip",
+  "vidsrc.pro",
+  "vidsrc.icu",
+]);
+
 const APPROVED_VIDSRC_DOMAIN_SET: ReadonlySet<string> = new Set(APPROVED_VIDSRC_DOMAINS);
+
+export function sanitizeWorkingVidSrcDomain(input: unknown): WorkingVidSrcDomain {
+  const parsed = parseApprovedVidSrcDomain(input);
+  if (UNAVAILABLE_VIDSRC_DOMAIN_SET.has(parsed)) {
+    return DEFAULT_VIDSRC_DOMAIN;
+  }
+  return parsed as WorkingVidSrcDomain;
+}
 
 const IMDB_ID_RE = /^tt\d{5,12}$/i;
 const TMDB_ID_RE = /^\d{1,12}$/;

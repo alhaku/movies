@@ -5,6 +5,7 @@ import {
   DEFAULT_PLAYER_SETTINGS,
   parseApprovedVidSrcDomain,
   resolveVidSrcSourceId,
+  sanitizeWorkingVidSrcDomain,
   type ApprovedVidSrcDomain,
   type MediaType,
   type PlayerSettings,
@@ -65,7 +66,7 @@ export function loadPlayerSettings(): PlayerSettings {
     const parsed = JSON.parse(raw) as Partial<PlayerSettings> | null;
     if (!parsed || typeof parsed !== "object") return { ...DEFAULT_PLAYER_SETTINGS };
     return {
-      domain: parseApprovedVidSrcDomain(parsed.domain),
+      domain: sanitizeWorkingVidSrcDomain(parsed.domain),
       autoplay: Boolean(parsed.autoplay),
       autonext: parsed.autonext !== false,
       useTvPicker: Boolean(parsed.useTvPicker),
@@ -84,7 +85,7 @@ export function savePlayerSettings(settings: PlayerSettings): void {
   try {
     const normalized: PlayerSettings = {
       ...settings,
-      domain: parseApprovedVidSrcDomain(settings.domain),
+      domain: sanitizeWorkingVidSrcDomain(settings.domain),
     };
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
   } catch {

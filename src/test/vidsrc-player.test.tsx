@@ -17,6 +17,7 @@ import {
   isApprovedEmbedUrl,
   parseApprovedVidSrcDomain,
   resolveVidSrcSourceId,
+  sanitizeWorkingVidSrcDomain,
 } from "@/lib/vidsrc-player";
 import { loadWatchProgress, saveWatchProgress } from "@/lib/vidsrc-service";
 
@@ -50,6 +51,19 @@ describe("vidsrc-player allowlist, URL builder & iframe sandbox compatibility", 
     expect(parseApprovedVidSrcDomain("https://user:pass@vidsrc.me")).toBe(DEFAULT_VIDSRC_DOMAIN);
     expect(parseApprovedVidSrcDomain("https://vidsrc.me:8443")).toBe(DEFAULT_VIDSRC_DOMAIN);
     expect(parseApprovedVidSrcDomain("javascript:alert(1)")).toBe(DEFAULT_VIDSRC_DOMAIN);
+
+    // Unavailable mirrors (vidsrc.cc SAMEORIGIN + 502 mirrors) fall back to vidsrc.sh
+    for (const badMirror of [
+      "vidsrc.cc",
+      "vidsrc.in",
+      "vidsrc.xyz",
+      "vidsrc.vip",
+      "vidsrc.pro",
+      "vidsrc.icu",
+    ]) {
+      expect(sanitizeWorkingVidSrcDomain(badMirror)).toBe("vidsrc.sh");
+    }
+    expect(sanitizeWorkingVidSrcDomain("vidsrc.to")).toBe("vidsrc.to");
   });
 
   it("prefers valid IMDb ID over TMDB ID and rejects malformed IDs", () => {

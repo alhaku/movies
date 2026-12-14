@@ -293,7 +293,11 @@ describe("Phase 2 — API & Transport Hardening (CORS, CSRF, Methods, Headers, T
     const htmlReq = new Request("https://moviestream.test/", { method: "GET" });
     applySecurityHeaders(htmlHeaders, htmlReq, "/");
     expect(htmlHeaders.get("X-Frame-Options")).toBe("SAMEORIGIN");
-    expect(htmlHeaders.get("Content-Security-Policy")).toContain("default-src 'self'");
+    const htmlCsp = htmlHeaders.get("Content-Security-Policy") ?? "";
+    expect(htmlCsp).toBe("base-uri 'self'; object-src 'none'");
+    expect(htmlCsp).not.toContain("frame-src");
+    expect(htmlCsp).not.toContain("default-src");
+    expect(htmlHeaders.get("Cross-Origin-Embedder-Policy")).toBeNull();
   });
 
   it("returns HTTP 504 on request timeout without hanging", async () => {

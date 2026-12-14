@@ -295,20 +295,9 @@ export function enforceAllowedHttpMethods(request: Request): Response | null {
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-const HTML_CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https:",
-  "style-src 'self' 'unsafe-inline' https:",
-  "img-src 'self' data: blob: https: https://*.yocinema.dpdns.org https://*.jeliostarrdev.qzz.io",
-  "media-src 'self' blob: data: https: https://*.yocinema.dpdns.org https://*.jeliostarrdev.qzz.io",
-  "font-src 'self' data: https:",
-  "connect-src 'self' https: wss: https://*.yocinema.dpdns.org https://*.jeliostarrdev.qzz.io",
-  "frame-src 'self' https://iframe.mediadelivery.net https://*.mediadelivery.net https://www.rivestream.app https://rivestream.app https://*.rivestream.app https://www.youtube.com https://player.vimeo.com",
-  "worker-src 'self' blob:",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ");
+// Narrow HTML CSP: omit `default-src` and `frame-src` because VidSrc embeds a nested iframe
+// from dynamic player domains that `frame-src` / `default-src` would block.
+const HTML_CSP = "base-uri 'self'; object-src 'none'";
 
 /**
  * Applies standard defense-in-depth HTTP security headers to every response.

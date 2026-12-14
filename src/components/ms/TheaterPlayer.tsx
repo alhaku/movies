@@ -33,14 +33,14 @@ import {
 } from "@/lib/ad-shield-store";
 import { installParentNavigationGuard } from "@/lib/site-ad-blocker";
 import {
-  APPROVED_VIDSRC_DOMAINS,
   buildVidSrcEmbedUrl,
   getCompatibleIframeSandbox,
   getSafeIframeOrigin,
   isApprovedEmbedUrl,
-  parseApprovedVidSrcDomain,
   parseValidHttpsSubtitleUrl,
   resolveVidSrcSourceId,
+  sanitizeWorkingVidSrcDomain,
+  WORKING_VIDSRC_DOMAINS,
   type ApprovedVidSrcDomain,
   type MediaType,
   type PlayerSettings,
@@ -128,9 +128,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   const [settings, setSettings] = useState<PlayerSettings>(() => {
     const stored = loadPlayerSettings();
     if (defaultDomain && stored.domain === "vidsrc.sh") {
-      return { ...stored, domain: parseApprovedVidSrcDomain(defaultDomain) };
+      return { ...stored, domain: sanitizeWorkingVidSrcDomain(defaultDomain) };
     }
-    return stored;
+    return { ...stored, domain: sanitizeWorkingVidSrcDomain(stored.domain) };
   });
 
   const [season, setSeason] = useState(initialSeason);
@@ -161,7 +161,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
   const adShield = useAdShieldState();
   const approvedDomain = useMemo(
-    () => parseApprovedVidSrcDomain(settings.domain),
+    () => sanitizeWorkingVidSrcDomain(settings.domain),
     [settings.domain],
   );
   const useTvPicker = mediaType === "tv" && Boolean(settings.useTvPicker);
@@ -187,7 +187,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
       const next: PlayerSettings = {
         ...prev,
         ...patch,
-        domain: parseApprovedVidSrcDomain(patch.domain ?? prev.domain),
+        domain: sanitizeWorkingVidSrcDomain(patch.domain ?? prev.domain),
       };
       savePlayerSettings(next);
       return next;
@@ -789,7 +789,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                 }
                 className="h-9 w-full rounded-lg border border-white/15 bg-zinc-950 px-2.5 text-xs text-white outline-none focus:ring-1 focus:ring-primary"
               >
-                {APPROVED_VIDSRC_DOMAINS.map((dom) => (
+                {WORKING_VIDSRC_DOMAINS.map((dom) => (
                   <option key={dom} value={dom}>
                     {dom}
                   </option>
