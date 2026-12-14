@@ -253,6 +253,26 @@ function pruneMemoryLockouts(nowMs: number): void {
   }
 }
 
+const AUTH_SECURITY_RPC_TIMEOUT_MS = 2_000;
+const AUTH_SECURITY_META_TIMEOUT_MS = 1_500;
+
+async function raceWithTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function trySupabaseRpc<T>(
   fnName: "check_account_lockout" | "record_failed_login_attempt" | "reset_account_lockout",
   args: Record<string, unknown>,
@@ -266,12 +286,15 @@ async function trySupabaseRpc<T>(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const rpcFn = (supabaseAdmin as any)?.rpc;
     if (typeof rpcFn !== "function") return { ok: false };
-    const res = (await rpcFn.call(supabaseAdmin, fnName, args)) as {
-      data?: unknown;
-      error?: { message?: string } | null;
-    };
-    if (res.error) return { ok: false };
-    return { ok: true, data: res.data as T };
+    const raced = await raceWithTimeout(
+      Promise.resolve(rpcFn.call(supabaseAdmin, fnName, args)) as Promise<{
+        data?: unknown;
+        error?: { message?: string } | null;
+      }>,
+      AUTH_SECURITY_RPC_TIMEOUT_MS,
+    );
+    if (raced.timedOut || raced.value.error) return { ok: false };
+    return { ok: true, data: raced.value.data as T };
   } catch {
     return { ok: false };
   }
@@ -765,23 +788,29 @@ export async function lookupUserSecurityMetaByEmail(
   }
 
   try {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: profile } = await supabaseAdmin
-      .from("profiles")
-      .select("id")
-      .ilike("email", emailNormalized)
-      .limit(1)
-      .maybeSingle();
+    const raced = await raceWithTimeout(
+      (async () => {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { data: profile } = await supabaseAdmin
+          .from("profiles")
+          .select("id")
+          .ilike("email", emailNormalized)
+          .limit(1)
+          .maybeSingle();
 
-    const userId = profile?.id ?? null;
-    if (!userId) return { userId: null, isAdmin: false };
+        const userId = profile?.id ?? null;
+        if (!userId) return { userId: null, isAdmin: false };
 
-    const { data: isAdminFlag } = await supabaseAdmin.rpc("has_role", {
-      _user_id: userId,
-      _role: "admin",
-    });
+        const { data: isAdminFlag } = await supabaseAdmin.rpc("has_role", {
+          _user_id: userId,
+          _role: "admin",
+        });
 
-    return { userId, isAdmin: isAdminFlag === true };
+        return { userId, isAdmin: isAdminFlag === true };
+      })(),
+      AUTH_SECURITY_META_TIMEOUT_MS,
+    );
+    return raced.timedOut ? { userId: null, isAdmin: false } : raced.value;
   } catch {
     return { userId: null, isAdmin: false };
   }

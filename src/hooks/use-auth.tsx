@@ -331,11 +331,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
       }
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 3_000);
       try {
         const res = await fetch("/api/maintenance/status", {
           method: "GET",
           cache: "no-store",
           headers: { Accept: "application/json" },
+          signal: ctrl.signal,
         });
         if (!res.ok || !active) return;
         const data = (await res.json()) as { maintenance_enabled?: boolean };
@@ -344,24 +347,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } catch {
         // Ignore transient network glitches
+      } finally {
+        window.clearTimeout(timer);
       }
     };
 
     void checkMaintenance();
-    const intervalMs = isAdminContext ? 60_000 : 15_000;
+    const intervalMs = isAdminContext ? 60_000 : 45_000;
     const interval = window.setInterval(() => {
       void checkMaintenance();
     }, intervalMs);
-    const onFocus = () => {
-      if (!isAdminContext) {
-        void checkMaintenance();
-      }
-    };
-    window.addEventListener("focus", onFocus);
     return () => {
       active = false;
       window.clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
     };
   }, [isAdmin, isAdminLoading]);
 

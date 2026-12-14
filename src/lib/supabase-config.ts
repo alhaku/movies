@@ -104,12 +104,15 @@ export function isSafePublicSupabaseKey(raw?: string | null): boolean {
   }
 }
 
+const DEFAULT_SUPABASE_FETCH_TIMEOUT_MS = 20_000;
+
 /**
  * Standard fetch wrapper for Supabase JS clients that properly handles both
- * legacy JWT keys and modern opaque sb_publishable_ / sb_secret_ API keys.
+ * legacy JWT keys and modern opaque sb_publishable_ / sb_secret_ API keys,
+ * and enforces a bounded default timeout so stalled upstream connections cannot hang indefinitely.
  */
 export function createDirectSupabaseFetch(supabaseKey: string): typeof fetch {
-  return (input, init) => {
+  return async (input, init) => {
     const headers = new Headers(
       typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined,
     );
@@ -127,6 +130,17 @@ export function createDirectSupabaseFetch(supabaseKey: string): typeof fetch {
     }
 
     headers.set("apikey", supabaseKey);
-    return fetch(input, { ...init, headers });
+
+    if (init?.signal || typeof AbortController === "undefined") {
+      return fetch(input, { ...init, headers });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_SUPABASE_FETCH_TIMEOUT_MS);
+    try {
+      return await fetch(input, { ...init, headers, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }

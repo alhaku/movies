@@ -341,11 +341,15 @@ function MaintenanceWatcher({ pathname }: { pathname: string }) {
     let active = true;
 
     const pollStatus = async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 3_000);
       try {
         const res = await fetch("/api/maintenance/status", {
           method: "GET",
           cache: "no-store",
           headers: { Accept: "application/json" },
+          signal: ctrl.signal,
         });
         if (!res.ok || !active) return;
         const json = (await res.json()) as { maintenance_enabled?: boolean };
@@ -354,21 +358,18 @@ function MaintenanceWatcher({ pathname }: { pathname: string }) {
         }
       } catch {
         // Ignore transient network errors
+      } finally {
+        window.clearTimeout(timer);
       }
     };
 
     void pollStatus();
     const interval = window.setInterval(() => {
       void pollStatus();
-    }, 15_000);
-    const onFocus = () => {
-      void pollStatus();
-    };
-    window.addEventListener("focus", onFocus);
+    }, 45_000);
     return () => {
       active = false;
       window.clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
     };
   }, [pathname]);
 

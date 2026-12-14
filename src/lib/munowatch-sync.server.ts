@@ -2534,21 +2534,23 @@ export function ensureMunowatchScheduler() {
           .limit(1),
         supabaseAdmin
           .from("movies")
-          .select("id", { head: true, count: "exact" })
+          .select("id")
           .eq("published", true)
-          .ilike("title", "Media #%"),
+          .ilike("title", "Media #%")
+          .limit(1),
         supabaseAdmin
           .from("movies")
-          .select("id", { head: true, count: "exact" })
+          .select("id")
           .eq("published", true)
-          .ilike("description", "%Available for instant high-speed streaming%"),
+          .ilike("description", "%Available for instant high-speed streaming%")
+          .limit(1),
       ]);
 
       const lastRow = lastSuccessRes.data?.[0];
       const lastSyncTs = lastRow?.finished_at || lastRow?.started_at || null;
       const lastSyncMs = lastSyncTs ? Date.parse(lastSyncTs) : 0;
       const isStaleOrNeverSynced = !lastSyncMs || Date.now() - lastSyncMs >= intervalMs;
-      const stubCount = (stubTitleRes.count ?? 0) + (stubDescRes.count ?? 0);
+      const stubCount = (stubTitleRes.data?.length ?? 0) + (stubDescRes.data?.length ?? 0);
 
       if (isStaleOrNeverSynced || stubCount > 0) {
         const res = await syncMunowatchCatalog({

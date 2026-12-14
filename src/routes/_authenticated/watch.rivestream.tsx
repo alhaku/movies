@@ -22,7 +22,9 @@ import type { RiveStreamContentType, RiveStreamPlaybackMode } from "@/lib/rivest
 type RiveStreamWatchSearch = {
   type: RiveStreamContentType;
   tmdbId: number;
+  imdbId?: string;
   provider?: "rivestream" | "vidsrc";
+  from?: "rivestream" | "vidsrc";
   mode?: RiveStreamPlaybackMode;
   season?: number;
   episode?: number;
@@ -36,6 +38,12 @@ function parsePositiveIntParam(raw: unknown, max: number): number | undefined {
   const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : NaN;
   if (!Number.isInteger(n) || n < 1 || n > max) return undefined;
   return n;
+}
+
+function parseImdbIdParam(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  return /^tt\d{5,10}$/.test(trimmed) ? trimmed : undefined;
 }
 
 function parseModeParam(raw: unknown): RiveStreamPlaybackMode | undefined {
@@ -55,7 +63,14 @@ export const Route = createFileRoute("/_authenticated/watch/rivestream")({
   validateSearch: (raw: Record<string, unknown>): RiveStreamWatchSearch => {
     const type: RiveStreamContentType = raw["type"] === "tv" ? "tv" : "movie";
     const tmdbId = parsePositiveIntParam(raw["tmdbId"], 999_999_999) ?? 0;
+    const imdbId = parseImdbIdParam(raw["imdbId"]);
     const provider = raw["provider"] === "vidsrc" ? ("vidsrc" as const) : undefined;
+    const from =
+      raw["from"] === "vidsrc"
+        ? ("vidsrc" as const)
+        : raw["from"] === "rivestream"
+          ? ("rivestream" as const)
+          : undefined;
     const mode = parseModeParam(raw["mode"]);
     const season = type === "tv" ? parsePositiveIntParam(raw["season"], 200) ?? 1 : undefined;
     const episode = type === "tv" ? parsePositiveIntParam(raw["episode"], 5_000) ?? 1 : undefined;
@@ -71,7 +86,9 @@ export const Route = createFileRoute("/_authenticated/watch/rivestream")({
     return {
       type,
       tmdbId,
+      ...(imdbId ? { imdbId } : {}),
       ...(provider ? { provider } : {}),
+      ...(from ? { from } : {}),
       ...(mode ? { mode } : {}),
       ...(season ? { season } : {}),
       ...(episode ? { episode } : {}),
@@ -83,7 +100,7 @@ export const Route = createFileRoute("/_authenticated/watch/rivestream")({
   },
   head: () => ({
     meta: [
-      { title: "RiveStream Player — MovieStream" },
+      { title: "Stream Player — MovieStream" },
       { name: "robots", content: "noindex" },
     ],
   }),
@@ -98,6 +115,13 @@ function WatchRiveStreamPage() {
   const vidsrcConfigQuery = useVidSrcConfig();
 
   const usingVidSrc = search.provider === "vidsrc";
+  const returnTo: "/vidsrc" | "/rivestream" =
+    search.from === "vidsrc" || (search.from !== "rivestream" && usingVidSrc)
+      ? "/vidsrc"
+      : "/rivestream";
+  const hasValidTmdbId = search.tmdbId > 0;
+  const hasValidImdbId = Boolean(search.imdbId);
+  const hasPlayableId = usingVidSrc ? hasValidTmdbId || hasValidImdbId : hasValidTmdbId;
   const resolvedMode: RiveStreamPlaybackMode =
     search.mode ?? riveConfigQuery.data?.defaultMode ?? "standard";
   const activeSource: PlaybackSourceId = usingVidSrc ? "vidsrc" : `rivestream:${resolvedMode}`;
@@ -105,14 +129,23 @@ function WatchRiveStreamPage() {
   const availableSources = useMemo(
     () =>
       buildAvailablePlaybackSources({
-        primaryLabel: "RiveStream",
+        primaryLabel: usingVidSrc ? "VidSrc" : "RiveStream",
         hasPrimarySource: false,
         contentType: search.type,
-        tmdbId: search.tmdbId > 0 ? search.tmdbId : null,
+        tmdbId: hasValidTmdbId ? search.tmdbId : null,
+        imdbId: search.imdbId ?? null,
         riveConfig: riveConfigQuery.data,
         vidsrcConfig: vidsrcConfigQuery.data,
       }),
-    [riveConfigQuery.data, search.tmdbId, search.type, vidsrcConfigQuery.data],
+    [
+      hasValidTmdbId,
+      riveConfigQuery.data,
+      search.imdbId,
+      search.tmdbId,
+      search.type,
+      usingVidSrc,
+      vidsrcConfigQuery.data,
+    ],
   );
 
   const season = search.type === "tv" ? search.season ?? 1 : undefined;
@@ -120,33 +153,35 @@ function WatchRiveStreamPage() {
   const maxSeasons = Math.max(search.seasonsCount ?? 5, season ?? 1, 1);
 
   const rivePlaybackQuery = useRiveStreamPlayback({
-    enabled: !usingVidSrc && search.tmdbId > 0,
+    enabled: !usingVidSrc && hasValidTmdbId,
     type: search.type,
-    tmdbId: search.tmdbId > 0 ? search.tmdbId : null,
+    tmdbId: hasValidTmdbId ? search.tmdbId : null,
     mode: resolvedMode,
     season,
     episode,
   });
 
   const savedVidSrcStartAt = useMemo(() => {
-    if (!usingVidSrc || typeof window === "undefined" || !search.tmdbId) return undefined;
+    const progressId = hasValidTmdbId ? String(search.tmdbId) : search.imdbId;
+    if (!usingVidSrc || typeof window === "undefined" || !progressId) return undefined;
     try {
       const seasonPart = search.type === "tv" && season ? `_s${season}` : "";
       const epPart = search.type === "tv" && episode ? `_e${episode}` : "";
       const raw = window.localStorage.getItem(
-        `ms_vidsrc_progress_${search.type}_${search.tmdbId}${seasonPart}${epPart}`,
+        `ms_vidsrc_progress_${search.type}_${progressId}${seasonPart}${epPart}`,
       );
       const parsed = raw ? Number(raw) : NaN;
       return Number.isFinite(parsed) && parsed > 5 ? Math.floor(parsed) : undefined;
     } catch {
       return undefined;
     }
-  }, [episode, search.tmdbId, search.type, season, usingVidSrc]);
+  }, [episode, hasValidTmdbId, search.imdbId, search.tmdbId, search.type, season, usingVidSrc]);
 
   const vidsrcPlaybackQuery = useVidSrcPlayback({
-    enabled: usingVidSrc && search.tmdbId > 0,
+    enabled: usingVidSrc && (hasValidTmdbId || hasValidImdbId),
     type: search.type,
-    tmdbId: search.tmdbId > 0 ? search.tmdbId : null,
+    tmdbId: hasValidTmdbId ? search.tmdbId : null,
+    imdbId: search.imdbId ?? null,
     season,
     episode,
     autoplay: vidsrcConfigQuery.data?.isCustomDomain ? true : undefined,
@@ -185,12 +220,20 @@ function WatchRiveStreamPage() {
 
   // Keep document title crisp when switching episodes or providers
   const providerDisplay = usingVidSrc ? "VidSrc" : "RiveStream";
+  const fallbackIdLabel = hasValidTmdbId
+    ? `TMDB #${search.tmdbId}`
+    : search.imdbId
+      ? `IMDb ${search.imdbId}`
+      : "";
   const displayTitle =
-    search.title || (search.type === "tv" ? `TV Series #${search.tmdbId}` : `Movie #${search.tmdbId}`);
+    search.title ||
+    (search.type === "tv"
+      ? `TV Series ${fallbackIdLabel || ""}`.trim()
+      : `Movie ${fallbackIdLabel || ""}`.trim());
   const displaySubtitle =
     search.type === "tv"
       ? `Season ${season} · Episode ${episode}${search.year ? ` · ${search.year}` : ""} · ${providerDisplay}`
-      : `${search.year ? `${search.year} · ` : ""}TMDB #${search.tmdbId} · ${providerDisplay}`;
+      : `${search.year ? `${search.year} · ` : ""}${fallbackIdLabel ? `${fallbackIdLabel} · ` : ""}${providerDisplay}`;
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -198,15 +241,18 @@ function WatchRiveStreamPage() {
     }
   }, [displayTitle, providerDisplay]);
 
-  if (!search.tmdbId || search.tmdbId <= 0) {
+  if (!hasPlayableId) {
     return (
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col items-center justify-center px-6 text-center">
-        <h1 className="font-display text-3xl text-foreground">Invalid TMDB Title</h1>
+        <h1 className="font-display text-3xl text-foreground">Invalid Title ID</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Choose a movie or TV show from the RiveStream tab to start watching.
+          Choose a movie or TV show from the {returnTo === "/vidsrc" ? "VidSrc" : "RiveStream"} tab
+          to start watching.
         </p>
         <Button asChild variant="hero" className="mt-6">
-          <Link to="/rivestream">Browse RiveStream</Link>
+          <Link to={returnTo}>
+            Browse {returnTo === "/vidsrc" ? "VidSrc" : "RiveStream"}
+          </Link>
         </Button>
       </div>
     );
@@ -227,7 +273,7 @@ function WatchRiveStreamPage() {
       <Paywall
         title={displayTitle}
         {...(search.poster ? { backdrop: search.poster } : {})}
-        backTo="/rivestream"
+        backTo={returnTo}
         variant={activePlaybackData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
       />
     );
@@ -313,7 +359,7 @@ function WatchRiveStreamPage() {
 
   return (
     <RiveStreamEmbedPlayer
-      key={`${usingVidSrc ? "vidsrc" : `rivestream-${resolvedMode}`}-${search.type}-${search.tmdbId}-${season ?? 0}-${episode ?? 0}`}
+      key={`${usingVidSrc ? "vidsrc" : `rivestream-${resolvedMode}`}-${search.type}-${search.tmdbId}-${search.imdbId ?? ""}-${season ?? 0}-${episode ?? 0}`}
       provider={usingVidSrc ? "vidsrc" : "rivestream"}
       embedUrl={activePlaybackData?.success ? activePlaybackData.embedUrl : null}
       allowedOrigin={
@@ -334,7 +380,7 @@ function WatchRiveStreamPage() {
       title={displayTitle}
       subtitle={displaySubtitle}
       poster={search.poster}
-      backTo="/rivestream"
+      backTo={returnTo}
       headerActions={headerActions}
       onPlayerCompleted={
         usingVidSrc && search.type === "tv" && episode

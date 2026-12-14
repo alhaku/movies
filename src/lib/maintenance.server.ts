@@ -24,8 +24,11 @@ export const MAINTENANCE_LOGIN_BLOCKED_MESSAGE =
 
 export const ADMIN_BYPASS_COOKIE_NAME = "ms_admin_bypass";
 const ADMIN_BYPASS_TTL_SECONDS = 12 * 60 * 60; // 12 hours
-const SETTINGS_CACHE_TTL_MS = 3_000; // 3s fast cache; immediately invalidated on save
+const SETTINGS_CACHE_TTL_MS = 30_000; // 30s fast cache; immediately invalidated on save
+const SETTINGS_FAILURE_BACKOFF_MS = 15_000; // avoid hammering an overloaded DB on timeout
+const SETTINGS_DB_TIMEOUT_MS = 2_500;
 const ADMIN_ROLE_CACHE_TTL_MS = 30_000; // 30s server-side role verification cache
+const ADMIN_ROLE_TIMEOUT_MS = 2_500;
 
 export const MAINTENANCE_SETUP_SQL = `
 CREATE TABLE IF NOT EXISTS public.app_settings (
@@ -92,10 +95,26 @@ type StoredMaintenanceRecord = AdminMaintenanceSettings;
 
 const FALLBACK_LOG_TRIGGER = "app_settings_maintenance";
 
-let cachedSettings: { value: StoredMaintenanceRecord; loadedAtMs: number } | null = null;
+let cachedSettings: { value: StoredMaintenanceRecord; loadedAtMs: number; ttlMs?: number } | null = null;
+let inFlightSettingsLoad: Promise<StoredMaintenanceRecord> | null = null;
 let bootstrapAttempted = false;
 
 const adminRoleCache = new Map<string, { isAdmin: boolean; expiresAtMs: number }>();
+
+async function withFastTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race([
+      work.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+    return res;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 const globalMaint = globalThis as unknown as {
   __msAdminCookieFallbackSecret?: string;
@@ -220,6 +239,7 @@ export function toPublicMaintenanceStatus(
 
 export function invalidateMaintenanceSettingsCache(): void {
   cachedSettings = null;
+  inFlightSettingsLoad = null;
 }
 
 export function invalidateAdminBypassRoleCache(userId?: string): void {
@@ -255,27 +275,13 @@ async function loadMaintenanceFromDb(
 
   // 1. Primary table: public.app_settings (singleton row id = 'global')
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let primaryRes = await (db as any)
+  const primaryRes = await (db as any)
     .from("app_settings")
     .select(
       "id, maintenance_enabled, maintenance_title, maintenance_message, maintenance_announcement, maintenance_end_time, updated_at, updated_by",
     )
     .eq("id", "global")
     .maybeSingle();
-
-  if (primaryRes.error && isMissingTableError(primaryRes.error) && !localMode) {
-    const bootstrapped = await tryAutoBootstrapAppSettingsTable();
-    if (bootstrapped) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      primaryRes = await (db as any)
-        .from("app_settings")
-        .select(
-          "id, maintenance_enabled, maintenance_title, maintenance_message, maintenance_announcement, maintenance_end_time, updated_at, updated_by",
-        )
-        .eq("id", "global")
-        .maybeSingle();
-    }
-  }
 
   if (!primaryRes.error) {
     const backend = localMode ? "local_store" : "app_settings";
@@ -342,19 +348,60 @@ export async function getMaintenanceSettings(options?: {
     Boolean(options?.admin) ||
     (typeof process !== "undefined" && Boolean(process.env["VITEST"]));
 
-  if (!bypassCache && cachedSettings && Date.now() - cachedSettings.loadedAtMs < SETTINGS_CACHE_TTL_MS) {
+  const effectiveTtl = cachedSettings?.ttlMs ?? SETTINGS_CACHE_TTL_MS;
+  if (!bypassCache && cachedSettings && Date.now() - cachedSettings.loadedAtMs < effectiveTtl) {
     return cachedSettings.value;
   }
 
-  try {
-    const record = await loadMaintenanceFromDb(options?.admin);
-    if (!options?.admin) {
-      cachedSettings = { value: record, loadedAtMs: Date.now() };
+  if (options?.admin || (typeof process !== "undefined" && Boolean(process.env["VITEST"]))) {
+    try {
+      const record = await loadMaintenanceFromDb(options?.admin);
+      if (!options?.admin) {
+        cachedSettings = { value: record, loadedAtMs: Date.now(), ttlMs: SETTINGS_CACHE_TTL_MS };
+      }
+      return record;
+    } catch {
+      return cachedSettings?.value ?? defaultMaintenanceRecord();
     }
-    return record;
-  } catch {
-    return cachedSettings?.value ?? defaultMaintenanceRecord();
   }
+
+  if (!options?.forceRefresh && inFlightSettingsLoad) {
+    return inFlightSettingsLoad;
+  }
+
+  const loadPromise = (async (): Promise<StoredMaintenanceRecord> => {
+    try {
+      const raced = await withFastTimeout(loadMaintenanceFromDb(), SETTINGS_DB_TIMEOUT_MS);
+      if (!raced.timedOut) {
+        cachedSettings = { value: raced.value, loadedAtMs: Date.now(), ttlMs: SETTINGS_CACHE_TTL_MS };
+        return raced.value;
+      }
+      const fallback = cachedSettings?.value ?? defaultMaintenanceRecord();
+      cachedSettings = {
+        value: fallback,
+        loadedAtMs: Date.now(),
+        ttlMs: SETTINGS_FAILURE_BACKOFF_MS,
+      };
+      return fallback;
+    } catch {
+      const fallback = cachedSettings?.value ?? defaultMaintenanceRecord();
+      cachedSettings = {
+        value: fallback,
+        loadedAtMs: Date.now(),
+        ttlMs: SETTINGS_FAILURE_BACKOFF_MS,
+      };
+      return fallback;
+    } finally {
+      if (inFlightSettingsLoad === loadPromise) {
+        inFlightSettingsLoad = null;
+      }
+    }
+  })();
+
+  if (!options?.forceRefresh) {
+    inFlightSettingsLoad = loadPromise;
+  }
+  return loadPromise;
 }
 
 /**
@@ -610,10 +657,19 @@ export async function verifyUserHasAdminRole(userId: string): Promise<boolean> {
     }
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data, error } = await supabaseAdmin.rpc("has_role", {
-      _user_id: userId,
-      _role: "admin",
-    });
+    const raced = await withFastTimeout(
+      Promise.resolve(
+        supabaseAdmin.rpc("has_role", {
+          _user_id: userId,
+          _role: "admin",
+        }),
+      ),
+      ADMIN_ROLE_TIMEOUT_MS,
+    );
+    if (raced.timedOut) {
+      return false;
+    }
+    const { data, error } = raced.value;
     const isAdmin = !error && data === true;
     adminRoleCache.set(userId, { isAdmin, expiresAtMs: now + ADMIN_ROLE_CACHE_TTL_MS });
     return isAdmin;

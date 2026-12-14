@@ -41,6 +41,40 @@ const GENERIC_RESEND_MESSAGE =
   "If an unconfirmed account exists for that email, a confirmation link has been sent.";
 const GENERIC_SIGNUP_CONFIRM_MESSAGE =
   "If this email is eligible, a confirmation link has been sent. Check your inbox or sign in if you already have an account.";
+const AUTH_UPSTREAM_TIMEOUT_MS = 22_000;
+const AUTH_UPSTREAM_UNAVAILABLE_MESSAGE =
+  "The sign-in service is temporarily unavailable or slow to respond. Please try again in a moment.";
+
+function isUpstreamAuthError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { status?: unknown; name?: unknown; message?: unknown; code?: unknown };
+  if (typeof err.status === "number" && (err.status === 0 || err.status >= 500 || err.status === 408)) {
+    return true;
+  }
+  const name = typeof err.name === "string" ? err.name : "";
+  if (/AuthRetryableFetchError|AbortError|TimeoutError/i.test(name)) return true;
+  const msg = typeof err.message === "string" ? err.message : "";
+  return /upstream request timeout|timed out|abort|fetch failed|econnreset|etimedout|502|503|504|network/i.test(
+    msg,
+  );
+}
+
+async function runWithUpstreamTimeout<T>(
+  work: Promise<T>,
+  timeoutMs = AUTH_UPSTREAM_TIMEOUT_MS,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export type WebAuthSessionPayload = {
   access_token: string;
@@ -203,13 +237,13 @@ export async function handleWebAuthRequest(
       return authJson({ ok: false, error: GENERIC_LOGIN_FAILURE_MESSAGE }, 401, request);
     }
 
-    // Silently check if this normalized email belongs to a user or admin (never leaked to caller)
-    const userMeta = deps?.resolveUserSecurityMeta
-      ? await deps.resolveUserSecurityMeta(normalizedEmail)
-      : await lookupUserSecurityMetaByEmail(normalizedEmail);
-
-    // Atomic account lockout check BEFORE validating credentials (also protects active lockout)
-    const preLockout = await checkAccountLockout({ email: normalizedEmail, nowMs });
+    // Run security metadata lookup and atomic account lockout check in parallel (both timeout-bounded)
+    const [userMeta, preLockout] = await Promise.all([
+      deps?.resolveUserSecurityMeta
+        ? deps.resolveUserSecurityMeta(normalizedEmail)
+        : lookupUserSecurityMetaByEmail(normalizedEmail),
+      checkAccountLockout({ email: normalizedEmail, nowMs }),
+    ]);
     if (preLockout.isLocked) {
       logSecurityEvent({
         event: userMeta.isAdmin ? "auth.admin_login_lockout" : "auth.login_lockout",
@@ -238,7 +272,7 @@ export async function handleWebAuthRequest(
           session: WebAuthSessionPayload;
           user: { id: string; email: string; user_metadata?: Record<string, unknown> };
         }
-      | { ok: false };
+      | { ok: false; upstreamUnavailable?: boolean };
 
     if (deps?.authenticateWithPassword) {
       authResult = await deps.authenticateWithPassword(normalizedEmail, body.password);
@@ -280,34 +314,68 @@ export async function handleWebAuthRequest(
           };
         }
       } else {
-        const { data, error } = await sb.auth.signInWithPassword({
-          email: normalizedEmail,
-          password: body.password,
-        });
-        if (error || !data.session || !data.user) {
-          authResult = { ok: false };
-        } else {
-          authResult = {
-            ok: true,
-            session: {
-              access_token: data.session.access_token,
-              refresh_token: data.session.refresh_token,
-              expires_in: data.session.expires_in,
-              ...(data.session.expires_at !== undefined
-                ? { expires_at: data.session.expires_at }
-                : {}),
-            },
-            user: {
-              id: data.user.id,
-              email: data.user.email ?? normalizedEmail,
-              ...(data.user.user_metadata ? { user_metadata: data.user.user_metadata } : {}),
-            },
-          };
+        try {
+          const raced = await runWithUpstreamTimeout(
+            sb.auth.signInWithPassword({
+              email: normalizedEmail,
+              password: body.password,
+            }),
+          );
+          if (raced.timedOut) {
+            authResult = { ok: false, upstreamUnavailable: true };
+          } else {
+            const { data, error } = raced.value;
+            if (error) {
+              authResult = { ok: false, upstreamUnavailable: isUpstreamAuthError(error) };
+            } else if (!data.session || !data.user) {
+              authResult = { ok: false };
+            } else {
+              authResult = {
+                ok: true,
+                session: {
+                  access_token: data.session.access_token,
+                  refresh_token: data.session.refresh_token,
+                  expires_in: data.session.expires_in,
+                  ...(data.session.expires_at !== undefined
+                    ? { expires_at: data.session.expires_at }
+                    : {}),
+                },
+                user: {
+                  id: data.user.id,
+                  email: data.user.email ?? normalizedEmail,
+                  ...(data.user.user_metadata ? { user_metadata: data.user.user_metadata } : {}),
+                },
+              };
+            }
+          }
+        } catch (err) {
+          authResult = { ok: false, upstreamUnavailable: isUpstreamAuthError(err) || true };
         }
       }
     }
 
     if (!authResult.ok) {
+      if (authResult.upstreamUnavailable) {
+        logSecurityEvent({
+          event: "auth.login_failed",
+          severity: "warn",
+          request,
+          ipOverride: rl.clientIp,
+          userId: userMeta.userId,
+          identifier: normalizedEmail,
+          statusCode: 503,
+          reason: "upstream_auth_unavailable",
+        });
+        return authJson(
+          {
+            ok: false,
+            code: "AUTH_SERVICE_UNAVAILABLE",
+            error: AUTH_UPSTREAM_UNAVAILABLE_MESSAGE,
+          },
+          503,
+          request,
+        );
+      }
       const state = await recordFailedLoginAttempt({
         email: normalizedEmail,
         userId: userMeta.userId,
@@ -496,21 +564,61 @@ export async function handleWebAuthRequest(
       );
     }
 
-    const { data, error } = await sb.auth.signUp({
-      email,
-      password: body.password,
-      options: {
-        emailRedirectTo,
-        data: {
-          full_name: fullName,
-          phone,
-          whatsapp_invite_status: "pending",
-          ...(referralCode ? { referral_code: referralCode } : {}),
+    let signUpRes: Awaited<ReturnType<typeof sb.auth.signUp>>;
+    try {
+      const raced = await runWithUpstreamTimeout(
+        sb.auth.signUp({
+          email,
+          password: body.password,
+          options: {
+            emailRedirectTo,
+            data: {
+              full_name: fullName,
+              phone,
+              whatsapp_invite_status: "pending",
+              ...(referralCode ? { referral_code: referralCode } : {}),
+            },
+          },
+        }),
+      );
+      if (raced.timedOut) {
+        return authJson(
+          {
+            ok: false,
+            code: "AUTH_SERVICE_UNAVAILABLE",
+            error: AUTH_UPSTREAM_UNAVAILABLE_MESSAGE,
+          },
+          503,
+          request,
+        );
+      }
+      signUpRes = raced.value;
+    } catch {
+      return authJson(
+        {
+          ok: false,
+          code: "AUTH_SERVICE_UNAVAILABLE",
+          error: AUTH_UPSTREAM_UNAVAILABLE_MESSAGE,
         },
-      },
-    });
+        503,
+        request,
+      );
+    }
+
+    const { data, error } = signUpRes;
 
     if (error) {
+      if (isUpstreamAuthError(error)) {
+        return authJson(
+          {
+            ok: false,
+            code: "AUTH_SERVICE_UNAVAILABLE",
+            error: AUTH_UPSTREAM_UNAVAILABLE_MESSAGE,
+          },
+          503,
+          request,
+        );
+      }
       if (/already registered|already exists/i.test(error.message)) {
         // Anti-enumeration: identical confirmation response
         return authJson(

@@ -5,6 +5,9 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type {
   VidSrcAuthorizedPlaybackResult,
   VidSrcCatalogImportSummary,
+  VidSrcCatalogItem,
+  VidSrcCatalogResponse,
+  VidSrcCatalogTab,
   VidSrcContentInfoResult,
   VidSrcContentType,
   VidSrcFeedKind,
@@ -22,6 +25,9 @@ import type {
 export type {
   VidSrcAuthorizedPlaybackResult,
   VidSrcCatalogImportSummary,
+  VidSrcCatalogItem,
+  VidSrcCatalogResponse,
+  VidSrcCatalogTab,
   VidSrcContentInfoResult,
   VidSrcContentType,
   VidSrcFeedKind,
@@ -141,6 +147,14 @@ const IdListSchema = z
   })
   .strict();
 
+const VidSrcCatalogInputSchema = z
+  .object({
+    tab: z.enum(["all", "movie", "tv", "episode"]).optional(),
+    query: z.string().trim().max(120).optional(),
+    page: z.number().int().min(1).max(5_000).optional(),
+  })
+  .strict();
+
 export const getVidSrcPublicConfigFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<VidSrcPublicConfig> => {
     const { getVidSrcConfig, toPublicVidSrcConfig } = await import("./vidsrc.server");
@@ -148,6 +162,17 @@ export const getVidSrcPublicConfigFn = createServerFn({ method: "GET" }).handler
     return toPublicVidSrcConfig(cfg);
   },
 );
+
+export const getVidSrcCatalogFn = createServerFn({ method: "GET" })
+  .inputValidator((d: unknown) => VidSrcCatalogInputSchema.parse(d ?? {}))
+  .handler(async ({ data }): Promise<VidSrcCatalogResponse> => {
+    const { getVidSrcCatalog } = await import("./vidsrc.server");
+    return getVidSrcCatalog({
+      tab: data.tab ?? "all",
+      query: data.query ?? "",
+      page: data.page ?? 1,
+    });
+  });
 
 export const resolveVidSrcPlaybackFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])

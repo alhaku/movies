@@ -4,17 +4,11 @@ import {
   AlertTriangle,
   ArrowLeft,
   ExternalLink,
-  FastForward,
   Info,
   Maximize,
   Minimize,
-  Pause,
-  Play,
   RefreshCw,
-  Rewind,
   SkipForward,
-  Volume2,
-  VolumeX,
   WifiOff,
 } from "lucide-react";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
@@ -25,7 +19,6 @@ import { cn } from "@/lib/utils";
 
 const DEFAULT_RIVESTREAM_ORIGIN = "https://www.rivestream.app";
 const DEFAULT_VIDSRC_ORIGIN = "https://vidsrc.sh";
-const VIDSRC_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
 type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element | null;
@@ -179,10 +172,6 @@ export function RiveStreamEmbedPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [showCrossOriginTip, setShowCrossOriginTip] = useState(false);
-  const [showControlsBar, setShowControlsBar] = useState(true);
-  const [playerStatus, setPlayerStatus] = useState<"idle" | "playing" | "paused" | "completed">("idle");
-  const [isMuted, setIsMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [previewLeft, setPreviewLeft] = useState<number | null>(
     preview ? Math.max(0, Math.min(FREE_PREVIEW_SECONDS, preview.remaining)) : null,
   );
@@ -208,7 +197,6 @@ export function RiveStreamEmbedPlayer({
     setIframeError(null);
     setIframeLoaded(false);
     setShowCrossOriginTip(false);
-    setPlayerStatus("idle");
     setIframeLoading(validUrl && !isResolving);
     setIframeKey((k) => k + 1);
   }, [embedUrl, validUrl, isResolving]);
@@ -269,10 +257,6 @@ export function RiveStreamEmbedPlayer({
         typeof msg.data.player_duration === "number" && Number.isFinite(msg.data.player_duration)
           ? Math.max(0, msg.data.player_duration)
           : 0;
-
-      if (status === "playing") setPlayerStatus("playing");
-      else if (status === "paused") setPlayerStatus("paused");
-      else if (status === "completed") setPlayerStatus("completed");
 
       if (progress !== null) {
         const info = msg.data.player_info;
@@ -590,97 +574,6 @@ export function RiveStreamEmbedPlayer({
         ) : (
           <div className="h-full w-full bg-black" />
         )}
-
-        {/* Compact VidSrc Player Controls bar (postMessage remote control) */}
-        {enablePlayerBridge &&
-          showControlsBar &&
-          validUrl &&
-          iframeLoaded &&
-          !iframeLoading &&
-          !isResolving &&
-          !effectiveError &&
-          !locked && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
-              <div
-                data-testid="vidsrc-remote-controls"
-                className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-full border border-white/15 bg-zinc-950/90 px-2.5 py-1 text-xs text-white shadow-xl backdrop-blur-md"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextAction = playerStatus === "playing" ? "pause" : "play";
-                    sendVidSrcCommand(nextAction);
-                    setPlayerStatus(nextAction === "play" ? "playing" : "paused");
-                  }}
-                  aria-label={playerStatus === "playing" ? "Pause" : "Play"}
-                  className="inline-flex size-7 items-center justify-center rounded-full bg-primary/90 text-white transition hover:bg-primary"
-                >
-                  {playerStatus === "playing" ? (
-                    <Pause className="size-3.5" />
-                  ) : (
-                    <Play className="size-3.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendVidSrcCommand("seek-10")}
-                  aria-label="Rewind 10 seconds"
-                  title="Rewind 10s"
-                  className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-white/85 transition hover:bg-white/15 hover:text-white"
-                >
-                  <Rewind className="size-3.5" />
-                  <span>10s</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendVidSrcCommand("seek+10")}
-                  aria-label="Forward 10 seconds"
-                  title="Forward 10s"
-                  className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-white/85 transition hover:bg-white/15 hover:text-white"
-                >
-                  <span>10s</span>
-                  <FastForward className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMuted = !isMuted;
-                    sendVidSrcCommand(nextMuted ? "mute" : "unmute");
-                    setIsMuted(nextMuted);
-                  }}
-                  aria-label={isMuted ? "Unmute" : "Mute"}
-                  className="inline-flex size-7 items-center justify-center rounded-full text-white/85 transition hover:bg-white/15 hover:text-white"
-                >
-                  {isMuted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
-                </button>
-                <select
-                  aria-label="Playback speed"
-                  value={playbackRate}
-                  onChange={(e) => {
-                    const nextRate = Number(e.target.value) || 1;
-                    setPlaybackRate(nextRate);
-                    sendVidSrcCommand("rate", nextRate);
-                  }}
-                  className="h-7 rounded-full border border-white/15 bg-zinc-900 px-2 text-[11px] font-medium text-white outline-none focus:ring-1 focus:ring-primary"
-                >
-                  {VIDSRC_SPEED_STEPS.map((rate) => (
-                    <option key={rate} value={rate}>
-                      {rate}x
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setShowControlsBar(false)}
-                  aria-label="Hide quick controls"
-                  title="Hide quick controls"
-                  className="ml-0.5 inline-flex size-6 items-center justify-center rounded-full text-white/50 hover:bg-white/10 hover:text-white"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-          )}
 
         {/* Loading overlay while resolving backend URL or initializing iframe */}
         {(isResolving || iframeLoading) && !effectiveError && !locked && (

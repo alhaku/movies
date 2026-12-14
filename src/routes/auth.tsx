@@ -86,11 +86,14 @@ function AuthPage() {
     if (typeof window === "undefined") return;
     let active = true;
     const loadStatus = async () => {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 3_000);
       try {
         const res = await fetch("/api/maintenance/status", {
           method: "GET",
           cache: "no-store",
           headers: { Accept: "application/json" },
+          signal: ctrl.signal,
         });
         if (!res.ok || !active) return;
         const json = (await res.json()) as { maintenance_enabled?: boolean };
@@ -99,6 +102,8 @@ function AuthPage() {
         }
       } catch {
         // ignore transient network errors
+      } finally {
+        window.clearTimeout(timer);
       }
     };
     void loadStatus();
@@ -225,11 +230,16 @@ function AuthPage() {
       let safeTarget = sanitizeAuthRedirect(targetHref) ?? "/";
 
       try {
+        const maintCtrl = new AbortController();
+        const maintTimer = window.setTimeout(() => maintCtrl.abort(), 2_500);
         const statusRes = await fetch("/api/maintenance/status", {
           method: "GET",
           cache: "no-store",
           headers: { Accept: "application/json" },
-        }).catch(() => null);
+          signal: maintCtrl.signal,
+        })
+          .catch(() => null)
+          .finally(() => window.clearTimeout(maintTimer));
         const statusJson = statusRes?.ok
           ? ((await statusRes.json().catch(() => null)) as { maintenance_enabled?: boolean } | null)
           : null;
@@ -441,6 +451,30 @@ function AuthPage() {
     }
   }
 
+  async function establishSupabaseSession(tokens: {
+    access_token: string;
+    refresh_token: string;
+  }): Promise<boolean> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await withAuthTimeout(
+        supabase.auth.setSession({
+          access_token: tokens.access_token,
+          refresh_token: tokens.refresh_token,
+        }),
+        10_000,
+        {
+          data: { session: null, user: null },
+          error: { message: "Session setup timed out" },
+        } as Awaited<ReturnType<typeof supabase.auth.setSession>>,
+      );
+      if (!res.error) return true;
+      if (attempt === 0) {
+        await new Promise((r) => window.setTimeout(r, 400));
+      }
+    }
+    return false;
+  }
+
   async function onLogin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (submitLockRef.current || busy) return;
@@ -454,11 +488,19 @@ function AuthPage() {
     setBusy(true);
     setCheckingDeviceGate(true);
     try {
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "login", email, password }),
-      });
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 30_000);
+      let res: Response;
+      try {
+        res = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "login", email, password }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
@@ -485,17 +527,16 @@ function AuthPage() {
         }
         const msg =
           json.error ||
-          "Invalid email or password. Please check your credentials and try again.";
+          (res.status >= 500
+            ? "The sign-in service is temporarily unavailable or slow to respond. Please try again in a moment."
+            : "Invalid email or password. Please check your credentials and try again.");
         setFormError(msg);
         toast.error(msg);
         return;
       }
 
-      const { error: sessionErr } = await supabase.auth.setSession({
-        access_token: json.session.access_token,
-        refresh_token: json.session.refresh_token,
-      });
-      if (sessionErr) {
+      const established = await establishSupabaseSession(json.session);
+      if (!established) {
         const msg = "Could not establish your session. Please try signing in again.";
         setFormError(msg);
         toast.error(msg);
@@ -508,7 +549,12 @@ function AuthPage() {
         await navigateToDestination(dest);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not reach authentication server.";
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      const msg = isAbort
+        ? "Sign-in timed out while contacting the authentication server. Please try again."
+        : err instanceof Error
+          ? err.message
+          : "Could not reach authentication server.";
       setFormError(msg);
       toast.error(msg);
     } finally {
@@ -544,18 +590,26 @@ function AuthPage() {
     setCheckingDeviceGate(true);
     try {
       if (cleanRef) savePendingReferralCode(cleanRef);
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "signup",
-          email,
-          password,
-          fullName: full_name,
-          phone,
-          ...(cleanRef ? { referralCode: cleanRef } : {}),
-        }),
-      });
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 30_000);
+      let res: Response;
+      try {
+        res = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "signup",
+            email,
+            password,
+            fullName: full_name,
+            phone,
+            ...(cleanRef ? { referralCode: cleanRef } : {}),
+          }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
@@ -569,16 +623,18 @@ function AuthPage() {
         if (res.status === 429 && json.retryAfterSeconds) {
           setLockoutEndsAtMs(Date.now() + json.retryAfterSeconds * 1000);
         }
-        fail(json.error || "Unable to create account. Please verify your details and try again.");
+        fail(
+          json.error ||
+            (res.status >= 500
+              ? "The sign-up service is temporarily unavailable or slow to respond. Please try again in a moment."
+              : "Unable to create account. Please verify your details and try again."),
+        );
         return;
       }
 
       if (json.session) {
-        const { error: sessionErr } = await supabase.auth.setSession({
-          access_token: json.session.access_token,
-          refresh_token: json.session.refresh_token,
-        });
-        if (sessionErr) {
+        const established = await establishSupabaseSession(json.session);
+        if (!established) {
           fail("Account created, but we could not start your session. Please sign in.");
           return;
         }
@@ -599,7 +655,14 @@ function AuthPage() {
         setSentTo(email);
       }
     } catch (err) {
-      fail(err instanceof Error ? err.message : "Could not reach authentication server.");
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      fail(
+        isAbort
+          ? "Registration timed out while contacting the authentication server. Please try again."
+          : err instanceof Error
+            ? err.message
+            : "Could not reach authentication server.",
+      );
     } finally {
       submitLockRef.current = false;
       setCheckingDeviceGate(false);

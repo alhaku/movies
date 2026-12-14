@@ -1352,20 +1352,34 @@ export async function getVidSrcConfig(options?: {
     return cachedConfig.value;
   }
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data, error } = await supabaseAdmin
-      .from("playback_provider_settings")
-      .select("*")
-      .eq("provider_name", VIDSRC_PROVIDER_NAME)
-      .maybeSingle();
+    const dbResult = await Promise.race([
+      supabaseAdmin
+        .from("playback_provider_settings")
+        .select("*")
+        .eq("provider_name", VIDSRC_PROVIDER_NAME)
+        .maybeSingle(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 2_500);
+      }),
+    ]);
+
+    if (!dbResult) {
+      const fallback = fallbackInMemoryConfig ?? defaultVidSrcConfig();
+      cachedConfig = { value: fallback, expiresAt: now + 15_000 };
+      return fallback;
+    }
+
+    const { data, error } = dbResult;
 
     if (error) {
       if (isMissingRelationOrColumnError(error)) {
         await ensureRiveStreamSchema();
       }
       const fallback = fallbackInMemoryConfig ?? defaultVidSrcConfig();
-      cachedConfig = { value: fallback, expiresAt: now + 5_000 };
+      cachedConfig = { value: fallback, expiresAt: now + 10_000 };
       return fallback;
     }
 
@@ -1396,8 +1410,10 @@ export async function getVidSrcConfig(options?: {
     return seed;
   } catch {
     const fallback = fallbackInMemoryConfig ?? defaultVidSrcConfig();
-    cachedConfig = { value: fallback, expiresAt: now + 5_000 };
+    cachedConfig = { value: fallback, expiresAt: now + 10_000 };
     return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -2236,3 +2252,453 @@ export async function importVidSrcLatestToDb(input: {
 
   return summary;
 }
+
+export type VidSrcCatalogTab = "all" | "movie" | "tv" | "episode";
+
+export type VidSrcCatalogItem = {
+  id: string;
+  mediaType: VidSrcContentType;
+  itemKind: VidSrcFeedKind;
+  tmdbId: number | null;
+  imdbId: string | null;
+  title: string;
+  releaseYear: number | null;
+  overview: string;
+  genres: string[];
+  rating: number | null;
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  quality: string | null;
+  season: number | null;
+  episode: number | null;
+  seasonsCount: number | null;
+  timeAdded: string | null;
+  source: "catalog" | "vidsrc-live";
+};
+
+export type VidSrcCatalogResponse = {
+  config: VidSrcPublicConfig;
+  page: number;
+  hasMorePages: boolean;
+  items: VidSrcCatalogItem[];
+  liveFeedAvailable: boolean;
+};
+
+const VIDSRC_FEED_CACHE_TTL_MS = 120_000;
+const VIDSRC_INFO_CACHE_TTL_MS = 600_000;
+const vidSrcFeedCache = new Map<
+  string,
+  { expiresAt: number; result: VidSrcLatestFeedResult }
+>();
+const vidSrcInfoCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    poster: string | null;
+    rating: number | null;
+    year: number | null;
+    title: string | null;
+    quality: string | null;
+    seasonsCount: number | null;
+  }
+>();
+
+function pruneMapIfLarge<K, V>(map: Map<K, V>, maxSize: number) {
+  if (map.size <= maxSize) return;
+  const excess = map.size - maxSize;
+  let removed = 0;
+  for (const key of map.keys()) {
+    map.delete(key);
+    removed += 1;
+    if (removed >= excess) break;
+  }
+}
+
+async function getCachedVidSrcFeed(
+  kind: VidSrcFeedKind,
+  page: number,
+  baseUrl: string,
+): Promise<VidSrcLatestFeedResult | null> {
+  const key = `${baseUrl}|${kind}|${page}`;
+  const now = Date.now();
+  const cached = vidSrcFeedCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.result;
+  }
+  const res = await fetchVidSrcLatestFeed({ kind, type: "new", page }, { baseUrl });
+  if (!res.success) return null;
+  pruneMapIfLarge(vidSrcFeedCache, 60);
+  vidSrcFeedCache.set(key, { expiresAt: now + VIDSRC_FEED_CACHE_TTL_MS, result: res });
+  return res;
+}
+
+async function getCachedVidSrcItemMeta(
+  mediaType: VidSrcContentType,
+  lookupId: string,
+  baseUrl: string,
+): Promise<{
+  poster: string | null;
+  rating: number | null;
+  year: number | null;
+  title: string | null;
+  quality: string | null;
+  seasonsCount: number | null;
+} | null> {
+  const key = `${baseUrl}|${mediaType}|${lookupId.toLowerCase()}`;
+  const now = Date.now();
+  const cached = vidSrcInfoCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+  const info = await fetchVidSrcContentInfo({ type: mediaType, id: lookupId }, { baseUrl });
+  if (!info.success || !info.available) {
+    return null;
+  }
+  const entry = {
+    expiresAt: now + VIDSRC_INFO_CACHE_TTL_MS,
+    poster: info.poster,
+    rating: info.imdbRating,
+    year: info.year,
+    title: info.title || null,
+    quality: info.quality,
+    seasonsCount: info.seasons && info.seasons.length > 0 ? info.seasons.length : null,
+  };
+  pruneMapIfLarge(vidSrcInfoCache, 400);
+  vidSrcInfoCache.set(key, entry);
+  return entry;
+}
+
+function withSoftTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+/**
+ * Builds the browse catalog for MovieStream's dedicated VidSrc tab.
+ * Combines live VidSrc latest feeds (movies, TV shows, latest episodes) with
+ * imported MovieStream catalog titles that have valid TMDB IDs, enriching visible
+ * cards with cached VidSrc posters and IMDb ratings without stalling on slow DB queries.
+ */
+export async function getVidSrcCatalog(params?: {
+  tab?: VidSrcCatalogTab;
+  query?: string;
+  page?: number;
+}): Promise<VidSrcCatalogResponse> {
+  const tab: VidSrcCatalogTab = params?.tab ?? "all";
+  const cleanQuery = (params?.query ?? "").trim();
+  const page = parsePositiveInt(params?.page ?? 1, { min: 1, max: 5_000 }) ?? 1;
+
+  const cfg = await getVidSrcConfig();
+  const publicConfig = toPublicVidSrcConfig(cfg);
+
+  if (!publicConfig.enabled) {
+    return {
+      config: publicConfig,
+      page,
+      hasMorePages: false,
+      items: [],
+      liveFeedAvailable: false,
+    };
+  }
+
+  const merged = new Map<string, VidSrcCatalogItem>();
+  const putItem = (item: VidSrcCatalogItem) => {
+    const idKey = item.tmdbId ? `tmdb:${item.tmdbId}` : `imdb:${item.imdbId ?? item.id}`;
+    const epPart =
+      item.itemKind === "episode" && item.season && item.episode
+        ? `:s${item.season}e${item.episode}`
+        : "";
+    const key = `${item.itemKind}:${idKey}${epPart}`;
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, item);
+      return;
+    }
+    // Prefer richer metadata (poster/overview/imdbId/quality) when merging DB & live feed rows
+    merged.set(key, {
+      ...existing,
+      imdbId: existing.imdbId ?? item.imdbId,
+      tmdbId: existing.tmdbId ?? item.tmdbId,
+      posterUrl: existing.posterUrl ?? item.posterUrl,
+      backdropUrl: existing.backdropUrl ?? item.backdropUrl,
+      rating: existing.rating ?? item.rating,
+      quality: existing.quality ?? item.quality,
+      overview: existing.overview || item.overview,
+      timeAdded: existing.timeAdded ?? item.timeAdded,
+    });
+  };
+
+  // 1. Live VidSrc feeds (parallel for "all", single feed for specific tabs)
+  const feedKinds: VidSrcFeedKind[] = [];
+  if (tab === "all") {
+    if (publicConfig.movieEnabled) feedKinds.push("movie");
+    if (publicConfig.tvEnabled) feedKinds.push("tv");
+  } else if (tab === "movie" && publicConfig.movieEnabled) {
+    feedKinds.push("movie");
+  } else if (tab === "tv" && publicConfig.tvEnabled) {
+    feedKinds.push("tv");
+  } else if (tab === "episode" && publicConfig.tvEnabled) {
+    feedKinds.push("episode");
+  }
+
+  // 2. Best-effort imported DB titles (only on page 1 for non-episode views, bounded by 2.5s timeout)
+  const loadDbCatalog = async (): Promise<VidSrcCatalogItem[]> => {
+    if (page !== 1 || tab === "episode") return [];
+    const { sanitizePostgrestSearch } = await import("./admin-pagination");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const cleanSearch = sanitizePostgrestSearch(cleanQuery);
+    const numericSearchId = parsePositiveInt(cleanQuery, { min: 1, max: 999_999_999 });
+
+    const loadMovies = async () => {
+      if (tab === "tv" || !publicConfig.movieEnabled) return [];
+      let q = supabaseAdmin
+        .from("movies")
+        .select("id, title, description, poster_url, backdrop_url, release_year, rating, tmdb_id")
+        .eq("published", true)
+        .not("tmdb_id", "is", null)
+        .gt("tmdb_id", 0);
+      if (numericSearchId) {
+        q = q.eq("tmdb_id", numericSearchId);
+      } else if (cleanSearch) {
+        q = q.ilike("title", `%${cleanSearch}%`);
+      }
+      const { data } = await q.order("updated_at", { ascending: false }).limit(60);
+      if (!Array.isArray(data)) return [];
+      return data
+        .map((m): VidSrcCatalogItem | null => {
+          const tmdbId = parsePositiveInt((m as Record<string, unknown>)["tmdb_id"], {
+            min: 1,
+            max: 999_999_999,
+          });
+          if (!tmdbId) return null;
+          return {
+            id: `db-movie-${String(m.id)}`,
+            mediaType: "movie",
+            itemKind: "movie",
+            tmdbId,
+            imdbId: null,
+            title: String(m.title ?? "Untitled"),
+            releaseYear: typeof m.release_year === "number" ? m.release_year : null,
+            overview: String(m.description ?? ""),
+            genres: [],
+            rating: typeof m.rating === "number" ? m.rating : null,
+            posterUrl: typeof m.poster_url === "string" && m.poster_url.trim() ? m.poster_url.trim() : null,
+            backdropUrl:
+              typeof m.backdrop_url === "string" && m.backdrop_url.trim()
+                ? m.backdrop_url.trim()
+                : null,
+            quality: "HD",
+            season: null,
+            episode: null,
+            seasonsCount: null,
+            timeAdded: null,
+            source: "catalog",
+          };
+        })
+        .filter((item): item is VidSrcCatalogItem => item !== null);
+    };
+
+    const loadSeries = async () => {
+      if (tab === "movie" || !publicConfig.tvEnabled) return [];
+      let q = supabaseAdmin
+        .from("series")
+        .select(
+          "id, title, description, poster_url, backdrop_url, release_year, rating, genre, seasons_count, tmdb_id",
+        )
+        .eq("published", true)
+        .not("tmdb_id", "is", null)
+        .gt("tmdb_id", 0);
+      if (numericSearchId) {
+        q = q.eq("tmdb_id", numericSearchId);
+      } else if (cleanSearch) {
+        q = q.ilike("title", `%${cleanSearch}%`);
+      }
+      const { data } = await q.order("updated_at", { ascending: false }).limit(60);
+      if (!Array.isArray(data)) return [];
+      return data
+        .map((s): VidSrcCatalogItem | null => {
+          const tmdbId = parsePositiveInt((s as Record<string, unknown>)["tmdb_id"], {
+            min: 1,
+            max: 999_999_999,
+          });
+          if (!tmdbId) return null;
+          const genreStr = typeof s.genre === "string" ? s.genre.trim() : "";
+          return {
+            id: `db-tv-${String(s.id)}`,
+            mediaType: "tv",
+            itemKind: "tv",
+            tmdbId,
+            imdbId: null,
+            title: String(s.title ?? "Untitled"),
+            releaseYear: typeof s.release_year === "number" ? s.release_year : null,
+            overview: String(s.description ?? ""),
+            genres: genreStr ? genreStr.split(",").map((g) => g.trim()).filter(Boolean) : [],
+            rating: typeof s.rating === "number" ? s.rating : null,
+            posterUrl: typeof s.poster_url === "string" && s.poster_url.trim() ? s.poster_url.trim() : null,
+            backdropUrl:
+              typeof s.backdrop_url === "string" && s.backdrop_url.trim()
+                ? s.backdrop_url.trim()
+                : null,
+            quality: "HD",
+            season: null,
+            episode: null,
+            seasonsCount:
+              typeof s.seasons_count === "number" && s.seasons_count > 0 ? s.seasons_count : null,
+            timeAdded: null,
+            source: "catalog",
+          };
+        })
+        .filter((item): item is VidSrcCatalogItem => item !== null);
+    };
+
+    const [movies, series] = await Promise.all([loadMovies(), loadSeries()]);
+    return [...movies, ...series];
+  };
+
+  const [dbItems, feedResults] = await Promise.all([
+    withSoftTimeout(loadDbCatalog(), 2_500, [] as VidSrcCatalogItem[]),
+    Promise.all(feedKinds.map((kind) => getCachedVidSrcFeed(kind, page, cfg.baseUrl))),
+  ]);
+
+  let liveFeedAvailable = false;
+  let hasMorePages = false;
+
+  // Put imported DB items first (on page 1) so titles with full posters/descriptions shine
+  for (const dbItem of dbItems) {
+    putItem(dbItem);
+  }
+
+  for (const feed of feedResults) {
+    if (!feed) continue;
+    liveFeedAvailable = true;
+    if (feed.items.length >= 20 || (feed.totalPages !== null && page < feed.totalPages)) {
+      hasMorePages = true;
+    }
+    for (const raw of feed.items) {
+      const mediaType: VidSrcContentType = raw.type === "movie" ? "movie" : "tv";
+      const epSuffix =
+        raw.type === "episode" && raw.season && raw.episode ? `-s${raw.season}e${raw.episode}` : "";
+      putItem({
+        id: `vidsrc-${raw.type}-${raw.tmdbId ?? raw.imdbId ?? raw.id}${epSuffix}`,
+        mediaType,
+        itemKind: raw.type,
+        tmdbId: raw.tmdbId,
+        imdbId: raw.imdbId,
+        title: raw.title,
+        releaseYear: raw.releaseYear,
+        overview: "",
+        genres: [],
+        rating: null,
+        posterUrl: null,
+        backdropUrl: null,
+        quality: raw.quality,
+        season: raw.season,
+        episode: raw.episode,
+        seasonsCount: null,
+        timeAdded: raw.timeAdded,
+        source: "vidsrc-live",
+      });
+    }
+  }
+
+  let items = Array.from(merged.values());
+
+  // Apply search filter when a query is present
+  if (cleanQuery) {
+    const qLower = cleanQuery.toLowerCase();
+    const parsedDirectId = parseVidSrcMediaId(cleanQuery);
+    items = items.filter((item) => {
+      if (item.title.toLowerCase().includes(qLower)) return true;
+      if (item.imdbId && item.imdbId.toLowerCase() === qLower) return true;
+      if (item.tmdbId && String(item.tmdbId) === cleanQuery) return true;
+      return false;
+    });
+
+    // If the user searched directly for an IMDb ID (tt...) or TMDB ID and no local match was found,
+    // query VidSrc's Content Info API so they get an immediately playable card with poster & rating.
+    if (items.length === 0 && parsedDirectId) {
+      const typesToProbe: VidSrcContentType[] =
+        tab === "movie"
+          ? ["movie"]
+          : tab === "tv" || tab === "episode"
+            ? ["tv"]
+            : ["movie", "tv"];
+      const probed = await withSoftTimeout(
+        Promise.all(
+          typesToProbe
+            .filter((t) => (t === "movie" ? publicConfig.movieEnabled : publicConfig.tvEnabled))
+            .map((t) => fetchVidSrcContentInfo({ type: t, id: parsedDirectId.id }, { baseUrl: cfg.baseUrl })),
+        ),
+        3_000,
+        [] as VidSrcContentInfoResult[],
+      );
+      for (const info of probed) {
+        if (info.success && info.available) {
+          const mediaType: VidSrcContentType = info.type === "movie" ? "movie" : "tv";
+          items.push({
+            id: `vidsrc-lookup-${mediaType}-${info.tmdbId ?? info.imdbId ?? parsedDirectId.id}`,
+            mediaType,
+            itemKind: mediaType,
+            tmdbId: info.tmdbId ?? parsedDirectId.tmdbId,
+            imdbId: info.imdbId ?? parsedDirectId.imdbId,
+            title: info.title,
+            releaseYear: info.year,
+            overview: "",
+            genres: [],
+            rating: info.imdbRating,
+            posterUrl: info.poster,
+            backdropUrl: null,
+            quality: info.quality,
+            season: null,
+            episode: null,
+            seasonsCount: info.seasons && info.seasons.length > 0 ? info.seasons.length : null,
+            timeAdded: info.timeAdded,
+            source: "vidsrc-live",
+          });
+        }
+      }
+    }
+  }
+
+  // Enrich up to 16 visible live-feed cards lacking posters using cached VidSrc Content Info
+  const toEnrich = items
+    .filter((item) => !item.posterUrl && (item.imdbId || item.tmdbId))
+    .slice(0, 16);
+
+  if (toEnrich.length > 0) {
+    await withSoftTimeout(
+      Promise.all(
+        toEnrich.map(async (item) => {
+          const lookupId = item.imdbId ?? (item.tmdbId ? String(item.tmdbId) : null);
+          if (!lookupId) return;
+          const meta = await getCachedVidSrcItemMeta(item.mediaType, lookupId, cfg.baseUrl);
+          if (!meta) return;
+          if (meta.poster) item.posterUrl = meta.poster;
+          if (meta.rating !== null) item.rating = meta.rating;
+          if (meta.year && !item.releaseYear) item.releaseYear = meta.year;
+          if (meta.title && item.title.includes("(TV Series")) item.title = meta.title;
+          if (meta.quality && !item.quality) item.quality = meta.quality;
+          if (meta.seasonsCount && !item.seasonsCount) item.seasonsCount = meta.seasonsCount;
+        }),
+      ),
+      2_500,
+      [],
+    );
+  }
+
+  return {
+    config: publicConfig,
+    page,
+    hasMorePages,
+    items,
+    liveFeedAvailable,
+  };
+}
+

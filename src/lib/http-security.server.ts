@@ -365,6 +365,9 @@ export function resolveRequestTimeoutMs(pathname: string): number | null {
   if (STREAM_OR_LONG_PATHS.some((p) => pathname.startsWith(p))) {
     return null;
   }
+  if (pathname === "/api/auth" || pathname === "/api/mobile/auth") {
+    return 35_000;
+  }
   if (pathname.startsWith("/api/") || pathname.startsWith("/_serverFn")) {
     return 25_000;
   }

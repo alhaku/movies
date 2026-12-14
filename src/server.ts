@@ -312,6 +312,12 @@ export async function enforceServerMaintenanceMiddleware(
   const url = new URL(request.url);
   const pathname = url.pathname;
 
+  // Fast-path exempt static assets, auth endpoints, maintenance status API, webhooks, and admin shell
+  // BEFORE hitting the database so login and status checks never stall on maintenance queries.
+  if (pathname !== "/maintenance" && isMaintenanceExemptPath(pathname)) {
+    return null;
+  }
+
   const settings = await getMaintenanceSettings();
   if (!settings.maintenance_enabled) return null;
 
@@ -406,7 +412,15 @@ export default {
     }
     if (!catalogSchedulersBootstrapped) {
       catalogSchedulersBootstrapped = true;
-      if (!HIDE_ALL_PUBLIC_CATALOG) {
+      const isDevMode =
+        (typeof import.meta !== "undefined" &&
+          (import.meta as { env?: { MODE?: string } }).env?.MODE === "development") ||
+        (typeof process !== "undefined" && process.env["NODE_ENV"] === "development");
+      const allowBootSync =
+        !isDevMode ||
+        (typeof process !== "undefined" &&
+          process.env["AUTO_BOOT_SYNC_IN_DEV"]?.trim().toLowerCase() === "true");
+      if (!HIDE_ALL_PUBLIC_CATALOG && allowBootSync) {
         const startSchedulers = () => {
           void Promise.all([
             import("./lib/munowatch-sync.server").then(({ ensureMunowatchScheduler }) =>
@@ -423,7 +437,7 @@ export default {
           });
         };
         if (typeof setTimeout === "function") {
-          const t = setTimeout(startSchedulers, 8_000);
+          const t = setTimeout(startSchedulers, 15_000);
           if (typeof t === "object" && t && "unref" in t && typeof t.unref === "function") {
             t.unref();
           }
