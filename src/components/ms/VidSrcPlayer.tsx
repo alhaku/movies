@@ -154,7 +154,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
   // Prefer the backend-authorized embed URL when supplied; fall back to strictly validated builder only in standalone mode
   const embedUrl = useMemo(() => {
     if (authorizedEmbedUrl !== undefined) {
-      return authorizedEmbedUrl && isApprovedEmbedUrl(authorizedEmbedUrl, allowedOrigin)
+      return authorizedEmbedUrl && isApprovedEmbedUrl(authorizedEmbedUrl)
         ? authorizedEmbedUrl
         : "";
     }
@@ -167,7 +167,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
       startAt: savedStartAt,
       settings,
     });
-    return isApprovedEmbedUrl(candidate, allowedOrigin) ? candidate : "";
+    return isApprovedEmbedUrl(candidate) ? candidate : "";
   }, [
     authorizedEmbedUrl,
     allowedOrigin,

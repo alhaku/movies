@@ -24,6 +24,8 @@ import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { isCatalogueSelectionExemptPath } from "@/lib/content-preference";
+import { incrementAdShieldBlockedCount, useAdShieldState } from "@/lib/ad-shield-store";
+import { installSiteAdBlocker } from "@/lib/site-ad-blocker";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
 
@@ -143,6 +145,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       meta: [
         { charSet: "utf-8" },
         { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+        { name: "referrer", content: "strict-origin-when-cross-origin" },
+        {
+          httpEquiv: "Content-Security-Policy",
+          content: "base-uri 'self'; object-src 'none';",
+        },
         { title: "MovieStream — Premium Movie Streaming" },
         { name: "description", content: "Stream premium movies and series in HD. Subscribe in UGX with mobile money." },
         { name: "author", content: "MovieStream" },
@@ -400,6 +407,19 @@ function MaintenanceWatcher({ pathname }: { pathname: string }) {
   );
 }
 
+function SiteAdBlockerHost() {
+  const { enabled } = useAdShieldState();
+
+  useEffect(() => {
+    if (!enabled) return;
+    return installSiteAdBlocker(() => {
+      incrementAdShieldBlockedCount();
+    });
+  }, [enabled]);
+
+  return null;
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
@@ -463,6 +483,7 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <MiniPlayerProvider>
+          <SiteAdBlockerHost />
           <NavigationProgressBar />
           <MaintenanceWatcher pathname={pathname} />
           <CataloguePreferenceGuard pathname={pathname} />

@@ -1,101 +1,238 @@
-// Client-safe VidSrc embed URL helpers & iframe sandbox compatibility rules.
-// Used exclusively by MovieStream's dedicated in-app VidSrc player.
+// Strict VidSrc domain allowlist, source ID validation, embed URL builder,
+// and iframe sandbox compatibility rules.
 
 export type MediaType = "movie" | "tv";
 
+export const DEFAULT_VIDSRC_DOMAIN = "vidsrc.sh" as const;
+
+export const APPROVED_VIDSRC_DOMAINS = [
+  "vidsrc.sh",
+  "vidsrc.me",
+  "vidsrc.net",
+  "vidsrc.to",
+  "vidsrc.cc",
+  "vidsrc.in",
+  "vidsrc.pm",
+  "vidsrc.xyz",
+  "vidsrc.vip",
+  "vidsrc.pro",
+  "vidsrc.icu",
+  "vidsrcme.ru",
+  "vidsrcme.su",
+] as const;
+
+export type ApprovedVidSrcDomain = (typeof APPROVED_VIDSRC_DOMAINS)[number];
+
+const APPROVED_VIDSRC_DOMAIN_SET: ReadonlySet<string> = new Set(APPROVED_VIDSRC_DOMAINS);
+
+const IMDB_ID_RE = /^tt\d{5,12}$/i;
+const TMDB_ID_RE = /^\d{1,12}$/;
+const DS_LANG_RE = /^[a-z]{2,3}(?:,[a-z]{2,3}){0,2}$/i;
+const SUB_LANG_RE = /^[a-z]{2,3}$/i;
+const EMBED_MOVIE_PATH_RE = /^\/embed\/movie\/(?:tt\d{5,12}|\d{1,12})$/i;
+const EMBED_TV_PATH_RE = /^\/embed\/tv\/(?:tt\d{5,12}|\d{1,12})(?:\/\d{1,3}\/\d{1,4})?$/i;
+
 export interface PlayerSettings {
-  domain: string;
+  domain: ApprovedVidSrcDomain | string;
   autoplay: boolean;
   autonext: boolean;
+  useTvPicker?: boolean | undefined;
   dsLang?: string | undefined;
+  subUrl?: string | undefined;
+  subLabel?: string | undefined;
+  subLang?: string | undefined;
 }
 
-const DEFAULT_VIDSRC_ORIGIN = "https://vidsrc.sh";
-const IMDB_ID_RE = /^tt\d{5,10}$/i;
-const TMDB_ID_RE = /^\d{1,10}$/;
+export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
+  domain: DEFAULT_VIDSRC_DOMAIN,
+  autoplay: false,
+  autonext: true,
+  useTvPicker: false,
+  dsLang: "en",
+  subUrl: "",
+  subLabel: "",
+  subLang: "en",
+};
 
-export function normalizeVidSrcOrigin(rawDomain?: string | null): string {
-  if (!rawDomain || !rawDomain.trim()) return DEFAULT_VIDSRC_ORIGIN;
-  const trimmed = rawDomain.trim();
+/**
+ * Parses and validates a VidSrc domain strictly against the approved allowlist.
+ * - Uses `new URL()`, allows only `http:`/`https:`.
+ * - Rejects usernames, passwords, and non-default ports.
+ * - Requires an exact hostname match (rejects lookalikes like `vidsrc.sh.evil.com`).
+ * - Falls back to `vidsrc.sh` on invalid input.
+ */
+export function parseApprovedVidSrcDomain(input: unknown): ApprovedVidSrcDomain {
+  if (typeof input !== "string") return DEFAULT_VIDSRC_DOMAIN;
+  const trimmed = input.trim().toLowerCase();
+  if (!trimmed) return DEFAULT_VIDSRC_DOMAIN;
+
   try {
-    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    const parsed = new URL(withProto);
-    if (parsed.protocol !== "https:") return DEFAULT_VIDSRC_ORIGIN;
-    return parsed.origin;
+    const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    const parsed = new URL(withProtocol);
+
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return DEFAULT_VIDSRC_DOMAIN;
+    }
+    if (parsed.username || parsed.password) {
+      return DEFAULT_VIDSRC_DOMAIN;
+    }
+    if (parsed.port !== "") {
+      return DEFAULT_VIDSRC_DOMAIN;
+    }
+
+    const hostname = parsed.hostname.toLowerCase();
+    if (!APPROVED_VIDSRC_DOMAIN_SET.has(hostname)) {
+      return DEFAULT_VIDSRC_DOMAIN;
+    }
+
+    return hostname as ApprovedVidSrcDomain;
   } catch {
-    return DEFAULT_VIDSRC_ORIGIN;
+    return DEFAULT_VIDSRC_DOMAIN;
   }
 }
 
-export function isApprovedEmbedUrl(
-  candidate: string | null | undefined,
-  allowedDomain?: string | null,
-): boolean {
-  if (!candidate) return false;
+export function isApprovedVidSrcHostname(hostname: string): boolean {
+  return APPROVED_VIDSRC_DOMAIN_SET.has(hostname.trim().toLowerCase());
+}
+
+/**
+ * Resolves and validates a VidSrc source ID.
+ * Prefers `imdbId` (`/^tt\d{5,12}$/i`) when valid, otherwise `tmdbId` (`/^\d{1,12}$/`).
+ * Returns `null` if neither passes validation.
+ */
+export function resolveVidSrcSourceId(input: {
+  imdbId?: string | null | undefined;
+  tmdbId?: string | number | null | undefined;
+  id?: string | number | null | undefined;
+}): string | null {
+  if (typeof input.imdbId === "string") {
+    const cleanImdb = input.imdbId.trim();
+    if (IMDB_ID_RE.test(cleanImdb)) {
+      return cleanImdb.toLowerCase();
+    }
+  }
+
+  if (input.tmdbId !== undefined && input.tmdbId !== null) {
+    const cleanTmdb = String(input.tmdbId).trim();
+    if (TMDB_ID_RE.test(cleanTmdb) && Number(cleanTmdb) > 0) {
+      return cleanTmdb;
+    }
+  }
+
+  if (input.id !== undefined && input.id !== null) {
+    const cleanId = String(input.id).trim();
+    if (IMDB_ID_RE.test(cleanId)) {
+      return cleanId.toLowerCase();
+    }
+    if (TMDB_ID_RE.test(cleanId) && Number(cleanId) > 0) {
+      return cleanId;
+    }
+  }
+
+  return null;
+}
+
+export function parseValidHttpsSubtitleUrl(rawUrl?: string | null): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strictly validates that an embed URL uses `https:`, targets an exact approved VidSrc domain,
+ * carries no credentials or non-default port, and matches `/embed/movie/...` or `/embed/tv/...`.
+ */
+export function isApprovedEmbedUrl(candidate: string | null | undefined): boolean {
+  if (typeof candidate !== "string" || !candidate.trim()) return false;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port !== "") return false;
+    if (!APPROVED_VIDSRC_DOMAIN_SET.has(parsed.hostname.toLowerCase())) return false;
 
-    if (allowedDomain) {
-      const allowedOrigin = normalizeVidSrcOrigin(allowedDomain);
-      if (parsed.origin !== allowedOrigin) return false;
-    }
-
-    const moviePath = /^\/embed\/movie\/(tt\d{5,10}|\d{1,10})$/i.test(parsed.pathname);
-    const tvPath =
-      /^\/embed\/tv\/(tt\d{5,10}|\d{1,10})(?:\/\d{1,3}(?:[/-]\d{1,4})?)?$/i.test(parsed.pathname);
-    if (moviePath || tvPath) return true;
-
-    if (parsed.pathname === "/embed/movie" || parsed.pathname === "/embed/tv") {
-      const imdb = parsed.searchParams.get("imdb");
-      const tmdb = parsed.searchParams.get("tmdb");
-      return Boolean((imdb && IMDB_ID_RE.test(imdb)) || (tmdb && TMDB_ID_RE.test(tmdb)));
-    }
-
-    return false;
+    return (
+      EMBED_MOVIE_PATH_RE.test(parsed.pathname) || EMBED_TV_PATH_RE.test(parsed.pathname)
+    );
   } catch {
     return false;
   }
+}
+
+export function getSafeIframeOrigin(embedUrl: string | null | undefined): string | null {
+  if (!embedUrl) return null;
+  try {
+    const parsed = new URL(embedUrl);
+    if (parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeVidSrcOrigin(rawDomain?: string | null): string {
+  const domain = parseApprovedVidSrcDomain(rawDomain);
+  return `https://${domain}`;
 }
 
 export function buildVidSrcEmbedUrl(params: {
   domain?: string | null;
   mediaType: MediaType;
-  id: string;
+  id?: string | number | null;
+  imdbId?: string | null;
+  tmdbId?: string | number | null;
   season?: number | undefined;
   episode?: number | undefined;
+  useTvPicker?: boolean | undefined;
   startAt?: number | undefined;
   settings?: Partial<PlayerSettings> | undefined;
 }): string {
-  const cleanId = params.id.trim();
-  if (!IMDB_ID_RE.test(cleanId) && !TMDB_ID_RE.test(cleanId)) {
-    return "";
-  }
+  const sourceId = resolveVidSrcSourceId({
+    imdbId: params.imdbId,
+    tmdbId: params.tmdbId,
+    id: params.id,
+  });
+  if (!sourceId) return "";
 
-  const origin = normalizeVidSrcOrigin(params.domain ?? params.settings?.domain);
-  const normalizedId = IMDB_ID_RE.test(cleanId) ? cleanId.toLowerCase() : cleanId;
+  const domain = parseApprovedVidSrcDomain(params.domain ?? params.settings?.domain);
+  const useTvPicker = Boolean(params.useTvPicker ?? params.settings?.useTvPicker);
 
   let pathname: string;
   if (params.mediaType === "tv") {
-    const validSeason =
-      typeof params.season === "number" && Number.isInteger(params.season) && params.season >= 1
-        ? params.season
-        : undefined;
-    const validEpisode =
-      typeof params.episode === "number" && Number.isInteger(params.episode) && params.episode >= 1
-        ? params.episode
-        : undefined;
-    pathname =
-      validSeason && validEpisode
-        ? `/embed/tv/${normalizedId}/${validSeason}/${validEpisode}`
-        : validSeason
-          ? `/embed/tv/${normalizedId}/${validSeason}`
-          : `/embed/tv/${normalizedId}`;
+    if (useTvPicker) {
+      pathname = `/embed/tv/${sourceId}`;
+    } else {
+      const safeSeason =
+        typeof params.season === "number" &&
+        Number.isInteger(params.season) &&
+        params.season >= 1 &&
+        params.season <= 200
+          ? params.season
+          : 1;
+      const safeEpisode =
+        typeof params.episode === "number" &&
+        Number.isInteger(params.episode) &&
+        params.episode >= 1 &&
+        params.episode <= 5_000
+          ? params.episode
+          : 1;
+      pathname = `/embed/tv/${sourceId}/${safeSeason}/${safeEpisode}`;
+    }
   } else {
-    pathname = `/embed/movie/${normalizedId}`;
+    pathname = `/embed/movie/${sourceId}`;
   }
 
-  const url = new URL(`${origin}${pathname}`);
+  const url = new URL(`https://${domain}${pathname}`);
 
   if (params.settings?.autoplay) {
     url.searchParams.set("autoplay", "1");
@@ -103,36 +240,65 @@ export function buildVidSrcEmbedUrl(params: {
   if (params.mediaType === "tv" && params.settings?.autonext) {
     url.searchParams.set("autonext", "1");
   }
-  if (typeof params.startAt === "number" && Number.isFinite(params.startAt) && params.startAt > 5) {
+  if (
+    !useTvPicker &&
+    typeof params.startAt === "number" &&
+    Number.isFinite(params.startAt) &&
+    params.startAt > 5
+  ) {
     url.searchParams.set("startAt", String(Math.floor(params.startAt)));
   }
-  if (params.settings?.dsLang && /^[a-z]{2,3}(?:,[a-z]{2,3}){0,2}$/i.test(params.settings.dsLang)) {
-    url.searchParams.set("ds_lang", params.settings.dsLang.toLowerCase());
+
+  const dsLang = params.settings?.dsLang?.trim();
+  if (dsLang && DS_LANG_RE.test(dsLang)) {
+    url.searchParams.set("ds_lang", dsLang.toLowerCase());
   }
 
-  return url.toString();
+  const validSubUrl = parseValidHttpsSubtitleUrl(params.settings?.subUrl);
+  if (validSubUrl) {
+    url.searchParams.set("sub_url", validSubUrl);
+    const subLabel = params.settings?.subLabel?.trim().slice(0, 60);
+    if (subLabel) {
+      url.searchParams.set("sub_label", subLabel);
+    }
+    const subLang = params.settings?.subLang?.trim();
+    if (subLang && SUB_LANG_RE.test(subLang)) {
+      url.searchParams.set("sub_lang", subLang.toLowerCase());
+    }
+  }
+
+  const candidate = url.toString();
+  return isApprovedEmbedUrl(candidate) ? candidate : "";
 }
 
 /**
- * Returns a compatible iframe `sandbox` attribute for the given VidSrc domain.
+ * Critical VidSrc iframe sandbox compatibility helper.
  *
- * VidSrc's outer player (`vidsrc.sh`, `vidsrc.to`, and CNAME mirrors) runs a sandbox
- * detector (`sbx.js`) that tests `document.domain = document.domain`, which Chromium
- * rejects inside any sandboxed iframe and redirects to `/sandbox.php`.
- * Returning `undefined` for VidSrc origins ensures reliable in-app playback while
- * `installParentNavigationGuard` + the external MovieStream transport bar protect the
- * parent window against popups and external redirects.
+ * All `vidsrc.*` and `vidsrcme.*` hosts execute `/assets/sbx.js`, which assigns
+ * `document.domain = document.domain` and redirects to `/sandbox.php` ("This content can't
+ * be embedded in a sandboxed frame") whenever ANY `sandbox` attribute exists on the `<iframe>`
+ * — even with `allow-scripts allow-same-origin`.
+ *
+ * Therefore, we return `undefined` (omit `sandbox` completely) for all `vidsrc.*` / `vidsrcme.*`
+ * hosts so video playback never breaks, and apply a restrictive sandbox (omitting `allow-popups*`
+ * and `allow-top-navigation*`) for non-`sbx.js` hosts.
  */
 export function getCompatibleIframeSandbox(domain?: string | null): string | undefined {
-  const origin = normalizeVidSrcOrigin(domain);
+  if (!domain || !domain.trim()) return undefined;
+  const trimmed = domain.trim().toLowerCase();
+  let host = trimmed;
   try {
-    const host = new URL(origin).hostname.toLowerCase();
-    // VidSrc official domains and custom VidSrc CNAME domains run VidSrc's embed shell
-    if (host.length > 0) {
-      return undefined;
-    }
+    const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    host = new URL(withProtocol).hostname.toLowerCase();
   } catch {
+    host = trimmed;
+  }
+
+  if (/^(?:[a-z0-9-]+\.)*vidsrc(?:me)?\.[a-z]{2,}$/i.test(host)) {
     return undefined;
   }
-  return "allow-scripts allow-same-origin allow-forms allow-presentation";
+
+  return "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock";
 }
