@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   FastForward,
   Info,
   Loader2,
@@ -37,6 +38,7 @@ import {
   getCompatibleIframeSandbox,
   getSafeIframeOrigin,
   isApprovedEmbedUrl,
+  isRunningInsideSandboxedAncestor,
   parseValidHttpsSubtitleUrl,
   resolveVidSrcSourceId,
   sanitizeWorkingVidSrcDomain,
@@ -158,6 +160,11 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
   // Saved resume position for the active title/episode
   const [resumeSeconds, setResumeSeconds] = useState<number>(0);
+  const [sandboxedHost, setSandboxedHost] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSandboxedHost(isRunningInsideSandboxedAncestor());
+  }, []);
 
   const adShield = useAdShieldState();
   const approvedDomain = useMemo(
@@ -679,6 +686,35 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Sandboxed Host Preview Banner (outer preview iframe inherits sandbox into VidSrc) */}
+        {sandboxedHost && (
+          <div
+            role="alert"
+            data-testid="vidsrc-sandboxed-host-banner"
+            className="flex flex-wrap items-center justify-between gap-2.5 border-b border-amber-500/35 bg-amber-950/60 px-4 py-2.5 text-xs text-amber-100"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" />
+              <p className="leading-relaxed">
+                <strong className="text-white">Preview pane sandbox detected:</strong> This
+                embedded preview wraps MovieStream in an outer{" "}
+                <code className="rounded bg-black/40 px-1">&lt;iframe sandbox&gt;</code>, which
+                browsers automatically inherit into child frames and VidSrc rejects. Open
+                MovieStream directly in a full browser tab to play VidSrc videos.
+              </p>
+            </div>
+            <a
+              href={typeof window !== "undefined" ? window.location.href : "/vidsrc"}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-primary/90"
+            >
+              <ExternalLink className="size-3.5" />
+              Open in Full Tab
+            </a>
+          </div>
+        )}
 
         {/* Non-blocking Availability Warning Banner */}
         {metaWarning && (

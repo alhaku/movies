@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ChevronRight,
+  ExternalLink,
   Maximize,
   Minimize,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   buildVidSrcEmbedUrl,
   getCompatibleIframeSandbox,
   isApprovedEmbedUrl,
+  isRunningInsideSandboxedAncestor,
   normalizeVidSrcOrigin,
   type MediaType,
   type PlayerSettings,
@@ -136,6 +138,11 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
     preview ? Math.max(0, Math.min(FREE_PREVIEW_SECONDS, preview.remaining)) : null,
   );
   const [locked, setLocked] = useState(preview ? preview.remaining <= 0 : false);
+  const [sandboxedHost, setSandboxedHost] = useState(false);
+
+  useEffect(() => {
+    setSandboxedHost(isRunningInsideSandboxedAncestor());
+  }, []);
 
   // Sync internal season/episode when route params change externally
   useEffect(() => {
@@ -650,6 +657,30 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Sandboxed Preview Host Warning Banner */}
+      {sandboxedHost && (
+        <div
+          role="alert"
+          data-testid="vidsrc-sandboxed-host-banner"
+          className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-950/75 px-4 py-2 text-xs text-amber-100"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0 text-amber-400" />
+            This preview pane wraps the app in an outer sandboxed iframe, which VidSrc blocks. Open
+            MovieStream directly in a full browser tab to play.
+          </span>
+          <a
+            href={typeof window !== "undefined" ? window.location.href : "/vidsrc"}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white transition hover:bg-primary/90"
+          >
+            <ExternalLink className="size-3.5" />
+            Open in Full Tab
+          </a>
+        </div>
+      )}
 
       {/* Main In-App VidSrc Iframe Stage */}
       <div className="relative flex-1 bg-black">

@@ -33,7 +33,6 @@ export const WORKING_VIDSRC_DOMAINS = [
   "vidsrc.me",
   "vidsrc.to",
   "vidsrc.net",
-  "vidsrc.pm",
   "vidsrcme.ru",
   "vidsrcme.su",
 ] as const;
@@ -336,3 +335,42 @@ export function getCompatibleIframeSandbox(domain?: string | null): string | und
 
   return "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock";
 }
+
+/**
+ * Detects whether the MovieStream app itself is currently hosted inside a sandboxed
+ * ancestor `<iframe>` (such as an IDE / preview pane). Because HTML5 sandbox flags
+ * inherit down to all descendant iframes even when the child `<iframe>` omits `sandbox`,
+ * VidSrc's `/assets/sbx.js` will redirect to `/sandbox.php` until the app is opened
+ * in a normal top-level browser tab.
+ */
+export function isRunningInsideSandboxedAncestor(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return false;
+  }
+  try {
+    if (window.self === window.top) {
+      return false;
+    }
+  } catch {
+    // Cross-origin parent frame — proceed to sandbox probe
+  }
+
+  try {
+    if (window.frameElement && window.frameElement.hasAttribute("sandbox")) {
+      return true;
+    }
+  } catch {
+    // Cross-origin frameElement access throws SecurityError; fall through to document.domain probe
+  }
+
+  try {
+    const currentDomain = document.domain;
+    if (currentDomain) {
+      document.domain = currentDomain;
+    }
+    return false;
+  } catch (err) {
+    return String(err).toLowerCase().includes("sandbox");
+  }
+}
+
