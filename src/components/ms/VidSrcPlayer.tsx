@@ -5,15 +5,30 @@ import {
   ArrowLeft,
   ChevronRight,
   ExternalLink,
+  FastForward,
+  Lock,
   Maximize,
   Minimize,
+  Pause,
+  Play,
   RefreshCw,
+  Rewind,
+  ShieldAlert,
   ShieldCheck,
+  Unlock,
+  Volume2,
+  VolumeX,
   WifiOff,
 } from "lucide-react";
+import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import type { PreviewBeatAction } from "@/components/ms/VideoPlayer";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  incrementAdShieldBlockedCount,
+  recordAdShieldBlock,
+  useAdShieldState,
+} from "@/lib/ad-shield-store";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import { installParentNavigationGuard } from "@/lib/site-ad-blocker";
 import {
@@ -133,12 +148,17 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
   const [offline, setOffline] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
-  const [blockedCount, setBlockedCount] = useState(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [showShieldPanel, setShowShieldPanel] = useState(false);
+  const [clicksUnlocked, setClicksUnlocked] = useState(false);
+  const [unlockSecondsLeft, setUnlockSecondsLeft] = useState(0);
   const [previewLeft, setPreviewLeft] = useState<number | null>(
     preview ? Math.max(0, Math.min(FREE_PREVIEW_SECONDS, preview.remaining)) : null,
   );
   const [locked, setLocked] = useState(preview ? preview.remaining <= 0 : false);
   const [sandboxedHost, setSandboxedHost] = useState(false);
+
+  const adShield = useAdShieldState();
 
   useEffect(() => {
     setSandboxedHost(isRunningInsideSandboxedAncestor());
@@ -252,17 +272,41 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
     }
   }, [sendCommand]);
 
+  // Auto re-lock Click-Shield 20s after direct player clicks are unlocked
+  useEffect(() => {
+    if (!clicksUnlocked) {
+      setUnlockSecondsLeft(0);
+      return;
+    }
+    setUnlockSecondsLeft(20);
+    const interval = window.setInterval(() => {
+      setUnlockSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setClicksUnlocked(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1_000);
+    return () => window.clearInterval(interval);
+  }, [clicksUnlocked]);
+
   // Guard parent window against popups & external _top redirects while player is active
   useEffect(() => {
+    if (!adShield.enabled) return;
     return installParentNavigationGuard(
       () => iframeRef.current,
       () => statusRef.current === "playing",
-      () => {
-        setBlockedCount((c) => c + 1);
+      (detail) => {
+        if (detail) {
+          recordAdShieldBlock(detail);
+        } else {
+          incrementAdShieldBlockedCount();
+        }
         onBlockedAttempt?.();
       },
     );
-  }, [onBlockedAttempt]);
+  }, [adShield.enabled, onBlockedAttempt]);
 
   // Listen for VidSrc PLAYER_EVENT messages strictly from our iframe's contentWindow & expected origin
   useEffect(() => {
@@ -568,16 +612,33 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {blockedCount > 0 && (
-            <span
-              data-testid="vidsrc-blocked-badge"
-              title="External redirects are kept inside MovieStream"
-              className="hidden items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300 md:inline-flex"
-            >
+          <button
+            type="button"
+            onClick={() => setShowShieldPanel((v) => !v)}
+            data-testid="ad-shield-toggle-btn"
+            title="Configure built-in AdBlock Shield"
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors",
+              adShield.enabled
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
+            )}
+          >
+            {adShield.enabled ? (
               <ShieldCheck className="size-3.5" />
-              <span>{blockedCount} blocked</span>
-            </span>
-          )}
+            ) : (
+              <ShieldAlert className="size-3.5" />
+            )}
+            <span className="hidden sm:inline">AdBlock Shield</span>
+            {adShield.blockedCount > 0 && (
+              <span
+                data-testid="vidsrc-blocked-badge"
+                className="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
+              >
+                {adShield.blockedCount}
+              </span>
+            )}
+          </button>
 
           {previewLeft !== null && !locked && (
             <div
@@ -658,6 +719,35 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
         </div>
       </div>
 
+      {/* Built-in Standard AdBlock Shield Control Panel */}
+      {showShieldPanel && (
+        <div className="z-30 max-h-[60vh] overflow-y-auto">
+          <AdBlockerPanel onClose={() => setShowShieldPanel(false)} />
+        </div>
+      )}
+
+      {/* Direct-Clicks Unlocked Auto-Relock Warning Strip */}
+      {clicksUnlocked && adShield.enabled && adShield.categories.clickShield && (
+        <div
+          data-testid="click-shield-unlocked-banner"
+          className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/65 px-4 py-1.5 text-xs text-amber-100"
+        >
+          <span className="flex items-center gap-2">
+            <Unlock className="size-3.5 shrink-0 text-amber-400" />
+            Direct player clicks unlocked — auto re-locks in{" "}
+            <strong className="font-mono tabular-nums text-white">{unlockSecondsLeft}s</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setClicksUnlocked(false)}
+            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500"
+          >
+            <Lock className="size-3" />
+            Re-lock Click-Shield
+          </button>
+        </div>
+      )}
+
       {/* Sandboxed Preview Host Warning Banner */}
       {sandboxedHost && (
         <div
@@ -674,6 +764,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
             href={typeof window !== "undefined" ? window.location.href : "/vidsrc"}
             target="_blank"
             rel="noopener noreferrer"
+            data-ms-allow-new-tab="true"
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white transition hover:bg-primary/90"
           >
             <ExternalLink className="size-3.5" />
@@ -685,29 +776,111 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
       {/* Main In-App VidSrc Iframe Stage */}
       <div className="relative flex-1 bg-black">
         {embedUrl && !locked && !resolveError ? (
-          <iframe
-            ref={iframeRef}
-            key={`${embedUrl}-${iframeKey}`}
-            src={embedUrl}
-            title={title}
-            data-testid="vidsrc-embed-iframe"
-            {...(sandboxValue ? { sandbox: sandboxValue } : {})}
-            referrerPolicy="origin"
-            allowFullScreen
-            allow="autoplay; fullscreen; picture-in-picture; encrypted-media; airplay"
-            onLoad={() => {
-              setIframeLoaded(true);
-              setIframeLoading(false);
-              if (settings.autoplay) {
-                sendCommand("play");
-              }
-            }}
-            onError={() => {
-              setIframeLoading(false);
-              setIframeError("Could not load the VidSrc player. Please tap Retry.");
-            }}
-            className="h-full w-full border-0 bg-black"
-          />
+          <>
+            <iframe
+              ref={iframeRef}
+              key={`${embedUrl}-${iframeKey}`}
+              src={embedUrl}
+              title={title}
+              data-testid="vidsrc-embed-iframe"
+              {...(sandboxValue ? { sandbox: sandboxValue } : {})}
+              referrerPolicy="origin"
+              allowFullScreen
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media; airplay"
+              onLoad={() => {
+                setIframeLoaded(true);
+                setIframeLoading(false);
+                if (settings.autoplay) {
+                  sendCommand("play");
+                }
+              }}
+              onError={() => {
+                setIframeLoading(false);
+                setIframeError("Could not load the VidSrc player. Please tap Retry.");
+              }}
+              className="h-full w-full border-0 bg-black"
+            />
+
+            {/* Click-Shield Overlay: prevents clicks over VidSrc from opening new ad tabs */}
+            {adShield.enabled && adShield.categories.clickShield && !clicksUnlocked && (
+              <div
+                data-testid="vidsrc-click-shield-overlay"
+                data-ms-ui="click-shield"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const nextAction = statusRef.current === "playing" ? "pause" : "play";
+                  sendCommand(nextAction);
+                  setStatus(nextAction === "play" ? "playing" : "paused");
+                  recordAdShieldBlock({
+                    category: "clickShield",
+                    method: "click-shield",
+                    target: "Protected video click (kept inside MovieStream)",
+                    rule: "VidSrc Click-Shield",
+                  });
+                }}
+                onDoubleClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void toggleFullscreen();
+                }}
+                onAuxClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  recordAdShieldBlock({
+                    category: "clickShield",
+                    method: "auxclick",
+                    target: "Blocked middle-click new tab over VidSrc player",
+                    rule: "VidSrc Click-Shield",
+                  });
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  recordAdShieldBlock({
+                    category: "clickShield",
+                    method: "contextmenu",
+                    target: "Blocked context-menu trap over VidSrc player",
+                    rule: "VidSrc Click-Shield",
+                  });
+                }}
+                className={cn(
+                  "absolute inset-0 z-10 flex cursor-pointer items-center justify-center transition-colors",
+                  status === "idle" && !iframeLoading
+                    ? "bg-black/45 hover:bg-black/35"
+                    : "bg-transparent",
+                )}
+              >
+                {status === "idle" && !iframeLoading && (
+                  <div className="flex flex-col items-center gap-3 px-4 text-center">
+                    <button
+                      type="button"
+                      aria-label="Play with Click-Shield"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        sendCommand("play");
+                        setStatus("playing");
+                        recordAdShieldBlock({
+                          category: "clickShield",
+                          method: "click-shield",
+                          target: "Protected play click (kept inside MovieStream)",
+                          rule: "VidSrc Click-Shield",
+                        });
+                      }}
+                      className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <Play className="size-5 fill-current" />
+                      <span>Play Ad-Free</span>
+                    </button>
+                    <p className="text-xs font-medium text-white/85">
+                      Click-Shield active · Blocks new-tab ad popups on play
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
         ) : (
           <div className="h-full w-full bg-black" />
         )}
@@ -777,6 +950,98 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
           </div>
         )}
       </div>
+
+      {/* Bottom Safe postMessage Transport Bar (controls playback without touching iframe ad traps) */}
+      {embedUrl && !locked && !effectiveError && (
+        <div
+          data-testid="vidsrc-transport-bar"
+          className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/95 px-3 py-2 sm:px-5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const nextAction = status === "playing" ? "pause" : "play";
+                sendCommand(nextAction);
+                setStatus(nextAction === "play" ? "playing" : "paused");
+              }}
+              aria-label={status === "playing" ? "Pause" : "Play"}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white transition hover:bg-primary/90"
+            >
+              {status === "playing" ? (
+                <>
+                  <Pause className="size-3.5" />
+                  <span>Pause</span>
+                </>
+              ) : (
+                <>
+                  <Play className="size-3.5 fill-current" />
+                  <span>Play</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => sendCommand("seek-10")}
+              aria-label="Rewind 10 seconds"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+            >
+              <Rewind className="size-3.5" />
+              <span>-10s</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => sendCommand("seek+10")}
+              aria-label="Forward 10 seconds"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+            >
+              <span>+10s</span>
+              <FastForward className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextMuted = !isMuted;
+                sendCommand(nextMuted ? "mute" : "unmute");
+                setIsMuted(nextMuted);
+              }}
+              aria-label={isMuted ? "Unmute" : "Mute"}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+            >
+              {isMuted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+              <span className="hidden sm:inline">{isMuted ? "Unmute" : "Mute"}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {adShield.enabled && adShield.categories.clickShield && (
+              <button
+                type="button"
+                data-testid="click-shield-lock-btn"
+                onClick={() => setClicksUnlocked((u) => !u)}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition",
+                  clicksUnlocked
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                    : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25",
+                )}
+              >
+                {clicksUnlocked ? (
+                  <>
+                    <Unlock className="size-3.5" />
+                    <span>Re-lock Shield</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="size-3.5" />
+                    <span>Click-Shield On</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Server-enforced free-preview gate modal */}
       {locked && (

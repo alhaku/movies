@@ -24,7 +24,11 @@ import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { isCatalogueSelectionExemptPath } from "@/lib/content-preference";
-import { incrementAdShieldBlockedCount, useAdShieldState } from "@/lib/ad-shield-store";
+import {
+  incrementAdShieldBlockedCount,
+  recordAdShieldBlock,
+  useAdShieldState,
+} from "@/lib/ad-shield-store";
 import { installSiteAdBlocker } from "@/lib/site-ad-blocker";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
@@ -412,8 +416,12 @@ function SiteAdBlockerHost() {
 
   useEffect(() => {
     if (!enabled) return;
-    return installSiteAdBlocker(() => {
-      incrementAdShieldBlockedCount();
+    return installSiteAdBlocker((detail) => {
+      if (detail) {
+        recordAdShieldBlock(detail);
+      } else {
+        incrementAdShieldBlockedCount();
+      }
     });
   }, [enabled]);
 

@@ -16,6 +16,8 @@ import {
   PlayCircle,
   Search,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Star,
   TrendingUp,
@@ -23,11 +25,13 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
 import { PageHeader } from "@/components/ms/PageHeader";
 import { TheaterPlayer } from "@/components/ms/TheaterPlayer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/use-auth";
+import { useAdShieldState } from "@/lib/ad-shield-store";
 import {
   getGenresForMediaType,
   TMDB_CATEGORY_OPTIONS,
@@ -265,6 +269,8 @@ function VidSrcBrowsePage() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(48);
   const [activeItem, setActiveItem] = useState<ActiveTheaterItem | null>(null);
+  const [showAdBlockerPanel, setShowAdBlockerPanel] = useState(false);
+  const adShield = useAdShieldState();
 
   const genreOptions = useMemo(
     () => getGenresForMediaType(tab === "tv" ? "tv" : tab === "movie" ? "movie" : "all"),
@@ -482,35 +488,73 @@ function VidSrcBrowsePage() {
                   })}
                 </div>
 
-                {/* Page switcher when browsing feed */}
-                {!debouncedQuery && (page > 1 || hasMorePages) && (
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={page <= 1 || catalogQuery.isFetching}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="h-8 px-2.5"
-                    >
-                      <ChevronLeft className="size-3.5" />
-                      Prev
-                    </Button>
-                    <span className="px-2 font-medium text-muted-foreground">Page {page}</span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!hasMorePages || catalogQuery.isFetching}
-                      onClick={() => setPage((p) => p + 1)}
-                      className="h-8 px-2.5"
-                    >
-                      Next
-                      <ChevronRight className="size-3.5" />
-                    </Button>
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Built-in AdBlock Shield Quick Control */}
+                  <button
+                    type="button"
+                    data-testid="vidsrc-browse-adblock-btn"
+                    onClick={() => setShowAdBlockerPanel((v) => !v)}
+                    className={cn(
+                      "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors",
+                      adShield.enabled
+                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                        : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
+                    )}
+                  >
+                    {adShield.enabled ? (
+                      <ShieldCheck className="size-3.5" />
+                    ) : (
+                      <ShieldAlert className="size-3.5" />
+                    )}
+                    <span>{adShield.enabled ? "AdBlock Shield On" : "AdBlock Shield Off"}</span>
+                    {adShield.blockedCount > 0 && (
+                      <span className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px] tabular-nums">
+                        {adShield.blockedCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Page switcher when browsing feed */}
+                  {!debouncedQuery && (page > 1 || hasMorePages) && (
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={page <= 1 || catalogQuery.isFetching}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className="h-8 px-2.5"
+                      >
+                        <ChevronLeft className="size-3.5" />
+                        Prev
+                      </Button>
+                      <span className="px-2 font-medium tabular-nums text-muted-foreground">
+                        Page {page}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!hasMorePages || catalogQuery.isFetching}
+                        onClick={() => setPage((p) => p + 1)}
+                        className="h-8 px-2.5"
+                      >
+                        Next
+                        <ChevronRight className="size-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </div>
+
+              {showAdBlockerPanel && (
+                <div className="overflow-hidden rounded-lg border border-white/10">
+                  <AdBlockerPanel
+                    onClose={() => setShowAdBlockerPanel(false)}
+                    className="border-b-0"
+                  />
+                </div>
+              )}
 
               {/* Row 2: Dynamic TMDB Categories (Trending, Popular, Top Rated, New Releases) */}
               {tab !== "episode" && (
