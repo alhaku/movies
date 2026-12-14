@@ -432,6 +432,10 @@ export default {
             import("./lib/bunny-mirror.server").then(({ ensureBunnyMirrorAutoScheduler }) =>
               ensureBunnyMirrorAutoScheduler(),
             ),
+            import("./lib/softwatch-backblaze.server").then(
+              ({ ensureSoftwatchBackblazeAutoScheduler }) =>
+                ensureSoftwatchBackblazeAutoScheduler(),
+            ),
           ]).catch(() => {
             catalogSchedulersBootstrapped = false;
           });

@@ -287,6 +287,33 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         }
       }
 
+      // Dedicated Backblaze B2 SoftWatch backup preconnect fast-path (only when B2 playback is enabled)
+      if (munowatchId) {
+        const {
+          buildSoftwatchBackblazePlayback,
+          isSoftwatchBackblazePlaybackEnabled,
+          lookupReadySoftwatchBackblazeMirror,
+        } = await import("./softwatch-backblaze.server");
+        if (isSoftwatchBackblazePlaybackEnabled()) {
+          const b2Mirror = await lookupReadySoftwatchBackblazeMirror(
+            munowatchId,
+            "movieId" in data ? "movie" : "episode",
+          );
+          if (b2Mirror) {
+            const b2Playback = buildSoftwatchBackblazePlayback(b2Mirror, {
+              expiresInSeconds: 120,
+            });
+            if (b2Playback) {
+              return {
+                ok: true,
+                preconnectOrigin: b2Playback.preconnectOrigin,
+                isHls: b2Playback.isHls,
+              };
+            }
+          }
+        }
+      }
+
       // Dedicated Bunny Stream mirror preconnect fast-path (only when Bunny playback is explicitly enabled)
       if (munowatchId) {
         const {
@@ -932,6 +959,62 @@ export const getStream = createServerFn({ method: "POST" })
       }
     }
 
+    // Keep automatic SoftWatch -> Backblaze B2 archiver running in background;
+    // only serve live viewers directly from B2 when B2_SOFTWATCH_PLAYBACK_ENABLED=true.
+    let backblazePlayback: ReturnType<
+      (typeof import("./softwatch-backblaze.server"))["buildSoftwatchBackblazePlayback"]
+    > = null;
+    if (!bunnyRef && !hasBunnyCdnFallback && !mirrorPlayback && munowatchId) {
+      const {
+        buildSoftwatchB2DedupeKey,
+        buildSoftwatchBackblazePlayback,
+        ensureSoftwatchBackblazeAutoScheduler,
+        isSoftwatchBackblazePlaybackEnabled,
+        lookupReadySoftwatchBackblazeMirror,
+      } = await import("./softwatch-backblaze.server");
+      ensureSoftwatchBackblazeAutoScheduler();
+      if (isSoftwatchBackblazePlaybackEnabled()) {
+        const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
+        const seriesForLookup = epMeta?.series as
+          | { title?: string | null; vj_name?: string | null }
+          | null
+          | undefined;
+        const b2DedupeKey =
+          mediaKind === "movie" && movieMeta?.title
+            ? buildSoftwatchB2DedupeKey({
+                mediaType: "movie",
+                title: movieMeta.title,
+                vjName: movieMeta.vj_name ?? null,
+              })
+            : mediaKind === "episode" && seriesForLookup?.title
+              ? buildSoftwatchB2DedupeKey({
+                  mediaType: "episode",
+                  title: seriesForLookup.title,
+                  seriesTitle: seriesForLookup.title,
+                  seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
+                  episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
+                  vjName: seriesForLookup.vj_name ?? null,
+                })
+              : null;
+        const readyB2Mirror = await lookupReadySoftwatchBackblazeMirror(
+          munowatchId,
+          mediaKind,
+          b2DedupeKey,
+        );
+        if (readyB2Mirror) {
+          const ttlSeconds = premium
+            ? PAID_SIGNED_URL_TTL_SECONDS
+            : Math.max(
+                60,
+                Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+              );
+          backblazePlayback = buildSoftwatchBackblazePlayback(readyB2Mirror, {
+            expiresInSeconds: ttlSeconds,
+          });
+        }
+      }
+    }
+
     if (bunnyRef) {
       provider = "bunny";
       bunnyLibraryId = bunnyRef.libraryId;
@@ -987,6 +1070,13 @@ export const getStream = createServerFn({ method: "POST" })
       cdnDomain = mirrorPlayback.cdnDomain;
       videoFormat = mirrorPlayback.videoFormat;
       videoQuality = mirrorPlayback.isHls ? "Auto HLS" : "Bunny Stream";
+      cacheStatus = "hit-l1";
+    } else if (backblazePlayback) {
+      provider = "direct";
+      url = backblazePlayback.url;
+      cdnDomain = backblazePlayback.cdnDomain;
+      videoFormat = backblazePlayback.videoFormat;
+      videoQuality = "Backblaze B2";
       cacheStatus = "hit-l1";
     } else if (directPrimaryUrl) {
       // Stream directly from the authorized CDN (MP4 progressive / HTTP Range / HLS) — zero backend byte proxying,

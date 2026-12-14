@@ -884,7 +884,7 @@ export function signBackblazeS3Request(params: {
     BackblazeB2Config,
     "keyId" | "applicationKey" | "bucketName" | "endpointOrigin" | "region"
   >;
-  method: "GET" | "HEAD" | "PUT" | "DELETE";
+  method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE";
   objectKey?: string;
   queryParams?: Record<string, string>;
   body?: Uint8Array | string;
@@ -1280,3 +1280,541 @@ export async function testBackblazeB2Connection(
     };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Presigned GET URLs & Streaming Multipart Uploads (Full-Length Movie Files)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB (above B2/S3 5 MiB min part size)
+const DEFAULT_MAX_STREAM_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB safety cap per video
+const MULTIPART_PART_TIMEOUT_MS = 120_000;
+
+/**
+ * Generates an AWS Signature V4 presigned GET URL for a Backblaze B2 object.
+ * Supports full browser `<video>` HTTP `Range` seeking even on private B2 buckets.
+ */
+export function signBackblazePresignedGetUrl(params: {
+  config: Pick<
+    BackblazeB2Config,
+    "keyId" | "applicationKey" | "bucketName" | "endpointOrigin" | "region"
+  >;
+  objectKey: string;
+  expiresSeconds?: number;
+  now?: Date;
+}): string | null {
+  const cleanKey = sanitizeB2ObjectKey(params.objectKey);
+  if (!cleanKey) return null;
+
+  const expires = Math.max(60, Math.min(7 * 24 * 3600, Math.floor(params.expiresSeconds ?? 3600)));
+  const now = params.now ?? new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+
+  const parsedEndpoint = new URL(params.config.endpointOrigin);
+  const hostHeader = parsedEndpoint.port
+    ? `${parsedEndpoint.hostname}:${parsedEndpoint.port}`
+    : parsedEndpoint.hostname;
+
+  const canonicalUri = encodeS3ObjectPath(params.config.bucketName, cleanKey);
+  const credentialScope = `${dateStamp}/${params.config.region}/s3/aws4_request`;
+
+  const queryParams: Record<string, string> = {
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+    "X-Amz-Credential": `${params.config.keyId}/${credentialScope}`,
+    "X-Amz-Date": amzDate,
+    "X-Amz-Expires": String(expires),
+    "X-Amz-SignedHeaders": "host",
+  };
+
+  const canonicalQueryString = Object.entries(queryParams)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${rfc3986Encode(k)}=${rfc3986Encode(v)}`)
+    .join("&");
+
+  const canonicalRequest = [
+    "GET",
+    canonicalUri,
+    canonicalQueryString,
+    `host:${hostHeader}\n`,
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = hmacSha256(`AWS4${params.config.applicationKey}`, dateStamp);
+  const kRegion = hmacSha256(kDate, params.config.region);
+  const kService = hmacSha256(kRegion, "s3");
+  const kSigning = hmacSha256(kService, "aws4_request");
+  const signature = hmacSha256(kSigning, stringToSign).toString("hex");
+
+  return `${params.config.endpointOrigin}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
+}
+
+function escapeXmlText(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function concatUint8Arrays(chunks: Uint8Array[], totalLength: number): Uint8Array {
+  if (chunks.length === 1 && chunks[0] && chunks[0].byteLength === totalLength) {
+    return chunks[0];
+  }
+  const out = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function* iterateFixedSizeParts(
+  stream: ReadableStream<Uint8Array>,
+  partSizeBytes: number,
+  maxBytes: number,
+): AsyncGenerator<Uint8Array> {
+  const reader = stream.getReader();
+  let buffered: Uint8Array[] = [];
+  let bufferedLen = 0;
+  let totalRead = 0;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalRead += value.byteLength;
+      if (totalRead > maxBytes) {
+        throw new Error(
+          `Video stream exceeded maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB).`,
+        );
+      }
+
+      let cursor = value;
+      while (bufferedLen + cursor.byteLength >= partSizeBytes) {
+        const needed = partSizeBytes - bufferedLen;
+        const head = cursor.subarray(0, needed);
+        buffered.push(head);
+        yield concatUint8Arrays(buffered, partSizeBytes);
+        buffered = [];
+        bufferedLen = 0;
+        cursor = cursor.subarray(needed);
+      }
+
+      if (cursor.byteLength > 0) {
+        buffered.push(cursor);
+        bufferedLen += cursor.byteLength;
+      }
+    }
+
+    if (bufferedLen > 0) {
+      yield concatUint8Arrays(buffered, bufferedLen);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release errors
+    }
+  }
+}
+
+export type BackblazeStreamUploadResult = {
+  ok: true;
+  objectKey: string;
+  publicUrl: string | null;
+  etag: string | null;
+  bytesUploaded: number;
+  partsUploaded: number;
+  multipart: boolean;
+};
+
+async function uploadS3MultipartFromParts(params: {
+  config: BackblazeB2Config;
+  cleanKey: string;
+  contentType: string;
+  cacheControl?: string;
+  firstPart: Uint8Array;
+  secondPart: Uint8Array;
+  restIterator: AsyncGenerator<Uint8Array>;
+  expectedTotalBytes?: number | null;
+  onProgress?: (bytesUploaded: number, totalBytes: number | null) => void;
+  fetchImpl: typeof fetch;
+}): Promise<BackblazeStreamUploadResult> {
+  const { config, cleanKey, fetchImpl } = params;
+
+  // 1. CreateMultipartUpload
+  const createSigned = signBackblazeS3Request({
+    config,
+    method: "POST",
+    objectKey: cleanKey,
+    queryParams: { uploads: "" },
+    contentType: params.contentType,
+    cacheControl: params.cacheControl,
+  });
+  const createRes = await fetchImpl(createSigned.url, {
+    method: "POST",
+    headers: createSigned.headers,
+    signal: AbortSignal.timeout(B2_REQUEST_TIMEOUT_MS),
+  });
+  if (!createRes.ok) {
+    const errText = (await createRes.text().catch(() => "")).slice(0, 260);
+    throw new Error(
+      sanitizeServerError(
+        `Backblaze S3 CreateMultipartUpload failed (HTTP ${createRes.status}): ${errText || createRes.statusText}`,
+      ),
+    );
+  }
+  const createXml = await createRes.text();
+  const uploadIdMatch = /<UploadId>([\s\S]*?)<\/UploadId>/i.exec(createXml);
+  const uploadId = uploadIdMatch?.[1] ? decodeXmlEntities(uploadIdMatch[1].trim()) : "";
+  if (!uploadId) {
+    throw new Error("Backblaze S3 CreateMultipartUpload did not return an UploadId.");
+  }
+
+  const completedParts: Array<{ partNumber: number; etag: string }> = [];
+  let bytesUploaded = 0;
+
+  const uploadSinglePart = async (partNumber: number, partBytes: Uint8Array) => {
+    const partSigned = signBackblazeS3Request({
+      config,
+      method: "PUT",
+      objectKey: cleanKey,
+      queryParams: {
+        partNumber: String(partNumber),
+        uploadId,
+      },
+      body: partBytes,
+    });
+    const partRes = await fetchImpl(partSigned.url, {
+      method: "PUT",
+      headers: partSigned.headers,
+      body: new Uint8Array(partBytes),
+      signal: AbortSignal.timeout(MULTIPART_PART_TIMEOUT_MS),
+    });
+    if (!partRes.ok) {
+      const errText = (await partRes.text().catch(() => "")).slice(0, 260);
+      throw new Error(
+        sanitizeServerError(
+          `Backblaze S3 UploadPart #${partNumber} failed (HTTP ${partRes.status}): ${errText || partRes.statusText}`,
+        ),
+      );
+    }
+    const rawEtag = partRes.headers.get("etag") ?? `"part-${partNumber}"`;
+    completedParts.push({ partNumber, etag: rawEtag });
+    bytesUploaded += partBytes.byteLength;
+    params.onProgress?.(bytesUploaded, params.expectedTotalBytes ?? null);
+  };
+
+  try {
+    await uploadSinglePart(1, params.firstPart);
+    await uploadSinglePart(2, params.secondPart);
+
+    let partNum = 3;
+    for await (const nextPart of params.restIterator) {
+      if (partNum > 10_000) {
+        throw new Error("Backblaze S3 multipart upload exceeded 10,000 parts limit.");
+      }
+      await uploadSinglePart(partNum, nextPart);
+      partNum += 1;
+    }
+
+    // 3. CompleteMultipartUpload
+    const completeBody =
+      `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>` +
+      completedParts
+        .map(
+          (p) =>
+            `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${escapeXmlText(p.etag)}</ETag></Part>`,
+        )
+        .join("") +
+      `</CompleteMultipartUpload>`;
+
+    const completeSigned = signBackblazeS3Request({
+      config,
+      method: "POST",
+      objectKey: cleanKey,
+      queryParams: { uploadId },
+      body: completeBody,
+      contentType: "application/xml",
+    });
+    const completeRes = await fetchImpl(completeSigned.url, {
+      method: "POST",
+      headers: completeSigned.headers,
+      body: completeBody,
+      signal: AbortSignal.timeout(B2_REQUEST_TIMEOUT_MS),
+    });
+    if (!completeRes.ok) {
+      const errText = (await completeRes.text().catch(() => "")).slice(0, 260);
+      throw new Error(
+        sanitizeServerError(
+          `Backblaze S3 CompleteMultipartUpload failed (HTTP ${completeRes.status}): ${errText || completeRes.statusText}`,
+        ),
+      );
+    }
+    const completeXml = await completeRes.text();
+    const etagMatch = /<ETag>([\s\S]*?)<\/ETag>/i.exec(completeXml);
+    const finalEtag = etagMatch?.[1]
+      ? decodeXmlEntities(etagMatch[1].trim())
+      : completeRes.headers.get("etag");
+
+    return {
+      ok: true,
+      objectKey: cleanKey,
+      publicUrl: buildBackblazePublicObjectUrl(config, cleanKey),
+      etag: finalEtag,
+      bytesUploaded,
+      partsUploaded: completedParts.length,
+      multipart: true,
+    };
+  } catch (err) {
+    // Clean up unfinished multipart upload so no orphaned parts remain in B2 billing
+    try {
+      const abortSigned = signBackblazeS3Request({
+        config,
+        method: "DELETE",
+        objectKey: cleanKey,
+        queryParams: { uploadId },
+      });
+      await fetchImpl(abortSigned.url, {
+        method: "DELETE",
+        headers: abortSigned.headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      // Best-effort abort
+    }
+    throw err;
+  }
+}
+
+async function uploadNativeB2LargeFileFromParts(params: {
+  config: BackblazeB2Config;
+  cleanKey: string;
+  contentType: string;
+  cacheControl?: string;
+  firstPart: Uint8Array;
+  secondPart: Uint8Array;
+  restIterator: AsyncGenerator<Uint8Array>;
+  expectedTotalBytes?: number | null;
+  onProgress?: (bytesUploaded: number, totalBytes: number | null) => void;
+  fetchImpl: typeof fetch;
+}): Promise<BackblazeStreamUploadResult> {
+  const { config, cleanKey, fetchImpl } = params;
+  const session = await authorizeNativeB2(config.keyId, config.applicationKey, fetchImpl);
+  const bucketId = await resolveNativeBucketId(session, config.bucketName, fetchImpl);
+
+  const startRes = await fetchImpl(`${session.apiUrl}/b2api/v2/b2_start_large_file`, {
+    method: "POST",
+    headers: {
+      Authorization: session.authorizationToken,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      bucketId,
+      fileName: cleanKey,
+      contentType: params.contentType.split(";")[0]?.trim() || "b2/x-auto",
+      ...(params.cacheControl ? { fileInfo: { "b2-cache-control": params.cacheControl } } : {}),
+    }),
+    signal: AbortSignal.timeout(B2_REQUEST_TIMEOUT_MS),
+  });
+  if (!startRes.ok) {
+    throw new Error(`Backblaze B2 b2_start_large_file failed (HTTP ${startRes.status}).`);
+  }
+  const startJson = (await startRes.json()) as { fileId?: unknown };
+  const fileId = typeof startJson.fileId === "string" ? startJson.fileId.trim() : "";
+  if (!fileId) {
+    throw new Error("Backblaze B2 b2_start_large_file did not return a fileId.");
+  }
+
+  const partSha1Array: string[] = [];
+  let bytesUploaded = 0;
+
+  const uploadNativePart = async (partNumber: number, partBytes: Uint8Array) => {
+    const urlRes = await fetchImpl(`${session.apiUrl}/b2api/v2/b2_get_upload_part_url`, {
+      method: "POST",
+      headers: {
+        Authorization: session.authorizationToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ fileId }),
+      signal: AbortSignal.timeout(B2_REQUEST_TIMEOUT_MS),
+    });
+    if (!urlRes.ok) {
+      throw new Error(`Backblaze B2 b2_get_upload_part_url failed (HTTP ${urlRes.status}).`);
+    }
+    const urlJson = (await urlRes.json()) as { uploadUrl?: unknown; authorizationToken?: unknown };
+    const uploadUrl = typeof urlJson.uploadUrl === "string" ? urlJson.uploadUrl.trim() : "";
+    const uploadAuth =
+      typeof urlJson.authorizationToken === "string" ? urlJson.authorizationToken.trim() : "";
+    if (!uploadUrl || !uploadAuth || !normalizeSafeB2Endpoint(uploadUrl)) {
+      throw new Error("Backblaze B2 returned an invalid upload part URL.");
+    }
+
+    const sha1 = crypto.createHash("sha1").update(partBytes).digest("hex");
+    const putRes = await fetchImpl(uploadUrl, {
+      method: "POST",
+      headers: {
+        Authorization: uploadAuth,
+        "X-Bz-Part-Number": String(partNumber),
+        "X-Bz-Content-Sha1": sha1,
+        "Content-Length": String(partBytes.byteLength),
+      },
+      body: new Uint8Array(partBytes),
+      signal: AbortSignal.timeout(MULTIPART_PART_TIMEOUT_MS),
+    });
+    if (!putRes.ok) {
+      throw new Error(`Backblaze B2 b2_upload_part #${partNumber} failed (HTTP ${putRes.status}).`);
+    }
+    partSha1Array.push(sha1);
+    bytesUploaded += partBytes.byteLength;
+    params.onProgress?.(bytesUploaded, params.expectedTotalBytes ?? null);
+  };
+
+  try {
+    await uploadNativePart(1, params.firstPart);
+    await uploadNativePart(2, params.secondPart);
+
+    let partNum = 3;
+    for await (const nextPart of params.restIterator) {
+      await uploadNativePart(partNum, nextPart);
+      partNum += 1;
+    }
+
+    const finishRes = await fetchImpl(`${session.apiUrl}/b2api/v2/b2_finish_large_file`, {
+      method: "POST",
+      headers: {
+        Authorization: session.authorizationToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ fileId, partSha1Array }),
+      signal: AbortSignal.timeout(B2_REQUEST_TIMEOUT_MS),
+    });
+    if (!finishRes.ok) {
+      throw new Error(`Backblaze B2 b2_finish_large_file failed (HTTP ${finishRes.status}).`);
+    }
+
+    return {
+      ok: true,
+      objectKey: cleanKey,
+      publicUrl: buildBackblazePublicObjectUrl(config, cleanKey),
+      etag: fileId,
+      bytesUploaded,
+      partsUploaded: partSha1Array.length,
+      multipart: true,
+    };
+  } catch (err) {
+    try {
+      await fetchImpl(`${session.apiUrl}/b2api/v2/b2_cancel_large_file`, {
+        method: "POST",
+        headers: {
+          Authorization: session.authorizationToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ fileId }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      // Best-effort cancel
+    }
+    throw err;
+  }
+}
+
+/**
+ * Streams a potentially multi-gigabyte video/media ReadableStream into Backblaze B2
+ * using bounded memory chunks (default 8 MiB per part):
+ * - Single PUT for objects that fit in 1 part
+ * - S3 Multipart Upload (Create -> UploadPart -> Complete, with Abort cleanup) on `s3` transport
+ * - Native B2 Large File API (start -> upload_part -> finish, with cancel cleanup) on `native-b2`
+ */
+export async function uploadBackblazeStream(params: {
+  config: BackblazeB2Config;
+  objectKey: string;
+  stream: ReadableStream<Uint8Array>;
+  contentType: string;
+  cacheControl?: string;
+  expectedTotalBytes?: number | null;
+  partSizeBytes?: number;
+  maxBytes?: number;
+  onProgress?: (bytesUploaded: number, totalBytes: number | null) => void;
+  fetchImpl?: typeof fetch;
+}): Promise<BackblazeStreamUploadResult> {
+  const cleanKey = sanitizeB2ObjectKey(params.objectKey);
+  if (!cleanKey) {
+    throw new Error("Invalid Backblaze B2 object key.");
+  }
+
+  const activeFetch = params.fetchImpl ?? fetch;
+  const partSizeBytes = Math.max(1024, Math.floor(params.partSizeBytes ?? DEFAULT_MULTIPART_CHUNK_BYTES));
+  const maxBytes = Math.max(partSizeBytes, Math.floor(params.maxBytes ?? DEFAULT_MAX_STREAM_UPLOAD_BYTES));
+
+  const iterator = iterateFixedSizeParts(params.stream, partSizeBytes, maxBytes);
+  const firstStep = await iterator.next();
+  if (firstStep.done || !firstStep.value || firstStep.value.byteLength === 0) {
+    throw new Error("Upstream stream returned 0 bytes.");
+  }
+
+  const secondStep = await iterator.next();
+  if (secondStep.done || !secondStep.value) {
+    // Fits completely within 1 part — single PUT fast path
+    const putRes = await putBackblazeObject({
+      config: params.config,
+      objectKey: cleanKey,
+      body: firstStep.value,
+      contentType: params.contentType,
+      cacheControl: params.cacheControl,
+      fetchImpl: activeFetch,
+    });
+    params.onProgress?.(firstStep.value.byteLength, params.expectedTotalBytes ?? firstStep.value.byteLength);
+    return {
+      ok: true,
+      objectKey: putRes.objectKey,
+      publicUrl: putRes.publicUrl,
+      etag: putRes.etag,
+      bytesUploaded: firstStep.value.byteLength,
+      partsUploaded: 1,
+      multipart: false,
+    };
+  }
+
+  if (params.config.transport === "native-b2") {
+    return uploadNativeB2LargeFileFromParts({
+      config: params.config,
+      cleanKey,
+      contentType: params.contentType,
+      cacheControl: params.cacheControl,
+      firstPart: firstStep.value,
+      secondPart: secondStep.value,
+      restIterator: iterator,
+      expectedTotalBytes: params.expectedTotalBytes,
+      onProgress: params.onProgress,
+      fetchImpl: activeFetch,
+    });
+  }
+
+  return uploadS3MultipartFromParts({
+    config: params.config,
+    cleanKey,
+    contentType: params.contentType,
+    cacheControl: params.cacheControl,
+    firstPart: firstStep.value,
+    secondPart: secondStep.value,
+    restIterator: iterator,
+    expectedTotalBytes: params.expectedTotalBytes,
+    onProgress: params.onProgress,
+    fetchImpl: activeFetch,
+  });
+}
+
