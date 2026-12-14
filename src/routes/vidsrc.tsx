@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
+  ArrowLeft,
   Award,
   ChevronLeft,
   ChevronRight,
@@ -351,7 +352,7 @@ function VidSrcBrowsePage() {
 
   const scrollToPlayer = () => {
     window.requestAnimationFrame(() => {
-      playerAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
     });
   };
 
@@ -387,6 +388,45 @@ function VidSrcBrowsePage() {
     scrollToPlayer();
   }
 
+  if (activeItem && config?.enabled !== false) {
+    return (
+      <div
+        data-testid="vidsrc-focused-watch"
+        className="mx-auto w-full max-w-[1400px] px-3 pb-12 pt-22 sm:px-4 sm:pt-24 md:px-8 md:pt-28"
+      >
+        <div className="mb-3 flex items-center sm:mb-4">
+          <button
+            type="button"
+            onClick={() => setActiveItem(null)}
+            aria-label="Back to VidSrc catalog"
+            data-testid="vidsrc-watch-back-btn"
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-surface/90 px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:h-10 sm:px-3.5"
+          >
+            <ArrowLeft className="size-4" />
+            <span>Back</span>
+          </button>
+        </div>
+
+        <div ref={playerAnchorRef} className="w-full min-w-0">
+          <TheaterPlayer
+            mediaType={activeItem.mediaType}
+            imdbId={activeItem.imdbId}
+            tmdbId={activeItem.tmdbId}
+            id={activeItem.id}
+            title={activeItem.title}
+            year={activeItem.year}
+            quality={activeItem.quality}
+            initialSeason={activeItem.season ?? 1}
+            initialEpisode={activeItem.episode ?? 1}
+            initialSeasonsCount={activeItem.seasonsCount}
+            defaultDomain={config?.allowedOrigin}
+            onClose={() => setActiveItem(null)}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="pb-16">
       <PageHeader
@@ -420,26 +460,6 @@ function VidSrcBrowsePage() {
           </div>
         ) : (
           <>
-            {/* Inline TheaterPlayer rendered directly above the media library */}
-            <div ref={playerAnchorRef} className="w-full min-w-0 scroll-mt-16 sm:scroll-mt-20">
-              {activeItem && (
-                <TheaterPlayer
-                  mediaType={activeItem.mediaType}
-                  imdbId={activeItem.imdbId}
-                  tmdbId={activeItem.tmdbId}
-                  id={activeItem.id}
-                  title={activeItem.title}
-                  year={activeItem.year}
-                  quality={activeItem.quality}
-                  initialSeason={activeItem.season ?? 1}
-                  initialEpisode={activeItem.episode ?? 1}
-                  initialSeasonsCount={activeItem.seasonsCount}
-                  defaultDomain={config?.allowedOrigin}
-                  onClose={() => setActiveItem(null)}
-                />
-              )}
-            </div>
-
             {/* Discovery Controls Panel: Media Type + Dynamic TMDB Categories + Genre Filter + Search */}
             <div className="mb-6 flex flex-col gap-3.5 rounded-xl border border-border/80 bg-surface/75 p-3.5 sm:p-4">
               {/* Row 1: Media Type Switcher & Pagination */}
