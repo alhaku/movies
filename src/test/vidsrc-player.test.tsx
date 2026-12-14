@@ -320,9 +320,12 @@ describe("TheaterPlayer (inline VidSrc theater player)", () => {
       "https://vidsrc.sh",
     );
 
-    // Ad-blocker settings controls are hidden from regular users (managed only in Admin)
+    // Ad-blocker settings and removed player chrome controls are not rendered
     expect(screen.queryByTestId("ad-shield-toggle-btn")).toBeNull();
     expect(screen.queryByTestId("ad-shield-panel")).toBeNull();
+    expect(screen.queryByTestId("player-options-toggle-btn")).toBeNull();
+    expect(screen.queryByTestId("theater-width-toggle-btn")).toBeNull();
+    expect(screen.queryByText("vidsrc.sh")).toBeNull();
 
     // Escape closes TheaterPlayer
     fireEvent.keyDown(window, { key: "Escape" });
@@ -358,11 +361,13 @@ describe("TheaterPlayer (inline VidSrc theater player)", () => {
     const iframe = screen.getByTestId("vidsrc-embed-iframe") as HTMLIFrameElement;
     expect(iframe.src).toContain("startAt=420");
 
-    // Dynamic seasons populated from /info JSON
+    // Dynamic seasons populated from /info JSON and Episode/Series mode toggle removed
     await waitFor(() => {
       const seasonSelect = screen.getByLabelText("Season") as HTMLSelectElement;
       expect(seasonSelect.options).toHaveLength(2);
     });
+    expect(screen.queryByRole("button", { name: "Episode Selector" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Series Picker" })).toBeNull();
 
     // Attach mock contentWindow and emit PLAYER_EVENT completed
     const frameWindow = { postMessage: vi.fn() };

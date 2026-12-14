@@ -690,7 +690,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
       )}
 
       {/* Main In-App VidSrc Iframe Stage */}
-      <div className="relative flex-1 bg-black">
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
         {embedUrl && !locked && !resolveError ? (
           <>
             <iframe
@@ -714,7 +714,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                 setIframeLoading(false);
                 setIframeError("Could not load the VidSrc player. Please tap Retry.");
               }}
-              className="h-full w-full border-0 bg-black"
+              className="absolute inset-0 block h-full w-full border-0 bg-black"
             />
 
             {/* Click-Shield Overlay: prevents clicks over VidSrc from opening new ad tabs */}
@@ -868,9 +868,9 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
       {embedUrl && !locked && !effectiveError && (
         <div
           data-testid="vidsrc-transport-bar"
-          className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/95 px-3 py-2 sm:px-5"
+          className="z-20 shrink-0 border-t border-white/10 bg-black/95 px-2.5 py-2 sm:px-5"
         >
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid w-full grid-cols-4 items-center gap-1.5 sm:flex sm:w-auto sm:items-center">
             <button
               type="button"
               onClick={() => {
@@ -879,16 +879,16 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                 setStatus(nextAction === "play" ? "playing" : "paused");
               }}
               aria-label={status === "playing" ? "Pause" : "Play"}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white transition hover:bg-primary/90"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-primary px-2 text-xs font-semibold text-white transition hover:bg-primary/90 sm:gap-1.5 sm:px-3"
             >
               {status === "playing" ? (
                 <>
-                  <Pause className="size-3.5" />
+                  <Pause className="size-3.5 shrink-0" />
                   <span>Pause</span>
                 </>
               ) : (
                 <>
-                  <Play className="size-3.5 fill-current" />
+                  <Play className="size-3.5 shrink-0 fill-current" />
                   <span>Play</span>
                 </>
               )}
@@ -897,19 +897,19 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
               type="button"
               onClick={() => sendCommand("seek-10")}
               aria-label="Rewind 10 seconds"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
             >
-              <Rewind className="size-3.5" />
+              <Rewind className="size-3.5 shrink-0" />
               <span>-10s</span>
             </button>
             <button
               type="button"
               onClick={() => sendCommand("seek+10")}
               aria-label="Forward 10 seconds"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
             >
               <span>+10s</span>
-              <FastForward className="size-3.5" />
+              <FastForward className="size-3.5 shrink-0" />
             </button>
             <button
               type="button"
@@ -919,13 +919,16 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                 setIsMuted(nextMuted);
               }}
               aria-label={isMuted ? "Unmute" : "Mute"}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
             >
-              {isMuted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+              {isMuted ? (
+                <VolumeX className="size-3.5 shrink-0" />
+              ) : (
+                <Volume2 className="size-3.5 shrink-0" />
+              )}
               <span className="hidden sm:inline">{isMuted ? "Unmute" : "Mute"}</span>
             </button>
           </div>
-
         </div>
       )}
 

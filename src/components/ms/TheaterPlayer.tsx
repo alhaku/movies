@@ -7,23 +7,16 @@ import {
   FastForward,
   Loader2,
   Maximize,
-  Maximize2,
-  Minimize2,
   Pause,
   Play,
   RefreshCw,
   Rewind,
   RotateCcw,
-  SlidersHorizontal,
-  Subtitles,
   Tv,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import {
   incrementAdShieldBlockedCount,
   recordAdShieldBlock,
@@ -36,7 +29,6 @@ import {
   getSafeIframeOrigin,
   isApprovedEmbedUrl,
   isRunningInsideSandboxedAncestor,
-  parseValidHttpsSubtitleUrl,
   resolveVidSrcSourceId,
   sanitizeWorkingVidSrcDomain,
   WORKING_VIDSRC_DOMAINS,
@@ -55,20 +47,6 @@ import {
 import { cn } from "@/lib/utils";
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
-
-const SUBTITLE_LANGUAGES = [
-  { code: "", label: "Default (Player)" },
-  { code: "en", label: "English (en)" },
-  { code: "es", label: "Spanish (es)" },
-  { code: "fr", label: "French (fr)" },
-  { code: "de", label: "German (de)" },
-  { code: "pt", label: "Portuguese (pt)" },
-  { code: "ar", label: "Arabic (ar)" },
-  { code: "hi", label: "Hindi (hi)" },
-  { code: "ja", label: "Japanese (ja)" },
-  { code: "ko", label: "Korean (ko)" },
-  { code: "zh", label: "Chinese (zh)" },
-] as const;
 
 type PlayerStatus = "idle" | "playing" | "paused" | "completed" | "seeked";
 
@@ -135,8 +113,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
   const [season, setSeason] = useState(initialSeason);
   const [episode, setEpisode] = useState(initialEpisode);
-  const [theaterWide, setTheaterWide] = useState(true);
-  const [showOptions, setShowOptions] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [restartedFromZero, setRestartedFromZero] = useState(false);
 
@@ -168,7 +144,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     () => sanitizeWorkingVidSrcDomain(settings.domain),
     [settings.domain],
   );
-  const useTvPicker = mediaType === "tv" && Boolean(settings.useTvPicker);
+  const useTvPicker = false;
 
   // Reset title/episode state when a new media item is selected
   useEffect(() => {
@@ -590,9 +566,14 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     setReloadNonce((n) => n + 1);
   };
 
-  const subtitleUrlTrimmed = (settings.subUrl ?? "").trim();
-  const subtitleUrlInvalid =
-    subtitleUrlTrimmed.length > 0 && !parseValidHttpsSubtitleUrl(subtitleUrlTrimmed);
+  const cycleMirrorDomain = useCallback(() => {
+    const idx = WORKING_VIDSRC_DOMAINS.indexOf(approvedDomain);
+    const nextDomain = WORKING_VIDSRC_DOMAINS[(idx + 1) % WORKING_VIDSRC_DOMAINS.length];
+    if (nextDomain) {
+      updateSettings({ domain: nextDomain as ApprovedVidSrcDomain });
+      setReloadNonce((n) => n + 1);
+    }
+  }, [approvedDomain, updateSettings]);
 
   const progressPercent =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
@@ -621,92 +602,48 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
       aria-label={`VidSrc Theater Player: ${resolvedTitle}`}
       data-testid="vidsrc-theater-player"
       data-ms-ui="theater-player"
-      className={cn(
-        "mb-8 transition-all duration-200",
-        theaterWide ? "w-full" : "mx-auto max-w-4xl",
-      )}
+      className="mb-6 w-full max-w-full min-w-0 sm:mb-8"
     >
       <div
         ref={containerRef}
-        className="overflow-hidden rounded-2xl border border-border/90 bg-zinc-950 shadow-2xl"
+        className="w-full max-w-full overflow-hidden rounded-xl border border-border/90 bg-zinc-950 shadow-2xl sm:rounded-2xl"
       >
         {/* Top Theater Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-black/90 px-4 py-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <span className="inline-flex shrink-0 items-center rounded-md bg-primary/20 px-2 py-0.5 text-[11px] font-bold tracking-wider text-primary uppercase">
-              {mediaType === "tv"
-                ? useTvPicker
-                  ? "TV Picker"
-                  : `S${season} E${episode}`
-                : "Movie"}
+        <div className="flex flex-nowrap items-center justify-between gap-2 border-b border-white/10 bg-black/90 px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+            <span className="inline-flex shrink-0 items-center rounded-md bg-primary/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-primary uppercase sm:px-2 sm:text-[11px]">
+              {mediaType === "tv" ? `S${season} E${episode}` : "Movie"}
             </span>
-            <div className="min-w-0">
-              <h2 className="truncate font-display text-xl tracking-wide text-white sm:text-2xl">
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate font-display text-base leading-tight tracking-wide text-white sm:text-xl md:text-2xl">
                 {resolvedTitle}
               </h2>
-              <p className="flex flex-wrap items-center gap-1.5 text-xs text-white/65">
-                {resolvedYear && <span>{resolvedYear}</span>}
-                {resolvedQuality && (
-                  <>
-                    <span>·</span>
+              {(resolvedYear || resolvedQuality || metaLoading) && (
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-tight text-white/65 sm:text-xs">
+                  {resolvedYear && <span>{resolvedYear}</span>}
+                  {resolvedYear && resolvedQuality && <span>·</span>}
+                  {resolvedQuality && (
                     <span className="font-semibold text-emerald-400">{resolvedQuality}</span>
-                  </>
-                )}
-                <span>·</span>
-                <span className="font-mono text-[11px] text-white/55">{approvedDomain}</span>
-                {metaLoading && (
-                  <span className="inline-flex items-center gap-1 text-primary">
-                    <Loader2 className="size-3 animate-spin" />
-                    Checking info…
-                  </span>
-                )}
-              </p>
+                  )}
+                  {metaLoading && (
+                    <span className="inline-flex items-center gap-1 text-primary">
+                      <Loader2 className="size-3 animate-spin" />
+                      Checking info…
+                    </span>
+                  )}
+                </p>
+              )}
             </div>
           </div>
 
           {/* Toolbar Actions */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowOptions((v) => !v)}
-              data-testid="player-options-toggle-btn"
-              className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                showOptions
-                  ? "border-primary bg-primary/20 text-white"
-                  : "border-white/15 bg-white/5 text-white/85 hover:bg-white/15",
-              )}
-            >
-              <SlidersHorizontal className="size-3.5" />
-              <span className="hidden sm:inline">Player Options</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTheaterWide((w) => !w)}
-              data-testid="theater-width-toggle-btn"
-              title={theaterWide ? "Switch to Compact view" : "Switch to Theater view"}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/85 transition hover:bg-white/15"
-            >
-              {theaterWide ? (
-                <>
-                  <Minimize2 className="size-3.5" />
-                  <span className="hidden md:inline">Compact</span>
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="size-3.5" />
-                  <span className="hidden md:inline">Theater</span>
-                </>
-              )}
-            </button>
-
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => setReloadNonce((n) => n + 1)}
               title="Reload player"
               aria-label="Reload player"
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/85 transition hover:bg-white/15"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/85 transition hover:bg-white/15 sm:size-9"
             >
               <RefreshCw className="size-3.5" />
             </button>
@@ -716,7 +653,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
               onClick={onClose}
               title="Close player (Esc)"
               aria-label="Close player"
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/85 transition hover:border-primary/60 hover:bg-primary/20 hover:text-white"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/85 transition hover:border-primary/60 hover:bg-primary/20 hover:text-white sm:size-9"
             >
               <X className="size-4" />
             </button>
@@ -728,11 +665,11 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           <div
             role="alert"
             data-testid="vidsrc-sandboxed-host-banner"
-            className="flex flex-wrap items-center justify-between gap-2.5 border-b border-amber-500/35 bg-amber-950/60 px-4 py-2.5 text-xs text-amber-100"
+            className="flex flex-col gap-2.5 border-b border-amber-500/35 bg-amber-950/60 px-3 py-2.5 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between sm:px-4"
           >
-            <div className="flex items-start gap-2">
+            <div className="flex min-w-0 items-start gap-2">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" />
-              <p className="leading-relaxed">
+              <p className="min-w-0 break-words leading-relaxed">
                 <strong className="text-white">Preview pane sandbox detected:</strong> This
                 embedded preview wraps MovieStream in an outer{" "}
                 <code className="rounded bg-black/40 px-1">&lt;iframe sandbox&gt;</code>, which
@@ -745,7 +682,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-ms-allow-new-tab="true"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-primary/90"
+              className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-primary/90 sm:w-auto"
             >
               <ExternalLink className="size-3.5" />
               Open in Full Tab
@@ -758,27 +695,27 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           <div
             role="status"
             data-testid="vidsrc-availability-warning"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-950/40 px-4 py-2 text-xs text-amber-200"
+            className="flex flex-col gap-2 border-b border-amber-500/25 bg-amber-950/40 px-3 py-2 text-xs text-amber-200 sm:flex-row sm:items-center sm:justify-between sm:px-4"
           >
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="size-4 shrink-0 text-amber-400" />
-              <span>{metaWarning}</span>
+            <div className="flex min-w-0 items-start gap-2 sm:items-center">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400 sm:mt-0" />
+              <span className="min-w-0 break-words">{metaWarning}</span>
             </div>
             <button
               type="button"
-              onClick={() => setShowOptions(true)}
-              className="font-semibold text-amber-300 underline underline-offset-2 hover:text-white"
+              onClick={cycleMirrorDomain}
+              className="self-start font-semibold text-amber-300 underline underline-offset-2 hover:text-white sm:shrink-0 sm:self-auto"
             >
-              Switch mirror
+              Try next mirror
             </button>
           </div>
         )}
 
         {/* Resume From Saved Position Banner */}
-        {resumeSeconds > 15 && !restartedFromZero && !useTvPicker && (
+        {resumeSeconds > 15 && !restartedFromZero && (
           <div
             data-testid="vidsrc-resume-banner"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/25 bg-primary/10 px-4 py-2 text-xs text-white"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/25 bg-primary/10 px-3 py-2 text-xs text-white sm:px-4"
           >
             <span>
               Resuming from saved position at{" "}
@@ -795,224 +732,86 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           </div>
         )}
 
-        {/* Expandable Player Options Panel */}
-        {showOptions && (
-          <div
-            data-testid="player-options-panel"
-            className="grid gap-4 border-b border-white/10 bg-zinc-900/90 px-4 py-4 text-xs text-white sm:grid-cols-2 lg:grid-cols-4"
-          >
-            <div className="space-y-1.5">
-              <label htmlFor="vidsrc-mirror-select" className="block font-semibold text-white/85">
-                Mirror Domain
-              </label>
-              <select
-                id="vidsrc-mirror-select"
-                value={approvedDomain}
-                onChange={(e) =>
-                  updateSettings({ domain: e.target.value as ApprovedVidSrcDomain })
-                }
-                className="h-9 w-full rounded-lg border border-white/15 bg-zinc-950 px-2.5 text-xs text-white outline-none focus:ring-1 focus:ring-primary"
-              >
-                {WORKING_VIDSRC_DOMAINS.map((dom) => (
-                  <option key={dom} value={dom}>
-                    {dom}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="vidsrc-dslang-select" className="block font-semibold text-white/85">
-                Default Subtitle Language
-              </label>
-              <select
-                id="vidsrc-dslang-select"
-                value={settings.dsLang ?? ""}
-                onChange={(e) => updateSettings({ dsLang: e.target.value })}
-                className="h-9 w-full rounded-lg border border-white/15 bg-zinc-950 px-2.5 text-xs text-white outline-none focus:ring-1 focus:ring-primary"
-              >
-                {SUBTITLE_LANGUAGES.map((lang) => (
-                  <option key={lang.code || "default"} value={lang.code}>
-                    {lang.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="vidsrc-suburl-input" className="flex items-center gap-1 font-semibold text-white/85">
-                <Subtitles className="size-3.5 text-primary" />
-                External Subtitle (.vtt/.srt HTTPS)
-              </label>
-              <Input
-                id="vidsrc-suburl-input"
-                type="url"
-                value={settings.subUrl ?? ""}
-                onChange={(e) => updateSettings({ subUrl: e.target.value })}
-                placeholder="https://example.com/captions.vtt"
-                className="h-9 border-white/15 bg-zinc-950 text-xs text-white"
-              />
-              {subtitleUrlInvalid && (
-                <p className="text-[11px] text-amber-400">
-                  Must be a valid HTTPS URL (ignored until valid).
-                </p>
-              )}
-              {subtitleUrlTrimmed && !subtitleUrlInvalid && (
-                <div className="flex gap-1.5 pt-1">
-                  <Input
-                    value={settings.subLabel ?? ""}
-                    onChange={(e) => updateSettings({ subLabel: e.target.value })}
-                    placeholder="Label (e.g. English)"
-                    className="h-8 border-white/15 bg-zinc-950 text-xs text-white"
-                  />
-                  <Input
-                    value={settings.subLang ?? ""}
-                    onChange={(e) => updateSettings({ subLang: e.target.value })}
-                    placeholder="Lang (en)"
-                    className="h-8 w-20 border-white/15 bg-zinc-950 text-xs text-white"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col justify-between gap-2.5">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-white/85">Autoplay on load</span>
-                  <Switch
-                    checked={settings.autoplay}
-                    onCheckedChange={(checked) => updateSettings({ autoplay: checked })}
-                    aria-label="Toggle autoplay"
-                  />
-                </div>
-                {mediaType === "tv" && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-white/85">Auto-Next Episode</span>
-                    <Switch
-                      checked={settings.autonext}
-                      onCheckedChange={(checked) => updateSettings({ autonext: checked })}
-                      aria-label="Toggle auto-next episode"
-                    />
-                  </div>
-                )}
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className="h-8 w-full border-white/15 bg-white/5 text-xs text-white hover:bg-white/15"
-              >
-                <RefreshCw className="mr-1.5 size-3.5" />
-                Reload Player
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* TV Season/Episode Selector & Series Picker Mode Bar */}
+        {/* TV Season/Episode Selector Bar */}
         {mediaType === "tv" && (
           <div
             data-testid="vidsrc-tv-controls"
-            className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-zinc-950 px-4 py-2.5 text-xs text-white"
+            className="flex flex-col gap-2 border-b border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-2.5"
           >
-            <div className="flex items-center gap-1.5">
+            <div className="hidden items-center gap-1.5 text-white/75 sm:flex">
               <Tv className="size-3.5 text-primary" />
-              <div className="inline-flex rounded-lg border border-white/15 bg-black/60 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ useTvPicker: false })}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                    !useTvPicker ? "bg-primary text-white" : "text-white/70 hover:text-white",
-                  )}
-                >
-                  Episode Selector
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ useTvPicker: true })}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                    useTvPicker ? "bg-primary text-white" : "text-white/70 hover:text-white",
-                  )}
-                >
-                  Series Picker
-                </button>
-              </div>
+              <span className="font-medium">Episodes</span>
             </div>
 
-            {!useTvPicker && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <label className="sr-only" htmlFor="theater-season-select">
-                  Season
-                </label>
-                <select
-                  id="theater-season-select"
-                  aria-label="Season"
-                  value={season}
-                  onChange={(e) => {
-                    const nextS = Number(e.target.value) || 1;
-                    handleEpisodeSelect(nextS, 1);
-                  }}
-                  className="h-8 rounded-lg border border-white/15 bg-zinc-900 px-2.5 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary"
-                >
-                  {seasonOptions.map((s) => (
-                    <option key={s.season} value={s.season}>
-                      Season {s.season} ({s.episodes} eps)
+            <div className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:w-auto sm:items-center">
+              <label className="sr-only" htmlFor="theater-season-select">
+                Season
+              </label>
+              <select
+                id="theater-season-select"
+                aria-label="Season"
+                value={season}
+                onChange={(e) => {
+                  const nextS = Number(e.target.value) || 1;
+                  handleEpisodeSelect(nextS, 1);
+                }}
+                className="h-8 w-full min-w-0 rounded-lg border border-white/15 bg-zinc-900 px-2 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary sm:w-auto sm:px-2.5"
+              >
+                {seasonOptions.map((s) => (
+                  <option key={s.season} value={s.season}>
+                    Season {s.season} ({s.episodes} eps)
+                  </option>
+                ))}
+              </select>
+
+              <label className="sr-only" htmlFor="theater-episode-select">
+                Episode
+              </label>
+              <select
+                id="theater-episode-select"
+                aria-label="Episode"
+                value={episode}
+                onChange={(e) => {
+                  const nextE = Number(e.target.value) || 1;
+                  handleEpisodeSelect(season, nextE);
+                }}
+                className="h-8 w-full min-w-0 rounded-lg border border-white/15 bg-zinc-900 px-2 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary sm:w-auto sm:px-2.5"
+              >
+                {Array.from({ length: Math.min(activeEpisodeCount, 200) }, (_, i) => i + 1).map(
+                  (eNum) => (
+                    <option key={eNum} value={eNum}>
+                      Episode {eNum}
                     </option>
-                  ))}
-                </select>
+                  ),
+                )}
+              </select>
 
-                <label className="sr-only" htmlFor="theater-episode-select">
-                  Episode
-                </label>
-                <select
-                  id="theater-episode-select"
-                  aria-label="Episode"
-                  value={episode}
-                  onChange={(e) => {
-                    const nextE = Number(e.target.value) || 1;
-                    handleEpisodeSelect(season, nextE);
-                  }}
-                  className="h-8 rounded-lg border border-white/15 bg-zinc-900 px-2.5 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary"
-                >
-                  {Array.from({ length: Math.min(activeEpisodeCount, 200) }, (_, i) => i + 1).map(
-                    (eNum) => (
-                      <option key={eNum} value={eNum}>
-                        Episode {eNum}
-                      </option>
-                    ),
-                  )}
-                </select>
-
-                <button
-                  type="button"
-                  disabled={!canGoPrevEpisode}
-                  onClick={goPrevEpisode}
-                  aria-label="Previous episode"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronLeft className="size-3.5" />
-                  <span className="hidden sm:inline">Prev</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!canGoNextEpisode}
-                  onClick={goNextEpisode}
-                  aria-label="Next episode"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-semibold text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <span className="hidden sm:inline">Next</span>
-                  <ChevronRight className="size-3.5" />
-                </button>
-              </div>
-            )}
+              <button
+                type="button"
+                disabled={!canGoPrevEpisode}
+                onClick={goPrevEpisode}
+                aria-label="Previous episode"
+                className="inline-flex size-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 text-xs font-medium text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-2.5"
+              >
+                <ChevronLeft className="size-3.5" />
+                <span className="hidden sm:inline">Prev</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canGoNextEpisode}
+                onClick={goNextEpisode}
+                aria-label="Next episode"
+                className="inline-flex size-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-primary text-xs font-semibold text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-2.5"
+              >
+                <span className="hidden sm:inline">Next</span>
+                <ChevronRight className="size-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
         {/* Responsive 16:9 VidSrc Embedded Player Stage */}
-        <div className="relative aspect-video w-full bg-black">
+        <div className="relative aspect-video w-full overflow-hidden bg-black">
           {embedUrl ? (
             <>
               <iframe
@@ -1030,7 +829,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     sendCommand("play");
                   }
                 }}
-                className="h-full w-full border-0 bg-black"
+                className="absolute inset-0 block h-full w-full border-0 bg-black"
               />
 
               {/* Click-Shield Overlay: absorbs clicks over VidSrc so popunder scripts cannot spawn new tabs */}
@@ -1083,9 +882,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                           e.stopPropagation();
                           handleSafePlayToggle(true);
                         }}
-                        className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                        className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:h-14 sm:gap-2.5 sm:px-7"
                       >
-                        <Play className="size-5 fill-current" />
+                        <Play className="size-4 fill-current sm:size-5" />
                         <span>Play</span>
                       </button>
                     </div>
@@ -1108,7 +907,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
         {embedUrl && (
           <div
             data-testid="vidsrc-transport-bar"
-            className="border-t border-white/10 bg-black/95 px-4 py-2.5"
+            className="border-t border-white/10 bg-black/95 px-2.5 py-2 sm:px-4 sm:py-2.5"
           >
             {duration > 0 && (
               <div className="mb-2 h-1 w-full overflow-hidden rounded-full bg-white/15">
@@ -1119,8 +918,8 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="grid grid-cols-5 items-center gap-1.5 sm:flex sm:flex-nowrap sm:items-center sm:gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1129,16 +928,16 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     setStatus(nextAction === "play" ? "playing" : "paused");
                   }}
                   aria-label={status === "playing" ? "Pause" : "Play"}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white transition hover:bg-primary/90"
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-primary px-2 text-xs font-semibold text-white transition hover:bg-primary/90 sm:gap-1.5 sm:px-3"
                 >
                   {status === "playing" ? (
                     <>
-                      <Pause className="size-3.5" />
+                      <Pause className="size-3.5 shrink-0" />
                       <span>Pause</span>
                     </>
                   ) : (
                     <>
-                      <Play className="size-3.5 fill-current" />
+                      <Play className="size-3.5 shrink-0 fill-current" />
                       <span>Play</span>
                     </>
                   )}
@@ -1148,9 +947,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                   type="button"
                   onClick={() => sendCommand("seek-10")}
                   aria-label="Rewind 10 seconds"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
                 >
-                  <Rewind className="size-3.5" />
+                  <Rewind className="size-3.5 shrink-0" />
                   <span>-10s</span>
                 </button>
 
@@ -1158,10 +957,10 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                   type="button"
                   onClick={() => sendCommand("seek+10")}
                   aria-label="Forward 10 seconds"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
                 >
                   <span>+10s</span>
-                  <FastForward className="size-3.5" />
+                  <FastForward className="size-3.5 shrink-0" />
                 </button>
 
                 <button
@@ -1171,9 +970,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     setCurrentTime(0);
                   }}
                   aria-label="Seek to 0:00"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
                 >
-                  <RotateCcw className="size-3" />
+                  <RotateCcw className="size-3 shrink-0" />
                   <span>0:00</span>
                 </button>
 
@@ -1185,47 +984,53 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     setIsMuted(nextMuted);
                   }}
                   aria-label={isMuted ? "Unmute" : "Mute"}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/15"
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
                 >
-                  {isMuted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+                  {isMuted ? (
+                    <VolumeX className="size-3.5 shrink-0" />
+                  ) : (
+                    <Volume2 className="size-3.5 shrink-0" />
+                  )}
                   <span className="hidden sm:inline">{isMuted ? "Unmute" : "Mute"}</span>
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center justify-between gap-2 sm:justify-end">
                 <span
                   data-testid="vidsrc-time-display"
-                  className="font-mono text-xs tabular-nums text-white/75"
+                  className="font-mono text-[11px] tabular-nums text-white/75 sm:text-xs"
                 >
                   {formatTimecode(currentTime)} / {formatTimecode(duration)}
                 </span>
 
-                <select
-                  aria-label="Playback speed"
-                  value={playbackRate}
-                  onChange={(e) => {
-                    const nextRate = Number(e.target.value) || 1;
-                    setPlaybackRate(nextRate);
-                    sendCommand("rate", nextRate);
-                  }}
-                  className="h-8 rounded-lg border border-white/15 bg-zinc-900 px-2 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary"
-                >
-                  {SPEED_OPTIONS.map((rate) => (
-                    <option key={rate} value={rate}>
-                      {rate}x
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Playback speed"
+                    value={playbackRate}
+                    onChange={(e) => {
+                      const nextRate = Number(e.target.value) || 1;
+                      setPlaybackRate(nextRate);
+                      sendCommand("rate", nextRate);
+                    }}
+                    className="h-8 rounded-lg border border-white/15 bg-zinc-900 px-2 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary"
+                  >
+                    {SPEED_OPTIONS.map((rate) => (
+                      <option key={rate} value={rate}>
+                        {rate}x
+                      </option>
+                    ))}
+                  </select>
 
-                <button
-                  type="button"
-                  onClick={() => void toggleStageFullscreen()}
-                  aria-label="Toggle fullscreen"
-                  title="Fullscreen (F)"
-                  className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/90 transition hover:bg-white/15"
-                >
-                  <Maximize className="size-3.5" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleStageFullscreen()}
+                    aria-label="Toggle fullscreen"
+                    title="Fullscreen (F)"
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/90 transition hover:bg-white/15"
+                  >
+                    <Maximize className="size-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>

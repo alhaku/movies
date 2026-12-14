@@ -394,7 +394,7 @@ function VidSrcBrowsePage() {
         subtitle="Explore Trending, Popular, Top Rated, and New Release movies & TV shows by genre with instant inline playback."
       />
 
-      <div className="mx-auto max-w-[1600px] px-4 md:px-8">
+      <div className="mx-auto w-full max-w-[1600px] px-3 sm:px-4 md:px-8">
         {/* Provider Disabled State */}
         {config && !config.enabled ? (
           <div className="mx-auto max-w-xl rounded-2xl border border-border bg-surface p-8 text-center">
@@ -421,7 +421,7 @@ function VidSrcBrowsePage() {
         ) : (
           <>
             {/* Inline TheaterPlayer rendered directly above the media library */}
-            <div ref={playerAnchorRef} className="scroll-mt-20">
+            <div ref={playerAnchorRef} className="w-full min-w-0 scroll-mt-16 sm:scroll-mt-20">
               {activeItem && (
                 <TheaterPlayer
                   mediaType={activeItem.mediaType}
