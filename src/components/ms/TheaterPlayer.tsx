@@ -4,17 +4,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  FastForward,
   Loader2,
-  Maximize,
-  Pause,
   Play,
   RefreshCw,
-  Rewind,
   RotateCcw,
   Tv,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -45,8 +39,6 @@ import {
   type VidSrcSeasonMetadata,
 } from "@/lib/vidsrc-service";
 import { cn } from "@/lib/utils";
-
-const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
 type PlayerStatus = "idle" | "playing" | "paused" | "completed" | "seeked";
 
@@ -116,12 +108,11 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [restartedFromZero, setRestartedFromZero] = useState(false);
 
+  const isMutedRef = useRef(false);
+
   // Two-way player telemetry state
   const [status, setStatus] = useState<PlayerStatus>("idle");
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [isMuted, setIsMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState<number>(1);
 
   // Live VidSrc metadata verification state
   const [metaLoading, setMetaLoading] = useState(false);
@@ -157,7 +148,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     setMetaWarning(null);
     setRestartedFromZero(false);
     setStatus("idle");
-    setCurrentTime(0);
     setDuration(0);
   }, [mediaType, sourceId, title, year, quality, initialSeason, initialEpisode]);
 
@@ -224,7 +214,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   useEffect(() => {
     verifiedOriginRef.current = null;
     setStatus("idle");
-    setCurrentTime(0);
     setDuration(0);
   }, [embedUrl, reloadNonce]);
 
@@ -356,11 +345,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
         sendCommand("seek+10");
       } else if (event.key === "m" || event.key === "M") {
         event.preventDefault();
-        setIsMuted((prev) => {
-          const next = !prev;
-          sendCommand(next ? "mute" : "unmute");
-          return next;
-        });
+        const next = !isMutedRef.current;
+        isMutedRef.current = next;
+        sendCommand(next ? "mute" : "unmute");
       } else if (event.key === "f" || event.key === "F") {
         event.preventDefault();
         void toggleStageFullscreen();
@@ -424,7 +411,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           : 0;
 
       if (nextStatus) setStatus(nextStatus);
-      if (nextProgress >= 0) setCurrentTime(nextProgress);
       if (nextDuration > 0) setDuration(nextDuration);
 
       if (nextStatus) {
@@ -550,7 +536,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   const handleRestartFromZero = () => {
     setRestartedFromZero(true);
     setResumeSeconds(0);
-    setCurrentTime(0);
     if (sourceId) {
       saveWatchProgress({
         mediaType,
@@ -574,9 +559,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
       setReloadNonce((n) => n + 1);
     }
   }, [approvedDomain, updateSettings]);
-
-  const progressPercent =
-    duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
   const clickShieldActive = Boolean(embedUrl && adShield.enabled && adShield.categories.clickShield);
 
@@ -902,139 +884,6 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
             </div>
           )}
         </div>
-
-        {/* Two-Way postMessage Parent Transport Controls Bar (avoids inner iframe mousedown triggers) */}
-        {embedUrl && (
-          <div
-            data-testid="vidsrc-transport-bar"
-            className="border-t border-white/10 bg-black/95 px-2.5 py-2 sm:px-4 sm:py-2.5"
-          >
-            {duration > 0 && (
-              <div className="mb-2 h-1 w-full overflow-hidden rounded-full bg-white/15">
-                <div
-                  className="h-full rounded-full bg-primary transition-all duration-300"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="grid grid-cols-5 items-center gap-1.5 sm:flex sm:flex-nowrap sm:items-center sm:gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextAction = status === "playing" ? "pause" : "play";
-                    sendCommand(nextAction);
-                    setStatus(nextAction === "play" ? "playing" : "paused");
-                  }}
-                  aria-label={status === "playing" ? "Pause" : "Play"}
-                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-primary px-2 text-xs font-semibold text-white transition hover:bg-primary/90 sm:gap-1.5 sm:px-3"
-                >
-                  {status === "playing" ? (
-                    <>
-                      <Pause className="size-3.5 shrink-0" />
-                      <span>Pause</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="size-3.5 shrink-0 fill-current" />
-                      <span>Play</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => sendCommand("seek-10")}
-                  aria-label="Rewind 10 seconds"
-                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
-                >
-                  <Rewind className="size-3.5 shrink-0" />
-                  <span>-10s</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => sendCommand("seek+10")}
-                  aria-label="Forward 10 seconds"
-                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
-                >
-                  <span>+10s</span>
-                  <FastForward className="size-3.5 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    sendCommand("seek0");
-                    setCurrentTime(0);
-                  }}
-                  aria-label="Seek to 0:00"
-                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
-                >
-                  <RotateCcw className="size-3 shrink-0" />
-                  <span>0:00</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMuted = !isMuted;
-                    sendCommand(nextMuted ? "mute" : "unmute");
-                    setIsMuted(nextMuted);
-                  }}
-                  aria-label={isMuted ? "Unmute" : "Mute"}
-                  className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-2.5"
-                >
-                  {isMuted ? (
-                    <VolumeX className="size-3.5 shrink-0" />
-                  ) : (
-                    <Volume2 className="size-3.5 shrink-0" />
-                  )}
-                  <span className="hidden sm:inline">{isMuted ? "Unmute" : "Mute"}</span>
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 sm:justify-end">
-                <span
-                  data-testid="vidsrc-time-display"
-                  className="font-mono text-[11px] tabular-nums text-white/75 sm:text-xs"
-                >
-                  {formatTimecode(currentTime)} / {formatTimecode(duration)}
-                </span>
-
-                <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label="Playback speed"
-                    value={playbackRate}
-                    onChange={(e) => {
-                      const nextRate = Number(e.target.value) || 1;
-                      setPlaybackRate(nextRate);
-                      sendCommand("rate", nextRate);
-                    }}
-                    className="h-8 rounded-lg border border-white/15 bg-zinc-900 px-2 text-xs font-medium text-white outline-none focus:ring-1 focus:ring-primary"
-                  >
-                    {SPEED_OPTIONS.map((rate) => (
-                      <option key={rate} value={rate}>
-                        {rate}x
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    onClick={() => void toggleStageFullscreen()}
-                    aria-label="Toggle fullscreen"
-                    title="Fullscreen (F)"
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/90 transition hover:bg-white/15"
-                  >
-                    <Maximize className="size-3.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

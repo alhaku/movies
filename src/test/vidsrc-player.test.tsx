@@ -301,20 +301,21 @@ describe("TheaterPlayer (inline VidSrc theater player)", () => {
       expect(screen.getByText("1080p")).toBeTruthy();
     });
 
-    // Two-way postMessage transport controls
+    // Bottom transport bar is removed; Click-Shield play button & keyboard shortcuts send postMessage controls
+    expect(screen.queryByTestId("vidsrc-transport-bar")).toBeNull();
     const postMessageSpy = vi.fn();
     Object.defineProperty(iframe, "contentWindow", {
       value: { postMessage: postMessageSpy },
       configurable: true,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play video" }));
     expect(postMessageSpy).toHaveBeenCalledWith(
       { player: true, action: "play" },
       "https://vidsrc.sh",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(postMessageSpy).toHaveBeenCalledWith(
       { player: true, action: "seek+10" },
       "https://vidsrc.sh",
