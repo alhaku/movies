@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   Info,
   Maximize,
   Minimize,
+  Play,
   RefreshCw,
   SkipForward,
   WifiOff,
@@ -14,7 +15,14 @@ import {
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import type { PreviewBeatAction } from "@/components/ms/VideoPlayer";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  incrementAdShieldBlockedCount,
+  recordAdShieldBlock,
+  useAdShieldState,
+} from "@/lib/ad-shield-store";
+import { installParentNavigationGuard } from "@/lib/site-ad-blocker";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
+import { getCompatibleIframeSandbox } from "@/lib/vidsrc-player";
 import { cn } from "@/lib/utils";
 
 const DEFAULT_RIVESTREAM_ORIGIN = "https://www.rivestream.app";
@@ -164,6 +172,7 @@ export function RiveStreamEmbedPlayer({
     provider === "vidsrc"
       ? isAllowedVidSrcClientUrl(embedUrl, effectiveAllowedOrigin)
       : isAllowedRiveStreamClientUrl(embedUrl, effectiveAllowedOrigin);
+  const adShield = useAdShieldState();
   const [iframeKey, setIframeKey] = useState(0);
   const [iframeLoading, setIframeLoading] = useState(validUrl);
   const [iframeLoaded, setIframeLoaded] = useState(false);
@@ -172,10 +181,47 @@ export function RiveStreamEmbedPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [showCrossOriginTip, setShowCrossOriginTip] = useState(false);
+  const [playerStatus, setPlayerStatus] = useState<"idle" | "playing" | "paused">("idle");
+  const playerStatusRef = useRef<"idle" | "playing" | "paused">("idle");
   const [previewLeft, setPreviewLeft] = useState<number | null>(
     preview ? Math.max(0, Math.min(FREE_PREVIEW_SECONDS, preview.remaining)) : null,
   );
   const [locked, setLocked] = useState(preview ? preview.remaining <= 0 : false);
+
+  const sandboxAttr = useMemo(
+    () => getCompatibleIframeSandbox(effectiveAllowedOrigin),
+    [effectiveAllowedOrigin],
+  );
+
+  const clickShieldActive = Boolean(
+    provider === "vidsrc" &&
+      validUrl &&
+      embedUrl &&
+      !locked &&
+      !resolveError &&
+      adShield.enabled &&
+      adShield.categories.clickShield,
+  );
+
+  useEffect(() => {
+    playerStatusRef.current = playerStatus;
+  }, [playerStatus]);
+
+  // Layer 1: Always guard parent window against popups, new-tab redirects, and focus-steal hijacks
+  useEffect(() => {
+    if (!adShield.enabled) return;
+    return installParentNavigationGuard(
+      () => iframeRef.current,
+      () => playerStatusRef.current === "playing" || iframeLoaded,
+      (detail) => {
+        if (detail) {
+          recordAdShieldBlock(detail);
+        } else {
+          incrementAdShieldBlockedCount();
+        }
+      },
+    );
+  }, [adShield.enabled, iframeLoaded]);
 
   const sendVidSrcCommand = useCallback(
     (action: string, value?: number) => {
@@ -197,6 +243,7 @@ export function RiveStreamEmbedPlayer({
     setIframeError(null);
     setIframeLoaded(false);
     setShowCrossOriginTip(false);
+    setPlayerStatus("idle");
     setIframeLoading(validUrl && !isResolving);
     setIframeKey((k) => k + 1);
   }, [embedUrl, validUrl, isResolving]);
@@ -249,6 +296,11 @@ export function RiveStreamEmbedPlayer({
       if (!msg || typeof msg !== "object" || msg.type !== "PLAYER_EVENT" || !msg.data) return;
 
       const status = typeof msg.data.player_status === "string" ? msg.data.player_status : "";
+      if (status === "playing") {
+        setPlayerStatus("playing");
+      } else if (status === "paused" || status === "completed") {
+        setPlayerStatus("paused");
+      }
       const progress =
         typeof msg.data.player_progress === "number" && Number.isFinite(msg.data.player_progress)
           ? Math.max(0, msg.data.player_progress)
@@ -480,6 +532,7 @@ export function RiveStreamEmbedPlayer({
     <div
       ref={wrapRef}
       data-testid="rivestream-player-shell"
+      data-ms-ui="rivestream-player"
       data-fullscreen={effectiveFullscreen ? "true" : "false"}
       className={cn(
         "fixed inset-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white select-none",
@@ -548,29 +601,114 @@ export function RiveStreamEmbedPlayer({
       {/* Main responsive RiveStream iframe viewport */}
       <div className="relative flex-1 bg-black">
         {validUrl && embedUrl && !locked && !resolveError ? (
-          <iframe
-            ref={iframeRef}
-            key={iframeKey}
-            src={embedUrl}
-            title={`${title} — ${effectiveModeLabel}`}
-            data-testid="rivestream-embed-iframe"
-            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-            onLoad={() => {
-              setIframeLoaded(true);
-              setIframeLoading(false);
-              // Cross-origin restriction note: iframe load does not guarantee media availability
-              setShowCrossOriginTip(true);
-            }}
-            onError={() => {
-              setIframeLoading(false);
-              setIframeError(
-                `Could not load the ${providerName} player. Try retrying or switch to another playback source.`,
-              );
-            }}
-            className="h-full w-full border-0 bg-black"
-          />
+          <>
+            <iframe
+              ref={iframeRef}
+              key={iframeKey}
+              src={embedUrl}
+              title={`${title} — ${effectiveModeLabel}`}
+              data-testid="rivestream-embed-iframe"
+              {...(sandboxAttr ? { sandbox: sandboxAttr } : {})}
+              tabIndex={clickShieldActive ? -1 : undefined}
+              allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+              allowFullScreen
+              referrerPolicy={provider === "vidsrc" ? "origin" : "strict-origin-when-cross-origin"}
+              onLoad={() => {
+                setIframeLoaded(true);
+                setIframeLoading(false);
+                // Cross-origin restriction note: iframe load does not guarantee media availability
+                setShowCrossOriginTip(true);
+              }}
+              onError={() => {
+                setIframeLoading(false);
+                setIframeError(
+                  `Could not load the ${providerName} player. Try retrying or switch to another playback source.`,
+                );
+              }}
+              className="h-full w-full border-0 bg-black"
+            />
+
+            {/* Silent Click-Shield for VidSrc embeds so timed popunder scripts cannot trigger new tabs */}
+            {clickShieldActive && (
+              <div
+                data-testid="vidsrc-click-shield-overlay"
+                data-ms-ui="click-shield"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const nextAction = playerStatusRef.current === "playing" ? "pause" : "play";
+                  sendVidSrcCommand(nextAction);
+                  setPlayerStatus(nextAction === "play" ? "playing" : "paused");
+                  recordAdShieldBlock({
+                    category: "clickShield",
+                    method: "click-shield",
+                    target: "Protected video click (kept inside MovieStream)",
+                    rule: "VidSrc Click-Shield",
+                  });
+                }}
+                onDoubleClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void toggleFullscreen();
+                }}
+                onAuxClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  recordAdShieldBlock({
+                    category: "clickShield",
+                    method: "auxclick",
+                    target: "Blocked middle-click new tab over VidSrc player",
+                    rule: "VidSrc Click-Shield",
+                  });
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  recordAdShieldBlock({
+                    category: "clickShield",
+                    method: "contextmenu",
+                    target: "Blocked context-menu trap over VidSrc player",
+                    rule: "VidSrc Click-Shield",
+                  });
+                }}
+                className={cn(
+                  "absolute inset-0 z-10 flex cursor-pointer items-center justify-center transition-colors",
+                  playerStatus === "idle" && !iframeLoading
+                    ? "bg-black/45 hover:bg-black/35"
+                    : "bg-transparent",
+                )}
+              >
+                {playerStatus === "idle" && !iframeLoading && (
+                  <button
+                    type="button"
+                    aria-label="Play video"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      sendVidSrcCommand("play");
+                      setPlayerStatus("playing");
+                      recordAdShieldBlock({
+                        category: "clickShield",
+                        method: "click-shield",
+                        target: "Protected play click (kept inside MovieStream)",
+                        rule: "VidSrc Click-Shield",
+                      });
+                    }}
+                    className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  >
+                    <Play className="size-5 fill-current" />
+                    <span>Play</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </>
         ) : (
           <div className="h-full w-full bg-black" />
         )}
@@ -615,6 +753,7 @@ export function RiveStreamEmbedPlayer({
                   href={embedUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  data-ms-allow-new-tab="true"
                   className="inline-flex items-center gap-1 font-semibold text-white/90 hover:text-primary hover:underline"
                 >
                   <ExternalLink className="size-3" />
@@ -681,6 +820,7 @@ export function RiveStreamEmbedPlayer({
                       href={embedUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      data-ms-allow-new-tab="true"
                       className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-4 text-sm font-medium text-white transition hover:bg-white/20"
                     >
                       <ExternalLink className="size-4" />

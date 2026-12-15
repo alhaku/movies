@@ -829,6 +829,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                 title={resolvedTitle}
                 data-testid="vidsrc-embed-iframe"
                 {...(sandboxAttr ? { sandbox: sandboxAttr } : {})}
+                tabIndex={clickShieldActive ? -1 : undefined}
                 referrerPolicy="origin"
                 allowFullScreen
                 allow="autoplay; fullscreen; picture-in-picture; encrypted-media; airplay"
@@ -845,6 +846,12 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                 <div
                   data-testid="vidsrc-click-shield-overlay"
                   data-ms-ui="click-shield"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                  }}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();

@@ -144,6 +144,25 @@ const POPUP_REDIRECT_HOST_PATTERNS: readonly RegExp[] = [
   /(?:^|\.)wpadmngr\.com$/i,
   /(?:^|\.)o333o\.com$/i,
   /(?:^|\.)bidgear\.com$/i,
+  /(?:^|\.)highperformanceformat\.com$/i,
+  /(?:^|\.)effectiveperformanceformat\.com$/i,
+  /(?:^|\.)profitablegatecpm\.com$/i,
+  /(?:^|\.)onclkds\.com$/i,
+  /(?:^|\.)tzegilo\.com$/i,
+  /(?:^|\.)a-ads\.com$/i,
+  /(?:^|\.)trafficfactory\.biz$/i,
+  /(?:^|\.)hilltopads\.com$/i,
+  /(?:^|\.)notix\.io$/i,
+  /(?:^|\.)pushwelcome\.com$/i,
+  /(?:^|\.)izooto\.com$/i,
+  /(?:^|\.)pubfuture\.com$/i,
+  /(?:^|\.)acint\.net$/i,
+  /(?:^|\.)shorte\.st$/i,
+  /(?:^|\.)clk\.sh$/i,
+  /(?:^|\.)bet365\.com$/i,
+  /(?:^|\.)1xbet\.com$/i,
+  /(?:^|\.)melbet\.com$/i,
+  /(?:^|\.)22bet\.com$/i,
 ];
 
 const TRACKER_HOST_PATTERNS: readonly RegExp[] = [
@@ -191,6 +210,7 @@ const AD_PATH_PATTERNS: readonly RegExp[] = [
   /\/vpaid(?:\.js|\/)/i,
   /\/banner[_-]?ads?\//i,
   /\/show_ads\.js/i,
+  /\/(?:pre|mid|post)roll(?:[/?._-]|$)/i,
 ];
 
 const POPUP_PATH_PATTERNS: readonly RegExp[] = [
@@ -200,6 +220,7 @@ const POPUP_PATH_PATTERNS: readonly RegExp[] = [
   /\/onclick\.js(?:[?#]|$)/i,
   /\/inpagepush/i,
   /\/anti-?adblock/i,
+  /disable[-_]?devtool/i,
 ];
 
 const TRACKER_PATH_PATTERNS: readonly RegExp[] = [
@@ -634,16 +655,34 @@ export function installParentNavigationGuard(
   };
 
   // 6. Track iframe focus & detect cross-origin popunder focus steals / tab hijacks
+  const reclaimIframeFocusIfShielded = () => {
+    const state = getAdShieldSnapshot();
+    if (!state.enabled || !state.categories.clickShield) return;
+    const iframe = getIframe();
+    if (iframe && document.activeElement === iframe) {
+      try {
+        iframe.blur();
+        window.focus();
+      } catch {
+        // Ignore browser focus restriction
+      }
+    }
+  };
+
   const handleWindowBlur = () => {
     const iframe = getIframe();
     if (!iframe) return;
     if (document.activeElement === iframe) {
       iframeRecentlyFocusedAt = Date.now();
+      reclaimIframeFocusIfShielded();
     }
   };
 
   const handleVisibilityChange = () => {
-    if (document.visibilityState !== "hidden") return;
+    if (document.visibilityState !== "hidden") {
+      reclaimIframeFocusIfShielded();
+      return;
+    }
     const recentlyInteractedWithIframe = Date.now() - iframeRecentlyFocusedAt < 1_800;
     if (recentlyInteractedWithIframe) {
       notifyBlocked({
@@ -674,6 +713,11 @@ export function installParentNavigationGuard(
     }
   };
 
+  const focusGuardTimer = window.setInterval(() => {
+    if (document.hidden) return;
+    reclaimIframeFocusIfShielded();
+  }, 2_000);
+
   document.addEventListener("click", handleDocumentAnchorEvent, true);
   document.addEventListener("auxclick", handleDocumentAnchorEvent, true);
   document.addEventListener("submit", handleDocumentSubmit, true);
@@ -682,6 +726,7 @@ export function installParentNavigationGuard(
   window.addEventListener("beforeunload", handleBeforeUnload);
 
   return () => {
+    window.clearInterval(focusGuardTimer);
     for (let i = cleanups.length - 1; i >= 0; i -= 1) {
       cleanups[i]?.();
     }
@@ -705,7 +750,7 @@ function extractFetchUrl(input: RequestInfo | URL): string {
 }
 
 const COSMETIC_AD_CLASS_OR_ID_RE =
-  /(?:^|[\s_-])(?:popunder|pop-overlay|ad-overlay|ad-banner|adsbox|ad-container|sponsored-overlay|click-hijack)(?:$|[\s_-])/i;
+  /(?:^|[\s_-])(?:popunder|pop-overlay|pop-backdrop|pop-layer|ad-overlay|ad-modal|ad-backdrop|ad-layer|ad-banner|adsbox|ad-container|sponsored-overlay|click-hijack|vast-ad|preroll-ad|midroll-ad)(?:$|[\s_-])/i;
 
 function isSuspiciousClickjackOverlay(el: Element): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -726,18 +771,27 @@ function isSuspiciousClickjackOverlay(el: Element): boolean {
     return true;
   }
 
-  // Detect invisible full-viewport click-trap overlays injected dynamically (inline style)
+  // Detect invisible / transparent click-trap overlays injected dynamically (inline style)
   const stylePos = el.style.position;
   const zIndex = Number.parseInt(el.style.zIndex || "0", 10);
   const opacity = el.style.opacity;
   const isEmpty = el.childElementCount === 0 && (el.textContent?.trim().length ?? 0) === 0;
-  if (
-    (stylePos === "fixed" || stylePos === "absolute") &&
-    zIndex >= 99_999 &&
-    isEmpty &&
-    (opacity === "0" || el.style.background === "transparent" || el.style.backgroundColor === "transparent")
-  ) {
-    return true;
+  const isTransparent =
+    opacity === "0" ||
+    el.style.background === "transparent" ||
+    el.style.backgroundColor === "transparent" ||
+    (!el.style.background && !el.style.backgroundColor);
+
+  if ((stylePos === "fixed" || stylePos === "absolute") && isEmpty) {
+    if (zIndex >= 9_999 && isTransparent) {
+      return true;
+    }
+    if (tag === "A" && zIndex >= 999) {
+      const href = el.getAttribute("href") || "";
+      if (href && (!isSameOriginUrl(href) || isBlockedAdOrTrackerUrl(href))) {
+        return true;
+      }
+    }
   }
 
   return false;
@@ -746,12 +800,18 @@ function isSuspiciousClickjackOverlay(el: Element): boolean {
 function inspectAndPruneAdNode(
   node: Node,
   onBlocked: (detail: BlockedAttemptDetail) => void,
+  includeDescendants = true,
 ): void {
   if (!(node instanceof Element)) return;
   const state = getAdShieldSnapshot();
   if (!state.enabled) return;
 
   const checkElement = (el: Element) => {
+    if (!el.isConnected) return;
+    if (el.hasAttribute("data-ms-ad-blocked")) {
+      el.remove();
+      return;
+    }
     const elTag = el.tagName.toUpperCase();
 
     // Block malicious <meta http-equiv="refresh"> redirects
@@ -810,8 +870,8 @@ function inspectAndPruneAdNode(
   };
 
   checkElement(node);
-  if (node.childElementCount > 0) {
-    node.querySelectorAll("script, iframe, img, link, object, embed, meta, div, a").forEach(checkElement);
+  if (includeDescendants && node.childElementCount > 0) {
+    node.querySelectorAll("script, iframe, img, link, object, embed, meta, div, a, span").forEach(checkElement);
   }
 }
 
@@ -952,6 +1012,80 @@ export function installSiteAdBlocker(
     cleanups.push(tryDefineMethod(Element.prototype, "setAttribute", guardedSetAttribute));
   }
 
+  // 4b. Intercept direct .src property assignments on <script> and <iframe> before requests fire
+  const interceptSrcSetter = (
+    proto: object | undefined,
+    methodName: string,
+  ): RestoreFn | null => {
+    if (!proto) return null;
+    try {
+      const desc = Object.getOwnPropertyDescriptor(proto, "src");
+      if (!desc || !desc.set || desc.configurable === false) return null;
+      const originalSet = desc.set;
+      Object.defineProperty(proto, "src", {
+        ...desc,
+        set(this: Element, value: string) {
+          const match = classifyUrlForAdBlocker(typeof value === "string" ? value : String(value ?? ""));
+          if (match.blocked) {
+            this.setAttribute("data-ms-ad-blocked", "true");
+            if (this.isConnected) {
+              this.remove();
+            }
+            notifyBlocked({
+              category: match.category,
+              method: methodName,
+              target: match.target,
+              rule: match.rule,
+            });
+            return;
+          }
+          originalSet.call(this, value);
+        },
+      });
+      return () => {
+        try {
+          Object.defineProperty(proto, "src", desc);
+        } catch {
+          // Ignore locked prototypes
+        }
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  if (typeof HTMLScriptElement !== "undefined") {
+    const restoreScriptSrc = interceptSrcSetter(HTMLScriptElement.prototype, "prop-script");
+    if (restoreScriptSrc) cleanups.push(restoreScriptSrc);
+  }
+  if (typeof HTMLIFrameElement !== "undefined") {
+    const restoreIframeSrc = interceptSrcSetter(HTMLIFrameElement.prototype, "prop-iframe");
+    if (restoreIframeSrc) cleanups.push(restoreIframeSrc);
+  }
+
+  // 4c. Global window.open guard for known ad/popup URLs (complements player-level strict guard)
+  if (typeof window.open === "function") {
+    const originalWindowOpen = window.open.bind(window);
+    const guardedSiteOpen: typeof window.open = (url, target, features) => {
+      const urlStr = url ? String(url) : "";
+      const state = getAdShieldSnapshot();
+      if (state.enabled && state.categories.popups && urlStr) {
+        const match = classifyUrlForAdBlocker(urlStr, state);
+        if (match.blocked) {
+          notifyBlocked({
+            category: "popups",
+            method: "window.open",
+            target: match.target,
+            rule: match.rule,
+          });
+          return createClosedPopupStub();
+        }
+      }
+      return originalWindowOpen(url, target, features);
+    };
+    cleanups.push(tryDefineMethod(window, "open", guardedSiteOpen));
+  }
+
   // 5. Intercept WebSocket connections to blocked ad/popunder domains
   if (typeof window.WebSocket === "function") {
     const OriginalWebSocket = window.WebSocket;
@@ -997,7 +1131,18 @@ export function installSiteAdBlocker(
     }
   }
 
-  // 6. Guarded MutationObserver to prune injected ad/tracker nodes & clickjacking overlays
+  // 6. Persistent MutationObserver (childList + attribute flips) & periodic sweep for delayed ad overlays
+  const sweepDocumentForDelayedAds = () => {
+    if (typeof document === "undefined" || document.hidden) return;
+    const state = getAdShieldSnapshot();
+    if (!state.enabled) return;
+    document
+      .querySelectorAll(
+        "meta[http-equiv='refresh' i], script[src], iframe[src], div[style], a[style], span[style]",
+      )
+      .forEach((el) => inspectAndPruneAdNode(el, notifyBlocked, false));
+  };
+
   let observer: MutationObserver | null = null;
   if (
     typeof MutationObserver !== "undefined" &&
@@ -1006,15 +1151,28 @@ export function installSiteAdBlocker(
   ) {
     observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
-        mutation.addedNodes.forEach((added) => {
-          inspectAndPruneAdNode(added, notifyBlocked);
-        });
+        if (mutation.type === "attributes") {
+          inspectAndPruneAdNode(mutation.target, notifyBlocked, false);
+        } else {
+          mutation.addedNodes.forEach((added) => {
+            inspectAndPruneAdNode(added, notifyBlocked, true);
+          });
+        }
       }
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src", "href", "data-src", "style", "class", "id"],
+    });
   }
 
+  sweepDocumentForDelayedAds();
+  const periodicSweepTimer = window.setInterval(sweepDocumentForDelayedAds, 3_500);
+
   return () => {
+    window.clearInterval(periodicSweepTimer);
     if (observer) {
       observer.disconnect();
       observer = null;

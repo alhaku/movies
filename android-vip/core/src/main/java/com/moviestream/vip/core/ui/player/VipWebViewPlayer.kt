@@ -91,6 +91,16 @@ fun VipWebViewPlayer(
         }
     }
 
+    // Periodically re-verify the injected ad shield so delayed player frame hops or timer scripts
+    // cannot strip the shield or re-inject ad overlays after extended playback
+    LaunchedEffect(webViewRef, embedUrl) {
+        val view = webViewRef ?: return@LaunchedEffect
+        while (true) {
+            delay(5_000)
+            view.evaluateJavascript(VipAdBlocker.INJECTED_AD_SHIELD_JS, null)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.apply {
@@ -191,6 +201,16 @@ fun VipWebViewPlayer(
                     }
 
                     webChromeClient = object : WebChromeClient() {
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?,
+                        ): Boolean {
+                            // Permanently block popup / popunder windows from embedded player scripts
+                            return false
+                        }
+
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                             if (view == null) return
                             customView?.let { container.removeView(it) }
@@ -235,6 +255,11 @@ fun VipWebViewPlayer(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
+                            view?.evaluateJavascript(VipAdBlocker.INJECTED_AD_SHIELD_JS, null)
+                        }
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            super.onPageCommitVisible(view, url)
                             view?.evaluateJavascript(VipAdBlocker.INJECTED_AD_SHIELD_JS, null)
                         }
 

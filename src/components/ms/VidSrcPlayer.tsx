@@ -563,11 +563,13 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
       : null);
 
   const effectiveFullscreen = isFullscreen || pseudoFullscreen;
+  const clickShieldActive = Boolean(adShield.enabled && adShield.categories.clickShield);
 
   return (
     <div
       ref={wrapRef}
       data-testid="vidsrc-player-shell"
+      data-ms-ui="vidsrc-player"
       data-fullscreen={effectiveFullscreen ? "true" : "false"}
       className={cn(
         "fixed inset-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white select-none",
@@ -719,6 +721,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
               title={title}
               data-testid="vidsrc-embed-iframe"
               {...(sandboxValue ? { sandbox: sandboxValue } : {})}
+              tabIndex={clickShieldActive ? -1 : undefined}
               referrerPolicy="origin"
               allowFullScreen
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media; airplay"
@@ -737,10 +740,16 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
             />
 
             {/* Click-Shield Overlay: prevents clicks over VidSrc from opening new ad tabs */}
-            {adShield.enabled && adShield.categories.clickShield && (
+            {clickShieldActive && (
               <div
                 data-testid="vidsrc-click-shield-overlay"
                 data-ms-ui="click-shield"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                }}
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();

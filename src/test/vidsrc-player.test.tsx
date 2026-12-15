@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TheaterPlayer } from "@/components/ms/TheaterPlayer";
@@ -282,13 +283,16 @@ describe("TheaterPlayer (inline VidSrc theater player)", () => {
   it("renders inline without sandbox on vidsrc.sh, verifies /info metadata, sends postMessage controls, and closes on Escape", async () => {
     const onClose = vi.fn();
 
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <TheaterPlayer
-        mediaType="movie"
-        imdbId="tt1300854"
-        title="Iron Man 3"
-        onClose={onClose}
-      />,
+      <QueryClientProvider client={qc}>
+        <TheaterPlayer
+          mediaType="movie"
+          imdbId="tt1300854"
+          title="Iron Man 3"
+          onClose={onClose}
+        />
+      </QueryClientProvider>,
     );
 
     const iframe = screen.getByTestId("vidsrc-embed-iframe") as HTMLIFrameElement;
@@ -346,16 +350,19 @@ describe("TheaterPlayer (inline VidSrc theater player)", () => {
 
     const onEpisodeChange = vi.fn();
 
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <TheaterPlayer
-        mediaType="tv"
-        tmdbId={1399}
-        title="Game of Thrones"
-        initialSeason={1}
-        initialEpisode={1}
-        onClose={() => {}}
-        onEpisodeChange={onEpisodeChange}
-      />,
+      <QueryClientProvider client={qc}>
+        <TheaterPlayer
+          mediaType="tv"
+          tmdbId={1399}
+          title="Game of Thrones"
+          initialSeason={1}
+          initialEpisode={1}
+          onClose={() => {}}
+          onEpisodeChange={onEpisodeChange}
+        />
+      </QueryClientProvider>,
     );
 
     expect(screen.getByTestId("vidsrc-resume-banner").textContent).toContain("7:00");
@@ -417,14 +424,17 @@ describe("VidSrcPlayer (fullscreen watch route compatibility)", () => {
 
   it("renders VidSrc embed inside MovieStream and guards popups with a closed stub", () => {
     const onBlockedAttempt = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { unmount } = render(
-      <VidSrcPlayer
-        mediaType="movie"
-        sourceId="tt1300854"
-        title="Iron Man 3"
-        settings={{ domain: "vidsrc.sh", autoplay: false, autonext: false }}
-        onBlockedAttempt={onBlockedAttempt}
-      />,
+      <QueryClientProvider client={qc}>
+        <VidSrcPlayer
+          mediaType="movie"
+          sourceId="tt1300854"
+          title="Iron Man 3"
+          settings={{ domain: "vidsrc.sh", autoplay: false, autonext: false }}
+          onBlockedAttempt={onBlockedAttempt}
+        />
+      </QueryClientProvider>,
     );
 
     const iframe = screen.getByTestId("vidsrc-embed-iframe") as HTMLIFrameElement;

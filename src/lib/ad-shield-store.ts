@@ -164,6 +164,23 @@ export function applyAdminAdShieldConfig(input: Partial<PersistedAdShieldConfig>
     cosmetic: input.categories?.cosmetic ?? snapshot.categories.cosmetic,
   };
 
+  const sameList = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((v, idx) => v === b[idx]);
+
+  if (
+    snapshot.enabled === nextEnabled &&
+    snapshot.protectionLevel === nextLevel &&
+    snapshot.categories.ads === nextCategories.ads &&
+    snapshot.categories.popups === nextCategories.popups &&
+    snapshot.categories.trackers === nextCategories.trackers &&
+    snapshot.categories.clickShield === nextCategories.clickShield &&
+    snapshot.categories.cosmetic === nextCategories.cosmetic &&
+    sameList(snapshot.customBlockedDomains, nextBlocked) &&
+    sameList(snapshot.customAllowedDomains, nextAllowed)
+  ) {
+    return;
+  }
+
   snapshot = {
     ...snapshot,
     enabled: nextEnabled,

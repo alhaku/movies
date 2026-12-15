@@ -1,6 +1,8 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
+import { RiveStreamEmbedPlayer } from "@/components/ms/RiveStreamEmbedPlayer";
 import { TheaterPlayer } from "@/components/ms/TheaterPlayer";
 import { VidSrcPlayer } from "@/components/ms/VidSrcPlayer";
 import {
@@ -168,13 +170,16 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
       }),
     ) as typeof fetch;
 
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <TheaterPlayer
-        mediaType="movie"
-        imdbId="tt1375666"
-        title="Inception"
-        onClose={() => {}}
-      />,
+      <QueryClientProvider client={qc}>
+        <TheaterPlayer
+          mediaType="movie"
+          imdbId="tt1375666"
+          title="Inception"
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
     );
 
     const iframe = screen.getByTestId("vidsrc-embed-iframe") as HTMLIFrameElement;
@@ -209,13 +214,16 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
   });
 
   it("mounts silent Click-Shield and safe transport bar in fullscreen VidSrcPlayer without user adblocker settings", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <VidSrcPlayer
-        mediaType="movie"
-        sourceId="tt1375666"
-        title="Inception"
-        settings={{ domain: "vidsrc.sh", autoplay: false, autonext: false }}
-      />,
+      <QueryClientProvider client={qc}>
+        <VidSrcPlayer
+          mediaType="movie"
+          sourceId="tt1375666"
+          title="Inception"
+          settings={{ domain: "vidsrc.sh", autoplay: false, autonext: false }}
+        />
+      </QueryClientProvider>,
     );
 
     expect(screen.getByTestId("vidsrc-click-shield-overlay")).toBeTruthy();
@@ -240,5 +248,68 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
       fireEvent.click(screen.getByLabelText("Remove blocked domain badpop.example.org"));
     });
     expect(getAdShieldSnapshot().customBlockedDomains).not.toContain("badpop.example.org");
+  });
+
+  it("blocks delayed attribute-mutated clickjack overlays and direct script.src popunder assignments", async () => {
+    const blocked: string[] = [];
+    const cleanup = installSiteAdBlocker((detail) => {
+      if (detail) blocked.push(detail.method);
+    });
+
+    // Direct property setter assignment on <script>
+    const adScript = document.createElement("script");
+    adScript.src = "https://cdn.highperformanceformat.com/invoke.js";
+    expect(adScript.getAttribute("src")).toBeNull();
+    expect(blocked).toContain("prop-script");
+
+    // Pre-inserted dormant div mutated later into a transparent high-z-index click-trap
+    const delayedTrap = document.createElement("div");
+    document.body.appendChild(delayedTrap);
+    expect(delayedTrap.isConnected).toBe(true);
+
+    delayedTrap.style.position = "fixed";
+    delayedTrap.style.zIndex = "50000";
+    delayedTrap.style.opacity = "0";
+
+    await waitFor(() => {
+      expect(delayedTrap.isConnected).toBe(false);
+    });
+    expect(blocked).toContain("cosmetic-prune");
+
+    cleanup();
+  });
+
+  it("enforces sandbox + popup guard on RiveStreamEmbedPlayer and Click-Shield on VidSrc mode", () => {
+    const { unmount } = render(
+      <RiveStreamEmbedPlayer
+        provider="rivestream"
+        embedUrl="https://www.rivestream.app/embed?type=movie&id=27205"
+        title="Inception"
+      />,
+    );
+
+    const riveIframe = screen.getByTestId("rivestream-embed-iframe") as HTMLIFrameElement;
+    expect(riveIframe.getAttribute("sandbox")).toBe(
+      "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock",
+    );
+    let blockedPopup: Window | null = null;
+    act(() => {
+      blockedPopup = window.open("https://ads.external.example/pop", "_blank");
+    });
+    expect(blockedPopup?.closed).toBe(true);
+    unmount();
+
+    const vidsrcRender = render(
+      <RiveStreamEmbedPlayer
+        provider="vidsrc"
+        embedUrl="https://vidsrc.sh/embed/movie/tt1375666"
+        title="Inception"
+      />,
+    );
+    const vidsrcIframe = screen.getByTestId("rivestream-embed-iframe") as HTMLIFrameElement;
+    expect(vidsrcIframe.getAttribute("sandbox")).toBeNull();
+    expect(vidsrcIframe.getAttribute("tabindex")).toBe("-1");
+    expect(screen.getByTestId("vidsrc-click-shield-overlay")).toBeTruthy();
+    vidsrcRender.unmount();
   });
 });
