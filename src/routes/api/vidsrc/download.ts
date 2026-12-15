@@ -12,7 +12,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import { resolveMobileBearerUser, verifyMobileDeviceHeader } from "@/lib/mobile-auth.server";
-import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
+import { buildRateLimitedResponse, checkRateLimit } from "@/lib/rate-limit.server";
 import { logSecurityEvent } from "@/lib/security-log.server";
 import {
   resolveVidSrcMovieDownload,
@@ -91,12 +91,15 @@ export async function handleVidSrcDownloadRequest(request: Request): Promise<Res
   const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
   if (deviceDenied) return deviceDenied;
 
-  const rl = checkRateLimit(`vidsrc-download:${authUser.userId}`, {
-    limit: 20,
-    windowMs: 60_000,
+  const rl = await checkRateLimit("general_api", `vidsrc-download:${authUser.userId}`, {
+    overridePolicy: { maxRequests: 20, windowMs: 60_000 },
   });
   if (!rl.allowed) {
-    return rateLimitResponse(rl, "Too many download requests. Please wait a moment.");
+    return buildRateLimitedResponse(
+      rl,
+      buildStrictCorsHeaders(request, ["GET", "HEAD", "POST", "OPTIONS"]),
+      "Too many download requests. Please wait a moment.",
+    );
   }
 
   let rawParams: Record<string, unknown> = {};

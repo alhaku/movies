@@ -6,6 +6,7 @@ import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
 import { PageHeader } from "@/components/ms/PageHeader";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useAuth } from "@/hooks/use-auth";
+import { usePosterTilt } from "@/hooks/use-poster-3d";
 
 export const Route = createFileRoute("/categories")({
   loader: async ({ context }) => {
@@ -54,35 +55,45 @@ function Tile({
   image?: string | undefined;
   search: Record<string, string>;
 }) {
+  const tiltHandlers = usePosterTilt<HTMLAnchorElement>({
+    maxRotateX: 5,
+    maxRotateY: 6.5,
+    maxParallax: 4,
+  });
+
   return (
-    <Link
-      to="/search"
-      search={search}
-      className="group relative block aspect-video overflow-hidden rounded-xl bg-muted shadow-md transition-transform duration-200 active:scale-[0.98]"
-    >
-      {image && (
-        <img
-          src={toCdnAssetUrl(image)}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onError={(e) => {
-            if (!applyCdnImageFallback(e.currentTarget)) {
-              e.currentTarget.style.display = "none";
-            }
-          }}
-          className="size-full object-cover opacity-60 transition-[transform,opacity] duration-300 sm:group-hover:scale-105 group-hover:opacity-80"
-        />
-      )}
-      <div className="absolute inset-0 bg-card-fade" />
-      <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4">
-        <h3 className="truncate text-2xl leading-tight sm:text-3xl">{title}</h3>
-        <p className="text-xs text-muted-foreground">
-          {count.toLocaleString("en-US")} title{count === 1 ? "" : "s"}
-        </p>
-      </div>
-    </Link>
+    <div className="ms-poster-stage">
+      <Link
+        to="/search"
+        search={search}
+        {...tiltHandlers}
+        className="ms-poster-card group relative block aspect-video w-full overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
+      >
+        {image && (
+          <img
+            src={toCdnAssetUrl(image)}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              if (!applyCdnImageFallback(e.currentTarget)) {
+                e.currentTarget.style.display = "none";
+              }
+            }}
+            className="ms-poster-media size-full object-cover opacity-65 transition-opacity duration-300 group-hover:opacity-85"
+          />
+        )}
+        <div className="pointer-events-none absolute inset-0 bg-card-fade" />
+        <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
+        <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4">
+          <h3 className="truncate text-2xl leading-tight sm:text-3xl">{title}</h3>
+          <p className="text-xs text-muted-foreground">
+            {count.toLocaleString("en-US")} title{count === 1 ? "" : "s"}
+          </p>
+        </div>
+      </Link>
+    </div>
   );
 }
 

@@ -24,7 +24,7 @@ import {
   searchMunowatchLiveFn,
   triggerMunowatchSyncFn,
 } from "@/lib/munowatch.functions";
-import { applyCdnImageFallback, toCdnAssetUrl } from "@/lib/cdn";
+import { toCdnAssetUrl } from "@/lib/cdn";
 import { formatDateTime } from "@/lib/format";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,7 @@ import {
   MUNOWATCH_API_DISCONNECTED,
 } from "@/lib/catalog";
 import { Spinner } from "@/components/ms/PageHeader";
+import { POSTER_GRID_CLASS, UnifiedPosterCard } from "@/components/ms/PosterCardFrame";
 
 export const Route = createFileRoute("/munowatch")({
   beforeLoad: () => {
@@ -306,47 +307,29 @@ function MunowatchLivePage() {
               Browse all newest
             </Link>
           </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-            {newTitlesToday.map((item) => {
-              const target =
-                item.kind === "series"
-                  ? ({ to: "/series/$slug", params: { slug: item.slug } } as const)
-                  : ({ to: "/movie/$slug", params: { slug: item.slug } } as const);
+          <div className={POSTER_GRID_CLASS}>
+            {newTitlesToday.map((item, idx) => {
+              const isSeries = item.kind === "series";
+              const target = isSeries
+                ? ({ to: "/series/$slug", params: { slug: item.slug } } as const)
+                : ({ to: "/movie/$slug", params: { slug: item.slug } } as const);
               return (
-                <Link
+                <UnifiedPosterCard
                   key={`${item.kind}-${item.id}`}
-                  {...target}
-                  className="group overflow-hidden rounded-xl border border-border bg-surface transition-colors hover:border-primary/60"
-                >
-                  <div className="relative aspect-[2/3] w-full overflow-hidden bg-background">
-                    {item.posterUrl ? (
-                      <img
-                        src={toCdnAssetUrl(item.posterUrl)}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          if (!applyCdnImageFallback(e.currentTarget)) {
-                            e.currentTarget.style.display = "none";
-                          }
-                        }}
-                        className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex size-full items-center justify-center text-muted-foreground">
-                        <Film className="size-8 opacity-30" />
-                      </div>
-                    )}
-                    <span className="absolute left-2 top-2 rounded bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold uppercase text-primary-foreground">
-                      {item.kind}
-                    </span>
-                  </div>
-                  <div className="space-y-0.5 p-2.5">
-                    <p className="line-clamp-1 text-sm font-medium text-foreground">{item.title}</p>
-                    <p className="line-clamp-1 text-xs text-muted-foreground">
-                      {item.vjName ? `VJ ${item.vjName}` : item.section || "New today"}
-                    </p>
-                  </div>
-                </Link>
+                  title={item.title}
+                  mediaType={isSeries ? "tv" : "movie"}
+                  posterUrl={item.posterUrl ? toCdnAssetUrl(item.posterUrl) : null}
+                  fallbackPosterUrl={item.posterUrl || null}
+                  metaText={item.section || "New today"}
+                  topRightBadge={item.vjName ? `VJ ${item.vjName}` : null}
+                  ctaLabel={isSeries ? "Watch Series" : "Watch Now"}
+                  priority={idx < 6}
+                  renderWrapper={({ className: cardClassName, tiltHandlers, children }) => (
+                    <Link {...target} {...tiltHandlers} className={cardClassName}>
+                      {children}
+                    </Link>
+                  )}
+                />
               );
             })}
           </div>

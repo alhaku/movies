@@ -17,6 +17,7 @@ import { useWatchGuard } from "@/hooks/use-watch-guard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MovieRow } from "@/components/ms/MovieRow";
+import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 import { Spinner } from "@/components/ms/PageHeader";
 import { BackButton } from "@/components/ms/BackButton";
 import { WatchlistButton } from "@/components/ms/WatchlistButton";
@@ -166,26 +167,31 @@ function MovieDetails() {
             <BackButton fallbackTo="/movies" />
           </div>
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
-            <img
-              key={`poster-${movie.id}`}
-              src={posterImg.src}
-              srcSet={posterImg.srcSet}
-              sizes={posterImg.sizes}
-              alt={`${movie.title} poster`}
-              loading="eager"
-              decoding="async"
-              fetchPriority="high"
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                const coverFallback = movie.yocinema_id
-                  ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
-                  : null;
-                applyCdnImageFallback(e.currentTarget, [coverFallback, movie.backdrop_url, posterFallback]);
-              }}
-              className="mx-auto aspect-[2/3] w-44 rounded-xl bg-muted object-cover shadow-card sm:w-56 md:w-full"
-              width={400}
-              height={600}
-            />
+            <Poster3DShowcase
+              className="mx-auto w-44 sm:w-56 md:w-full"
+              cardClassName="aspect-[2/3] w-full shadow-card"
+            >
+              <img
+                key={`poster-${movie.id}`}
+                src={posterImg.src}
+                srcSet={posterImg.srcSet}
+                sizes={posterImg.sizes}
+                alt={`${movie.title} poster`}
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const coverFallback = movie.yocinema_id
+                    ? `/api/yocinema/image?path=${encodeURIComponent(`/api/v1/movies/${movie.yocinema_id}/cover`)}`
+                    : null;
+                  applyCdnImageFallback(e.currentTarget, [coverFallback, movie.backdrop_url, posterFallback]);
+                }}
+                className="ms-poster-media size-full object-cover"
+                width={400}
+                height={600}
+              />
+            </Poster3DShowcase>
           <div className="min-w-0 animate-fade-up space-y-4 sm:space-y-5">
             <h1 className="break-words text-4xl leading-none sm:text-5xl md:text-6xl lg:text-7xl">{movie.title}</h1>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">

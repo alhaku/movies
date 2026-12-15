@@ -3,13 +3,18 @@ import { Link } from "@tanstack/react-router";
 import {
   ChevronLeft,
   ChevronRight,
-  Film,
   Info,
   Play,
   Star,
-  Tv,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useCoverflowCarousel } from "@/hooks/use-poster-3d";
+import {
+  POSTER_GRID_CLASS,
+  POSTER_RAIL_ITEM_CLASS,
+  PosterCardSkeleton,
+  UnifiedPosterCard,
+} from "@/components/ms/PosterCardFrame";
 import { markPlayClickStart, warmAxisStream } from "@/lib/stream-warm";
 import type { AxisSubject } from "@/lib/yocinema-axis.functions";
 import { cn } from "@/lib/utils";
@@ -185,71 +190,46 @@ export const AxisSubjectCard = memo(function AxisSubjectCard({
   className?: string;
   priority?: boolean;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
   const year = extractAxisYear(item.releaseDate);
   const ratingNum = Number(item.imdbRating);
+  const firstGenre = item.genre.split(",")[0]?.trim() || null;
+  const metaText = [item.country || null, firstGenre].filter(Boolean).join(" · ") || null;
+  const secondaryMeta = [
+    item.genre
+      .split(",")
+      .map((g) => g.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(" · "),
+    item.duration > 0 ? formatAxisDuration(item.duration) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
-    <Link
-      to="/title/$detailPath"
-      params={{ detailPath: item.detailPath }}
-      className={cn(
-        "group relative flex flex-col overflow-hidden rounded-lg bg-surface/60 transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
-        className,
+    <UnifiedPosterCard
+      title={item.title}
+      mediaType={item.type === "tv" ? "tv" : "movie"}
+      posterUrl={item.cover || null}
+      rating={Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum : null}
+      year={year || null}
+      metaText={metaText}
+      description={item.description || null}
+      secondaryMeta={secondaryMeta || null}
+      ctaLabel={item.type === "tv" ? "Watch Series" : "Watch Now"}
+      priority={priority}
+      className={className}
+      renderWrapper={({ className: cardClassName, tiltHandlers, children }) => (
+        <Link
+          to="/title/$detailPath"
+          params={{ detailPath: item.detailPath }}
+          {...tiltHandlers}
+          className={cardClassName}
+        >
+          {children}
+        </Link>
       )}
-    >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-muted">
-        {item.cover && !imgFailed ? (
-          <img
-            src={item.cover}
-            alt={item.title}
-            width={300}
-            height={450}
-            loading={priority ? "eager" : "lazy"}
-            fetchPriority={priority ? "high" : "auto"}
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
-          />
-        ) : (
-          <div className="flex size-full flex-col items-center justify-center gap-2 bg-surface px-3 text-center text-muted-foreground">
-            {item.type === "tv" ? <Tv className="size-8 opacity-40" /> : <Film className="size-8 opacity-40" />}
-            <span className="line-clamp-2 text-xs font-medium">{item.title}</span>
-          </div>
-        )}
-
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/25 opacity-80 transition-opacity group-hover:opacity-100" />
-
-        <div className="absolute left-2 top-2 flex items-center gap-1">
-          <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
-            {item.type === "tv" ? "TV" : "Movie"}
-          </span>
-        </div>
-
-        {Number.isFinite(ratingNum) && ratingNum > 0 && (
-          <div className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold text-white">
-            <Star className="size-3 fill-gold text-gold" />
-            {ratingNum.toFixed(1)}
-          </div>
-        )}
-
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-          <span className="flex size-11 items-center justify-center rounded-full bg-primary/95 text-primary-foreground shadow-glow">
-            <Play className="ml-0.5 size-5 fill-current" />
-          </span>
-        </div>
-      </div>
-
-      <div className="mt-2 space-y-0.5 px-0.5">
-        <p className="truncate text-sm font-medium text-foreground group-hover:text-primary">
-          {item.title}
-        </p>
-        <p className="truncate text-xs text-muted-foreground">
-          {[year, item.country, item.genre.split(",")[0]?.trim()].filter(Boolean).join(" · ")}
-        </p>
-      </div>
-    </Link>
+    />
   );
 });
 
@@ -268,6 +248,10 @@ export const AxisSubjectRail = memo(function AxisSubjectRail({
 }) {
   const scroller = useRef<HTMLDivElement>(null);
 
+  useCoverflowCarousel(scroller, !loading ? items.length : 0, {
+    enabled: !loading && items.length > 0,
+  });
+
   if (!loading && items.length === 0) return null;
 
   const scroll = (dir: -1 | 1) => {
@@ -278,7 +262,7 @@ export const AxisSubjectRail = memo(function AxisSubjectRail({
 
   return (
     <section className={cn("mx-auto max-w-[1600px] px-4 md:px-8", !priority && "cv-row")}>
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-1 flex items-center justify-between gap-3 sm:mb-2">
         <h2 className="font-display text-xl tracking-wide text-foreground sm:text-2xl">{title}</h2>
         <div className="flex items-center gap-2">
           {action}
@@ -305,25 +289,22 @@ export const AxisSubjectRail = memo(function AxisSubjectRail({
 
       <div
         ref={scroller}
-        className="flex gap-3 overflow-x-auto pb-2 scrollbar-none sm:gap-4"
+        className="ms-coverflow-track -mx-2 -my-2 flex snap-x gap-2.5 overflow-x-auto px-2 py-4 scrollbar-none sm:gap-3 sm:py-5 md:gap-4"
       >
         {loading
           ? Array.from({ length: 7 }).map((_, i) => (
-              <div
-                key={i}
-                className="w-36 shrink-0 space-y-2 sm:w-44 md:w-48"
-              >
-                <div className="aspect-[2/3] w-full rounded-lg shimmer" />
-                <div className="h-3.5 w-3/4 rounded shimmer" />
+              <div key={i} className={POSTER_RAIL_ITEM_CLASS}>
+                <PosterCardSkeleton />
               </div>
             ))
           : items.map((item, idx) => (
-              <AxisSubjectCard
+              <div
                 key={item.subjectId || item.detailPath}
-                item={item}
-                priority={priority && idx < 5}
-                className="w-36 shrink-0 sm:w-44 md:w-48"
-              />
+                data-coverflow-item
+                className={POSTER_RAIL_ITEM_CLASS}
+              >
+                <AxisSubjectCard item={item} priority={priority && idx < 5} />
+              </div>
             ))}
       </div>
     </section>
@@ -341,12 +322,9 @@ export const AxisSubjectGrid = memo(function AxisSubjectGrid({
 }) {
   if (loading) {
     return (
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+      <div className={POSTER_GRID_CLASS}>
         {Array.from({ length: 12 }).map((_, i) => (
-          <div key={i} className="space-y-2">
-            <div className="aspect-[2/3] w-full rounded-lg shimmer" />
-            <div className="h-3.5 w-3/4 rounded shimmer" />
-          </div>
+          <PosterCardSkeleton key={i} />
         ))}
       </div>
     );
@@ -361,7 +339,7 @@ export const AxisSubjectGrid = memo(function AxisSubjectGrid({
   }
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+    <div className={POSTER_GRID_CLASS}>
       {items.map((item, idx) => (
         <AxisSubjectCard
           key={item.subjectId || item.detailPath}

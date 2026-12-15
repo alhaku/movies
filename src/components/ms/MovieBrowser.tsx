@@ -11,6 +11,7 @@ import {
 } from "@/lib/catalog";
 import { fetchCatalogSearch } from "@/lib/catalog.functions";
 import { MovieCard, MovieCardSkeleton } from "./MovieCard";
+import { POSTER_GRID_CLASS } from "./PosterCardFrame";
 import { SeriesCard } from "./SeriesCard";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -579,7 +580,7 @@ export function MovieBrowser({
 
       {/* Results Grid */}
       {isLoading ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        <div className={POSTER_GRID_CLASS}>
           {Array.from({ length: 12 }).map((_, i) => (
             <MovieCardSkeleton key={i} />
           ))}
@@ -632,7 +633,7 @@ export function MovieBrowser({
             )}
           </p>
           <div
-            className={`grid grid-cols-2 gap-3 transition-opacity duration-150 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 ${
+            className={`${POSTER_GRID_CLASS} transition-opacity duration-150 ${
               isPlaceholderData ? "opacity-65" : "opacity-100"
             }`}
           >

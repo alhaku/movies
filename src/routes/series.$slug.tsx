@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ms/PageHeader";
 import { BackButton } from "@/components/ms/BackButton";
 import { DownloadButton } from "@/components/ms/Premium";
+import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 
 export const Route = createFileRoute("/series/$slug")({
@@ -294,7 +295,13 @@ function SeriesDetails() {
                   }}
                   className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-4"
                 >
-                  <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-muted sm:w-44 md:w-56">
+                  <Poster3DShowcase
+                    className="w-full shrink-0 sm:w-44 md:w-56"
+                    cardClassName="aspect-video w-full rounded-lg"
+                    maxRotateX={4.5}
+                    maxRotateY={6}
+                    maxParallax={3}
+                  >
                     <img
                       src={toCdnAssetUrl(e.thumbnail_url || s.backdrop_url || s.poster_url)}
                       alt=""
@@ -304,7 +311,7 @@ function SeriesDetails() {
                       onError={(ev) => {
                         applyCdnImageFallback(ev.currentTarget, [s.poster_url, s.backdrop_url]);
                       }}
-                      className="size-full object-cover"
+                      className="ms-poster-media size-full object-cover"
                     />
                     <Play className="absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
                     {pct > 0 && (
@@ -312,7 +319,7 @@ function SeriesDetails() {
                         <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
                       </div>
                     )}
-                  </div>
+                  </Poster3DShowcase>
                   <div className="min-w-0 flex-1 py-0.5 sm:py-1">
                     <p className="text-xs text-muted-foreground">
                       Season {e.season_number} · Episode {e.episode_number}

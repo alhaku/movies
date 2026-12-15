@@ -22,6 +22,7 @@ import {
   extractAxisYear,
   formatAxisDuration,
 } from "@/components/ms/AxisCatalog";
+import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 import { fetchAxisTitleDetailsFn } from "@/lib/yocinema-axis.functions";
 import { warmAxisStream } from "@/lib/stream-warm";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
@@ -156,20 +157,23 @@ function AxisTitleDetailPage() {
           </div>
 
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[270px_1fr] lg:grid-cols-[300px_1fr]">
-            <div className="mx-auto aspect-[2/3] w-44 overflow-hidden rounded-xl bg-muted shadow-card sm:w-56 md:w-full">
+            <Poster3DShowcase
+              className="mx-auto w-44 sm:w-56 md:w-full"
+              cardClassName="aspect-[2/3] w-full shadow-card"
+            >
               {details.cover ? (
                 <img
                   src={details.cover}
                   alt={details.title}
                   referrerPolicy="no-referrer"
-                  className="size-full object-cover"
+                  className="ms-poster-media size-full object-cover"
                 />
               ) : (
                 <div className="flex size-full items-center justify-center text-muted-foreground">
                   {isTv ? <Tv className="size-12 opacity-40" /> : <Film className="size-12 opacity-40" />}
                 </div>
               )}
-            </div>
+            </Poster3DShowcase>
 
             <div className="min-w-0 space-y-4 sm:space-y-5">
               <div className="flex flex-wrap items-center gap-2">

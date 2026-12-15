@@ -49,6 +49,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MovieCard } from "@/components/ms/MovieCard";
+import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 import { PasswordInput } from "@/components/ms/PasswordInput";
 import { PageBackButton, Spinner } from "@/components/ms/PageHeader";
 
@@ -569,12 +570,17 @@ function Account() {
                 const img = m?.backdrop_url ?? ep?.series?.poster_url;
                 const inner = (
                   <>
-                    <div className="relative aspect-video overflow-hidden rounded-lg bg-muted">
+                    <Poster3DShowcase
+                      cardClassName="aspect-video w-full rounded-lg"
+                      maxRotateX={4.5}
+                      maxRotateY={6}
+                      maxParallax={3}
+                    >
                       {img && (
                         <img
                           src={toCdnAssetUrl(img)}
                           alt=""
-                          className="size-full object-cover"
+                          className="ms-poster-media size-full object-cover"
                           loading="lazy"
                           referrerPolicy="no-referrer"
                           onError={(e) => {
@@ -583,7 +589,7 @@ function Account() {
                         />
                       )}
                       <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20"><div className="h-full bg-primary" style={{ width: `${pct}%` }} /></div>
-                    </div>
+                    </Poster3DShowcase>
                     <p className="mt-2 font-semibold">{title}</p>
                     <p className="text-xs text-muted-foreground">{pct}% watched</p>
                   </>

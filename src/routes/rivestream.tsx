@@ -6,15 +6,14 @@ import {
   Clapperboard,
   Film,
   Loader2,
-  Play,
   Radio,
   Search,
   Settings,
-  Star,
   Tv,
   X,
 } from "lucide-react";
 import { PageHeader } from "@/components/ms/PageHeader";
+import { POSTER_GRID_CLASS, UnifiedPosterCard } from "@/components/ms/PosterCardFrame";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/use-auth";
@@ -56,130 +55,36 @@ const MODE_OPTIONS: Array<{
   { id: "torrent", label: "Torrent", hint: "Torrent streams" },
 ];
 
-const POSTER_PALETTES = [
-  "from-red-950/90 via-zinc-950 to-black",
-  "from-amber-950/85 via-zinc-950 to-black",
-  "from-sky-950/85 via-zinc-950 to-black",
-  "from-emerald-950/85 via-zinc-950 to-black",
-  "from-rose-950/85 via-zinc-950 to-black",
-  "from-indigo-950/85 via-zinc-950 to-black",
-] as const;
-
 function RiveStreamTitleCard({
   item,
   mode,
+  priority = false,
   onPlay,
 }: {
   item: RiveStreamCatalogItem;
   mode: RiveStreamPlaybackMode;
+  priority?: boolean;
   onPlay: (item: RiveStreamCatalogItem) => void;
 }) {
-  const [imgBroken, setImgBroken] = useState(false);
-  const showImage = Boolean(item.posterUrl && !imgBroken);
-  const palette = POSTER_PALETTES[item.tmdbId % POSTER_PALETTES.length];
+  const isTv = item.type === "tv";
+  const primaryMeta = isTv
+    ? `${item.seasonsCount ?? 1} Season${(item.seasonsCount ?? 1) > 1 ? "s" : ""}`
+    : item.genres[0] ?? null;
 
   return (
-    <button
-      type="button"
+    <UnifiedPosterCard
+      title={item.title}
+      mediaType={isTv ? "tv" : "movie"}
+      posterUrl={item.posterUrl}
+      rating={item.rating}
+      year={item.releaseYear}
+      metaText={primaryMeta}
+      description={item.overview}
+      secondaryMeta={item.genres.length > 0 ? item.genres.slice(0, 3).join(" · ") : null}
+      ctaLabel={`Watch (${mode})`}
+      priority={priority}
       onClick={() => onPlay(item)}
-      className="group relative flex flex-col overflow-hidden rounded-xl border border-border/80 bg-surface text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/70 hover:shadow-glow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-    >
-      {/* 2:3 Cinema Poster Area */}
-      <div className={cn("relative aspect-[2/3] w-full overflow-hidden bg-gradient-to-br", palette)}>
-        {showImage ? (
-          <img
-            src={item.posterUrl ?? ""}
-            alt={item.title}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => setImgBroken(true)}
-            className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
-          />
-        ) : (
-          <div className="relative flex size-full flex-col justify-between p-3.5">
-            <div className="pointer-events-none absolute -right-10 -top-10 size-36 rounded-full bg-primary/15 blur-2xl" />
-            <div className="pointer-events-none absolute -bottom-10 -left-10 size-36 rounded-full bg-white/5 blur-2xl" />
-            <div className="relative flex items-center justify-between gap-1.5">
-              <span className="inline-flex items-center gap-1 rounded bg-black/60 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-white/90 uppercase backdrop-blur-sm">
-                {item.type === "tv" ? <Tv className="size-3 text-primary" /> : <Film className="size-3 text-primary" />}
-                {item.type === "tv" ? "TV" : "Movie"}
-              </span>
-              {item.rating ? (
-                <span className="inline-flex items-center gap-0.5 rounded bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold text-amber-400">
-                  <Star className="size-3 fill-amber-400" />
-                  {item.rating.toFixed(1)}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="relative my-auto py-3">
-              <p className="line-clamp-3 font-display text-2xl leading-[1.05] tracking-wide text-white drop-shadow sm:text-[26px]">
-                {item.title}
-              </p>
-              {item.genres.length > 0 && (
-                <p className="mt-2 truncate text-[11px] font-medium text-white/65">
-                  {item.genres.slice(0, 2).join(" · ")}
-                </p>
-              )}
-            </div>
-
-            <div className="relative flex items-center justify-between text-[11px] text-white/60">
-              <span>{item.releaseYear ?? "TMDB"}</span>
-              <span className="font-mono text-[10px] text-white/45">#{item.tmdbId}</span>
-            </div>
-          </div>
-        )}
-
-        {/* Badges overlay when real poster image is shown */}
-        {showImage && (
-          <>
-            <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-1.5 bg-gradient-to-b from-black/75 to-transparent p-2.5">
-              <span className="inline-flex items-center gap-1 rounded bg-black/70 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-white uppercase backdrop-blur-sm">
-                {item.type === "tv" ? "TV" : "Movie"}
-              </span>
-              {item.rating ? (
-                <span className="inline-flex items-center gap-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-semibold text-amber-400 backdrop-blur-sm">
-                  <Star className="size-3 fill-amber-400" />
-                  {item.rating.toFixed(1)}
-                </span>
-              ) : null}
-            </div>
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/90 to-transparent" />
-          </>
-        )}
-
-        {/* Play CTA overlay on hover/focus */}
-        <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-glow">
-            <Play className="size-3.5 fill-current" />
-            Watch ({mode})
-          </span>
-        </div>
-      </div>
-
-      {/* Card Footer Metadata */}
-      <div className="flex flex-1 flex-col justify-between gap-1.5 p-3">
-        <div>
-          <h3 className="line-clamp-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
-            {item.title}
-          </h3>
-          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>{item.releaseYear ?? "—"}</span>
-            <span>·</span>
-            <span>
-              {item.type === "tv"
-                ? `${item.seasonsCount ?? 1} Season${(item.seasonsCount ?? 1) > 1 ? "s" : ""}`
-                : "Movie"}
-            </span>
-          </p>
-        </div>
-        {item.overview && (
-          <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground/85">
-            {item.overview}
-          </p>
-        )}
-      </div>
-    </button>
+    />
   );
 }
 
@@ -438,12 +343,13 @@ function RiveStreamBrowsePage() {
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                  {items.slice(0, visibleCount).map((item) => (
+                <div className={POSTER_GRID_CLASS}>
+                  {items.slice(0, visibleCount).map((item, idx) => (
                     <RiveStreamTitleCard
                       key={item.id}
                       item={item}
                       mode={selectedMode}
+                      priority={idx < 6}
                       onPlay={openItem}
                     />
                   ))}
