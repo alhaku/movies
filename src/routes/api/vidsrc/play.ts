@@ -150,7 +150,12 @@ export async function handleVidSrcPlayRequest(request: Request): Promise<Respons
     imdbId: rawParams["imdbId"] ?? rawParams["imdb"],
     season: rawParams["season"],
     episode: rawParams["episode"],
-    format: rawParams["format"] === "query" ? "query" : "path",
+    format:
+      rawParams["format"] === "query"
+        ? "query"
+        : rawParams["format"] === "path"
+          ? "path"
+          : undefined,
     autoplay: rawParams["autoplay"],
     autonext: rawParams["autonext"],
     startAt: rawParams["startAt"],

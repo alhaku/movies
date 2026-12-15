@@ -35,6 +35,7 @@ import {
   type MediaType,
   type PlayerSettings,
 } from "@/lib/vidsrc-player";
+import { VidSrcDownloadButton } from "@/components/ms/VidSrcDownloadButton";
 import { cn } from "@/lib/utils";
 
 type PlayerStatus = "idle" | "playing" | "paused" | "completed" | "seeked";
@@ -68,6 +69,10 @@ function fmtDuration(sec: number): string {
 export interface VidSrcPlayerProps {
   mediaType: MediaType;
   sourceId: string; // IMDb (tt...) or numeric TMDB ID
+  tmdbId?: number | undefined;
+  imdbId?: string | undefined;
+  year?: number | undefined;
+  downloadsEnabled?: boolean | undefined;
   title: string;
   subtitle?: string | undefined;
   poster?: string | undefined;
@@ -106,6 +111,10 @@ export interface VidSrcPlayerProps {
 export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
   mediaType,
   sourceId,
+  tmdbId,
+  imdbId,
+  year,
+  downloadsEnabled = true,
   title,
   subtitle,
   poster,
@@ -646,6 +655,16 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                 <ChevronRight className="size-3.5" />
               </button>
             </div>
+          )}
+
+          {mediaType === "movie" && downloadsEnabled && (
+            <VidSrcDownloadButton
+              id={sourceId}
+              tmdbId={tmdbId}
+              imdbId={imdbId}
+              title={title}
+              year={year}
+            />
           )}
 
           <button

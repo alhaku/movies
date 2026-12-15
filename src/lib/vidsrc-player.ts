@@ -65,8 +65,11 @@ const SUB_LANG_RE = /^[a-z]{2,3}$/i;
 const EMBED_MOVIE_PATH_RE = /^\/embed\/movie\/(?:tt\d{5,12}|\d{1,12})$/i;
 const EMBED_TV_PATH_RE = /^\/embed\/tv\/(?:tt\d{5,12}|\d{1,12})(?:\/\d{1,3}\/\d{1,4})?$/i;
 
+export type VidSrcClientUrlFormat = "path" | "query";
+
 export interface PlayerSettings {
   domain: ApprovedVidSrcDomain | string;
+  urlFormat?: VidSrcClientUrlFormat | undefined;
   autoplay: boolean;
   autonext: boolean;
   useTvPicker?: boolean | undefined;
@@ -78,6 +81,7 @@ export interface PlayerSettings {
 
 export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
   domain: DEFAULT_VIDSRC_DOMAIN,
+  urlFormat: "path",
   autoplay: false,
   autonext: true,
   useTvPicker: false,
@@ -194,9 +198,17 @@ export function isApprovedEmbedUrl(candidate: string | null | undefined): boolea
     if (parsed.port !== "") return false;
     if (!APPROVED_VIDSRC_DOMAIN_SET.has(parsed.hostname.toLowerCase())) return false;
 
-    return (
-      EMBED_MOVIE_PATH_RE.test(parsed.pathname) || EMBED_TV_PATH_RE.test(parsed.pathname)
-    );
+    if (EMBED_MOVIE_PATH_RE.test(parsed.pathname) || EMBED_TV_PATH_RE.test(parsed.pathname)) {
+      return true;
+    }
+
+    if (parsed.pathname === "/embed/movie" || parsed.pathname === "/embed/tv") {
+      const imdb = parsed.searchParams.get("imdb")?.trim() ?? "";
+      const tmdb = parsed.searchParams.get("tmdb")?.trim() ?? "";
+      return IMDB_ID_RE.test(imdb) || (TMDB_ID_RE.test(tmdb) && Number(tmdb) > 0);
+    }
+
+    return false;
   } catch {
     return false;
   }
@@ -227,6 +239,7 @@ export function buildVidSrcEmbedUrl(params: {
   season?: number | undefined;
   episode?: number | undefined;
   useTvPicker?: boolean | undefined;
+  urlFormat?: VidSrcClientUrlFormat | undefined;
   startAt?: number | undefined;
   settings?: Partial<PlayerSettings> | undefined;
 }): string {
@@ -239,33 +252,44 @@ export function buildVidSrcEmbedUrl(params: {
 
   const domain = parseApprovedVidSrcDomain(params.domain ?? params.settings?.domain);
   const useTvPicker = Boolean(params.useTvPicker ?? params.settings?.useTvPicker);
+  const urlFormat: VidSrcClientUrlFormat =
+    params.urlFormat ?? params.settings?.urlFormat ?? "path";
 
-  let pathname: string;
-  if (params.mediaType === "tv") {
-    if (useTvPicker) {
-      pathname = `/embed/tv/${sourceId}`;
-    } else {
-      const safeSeason =
-        typeof params.season === "number" &&
-        Number.isInteger(params.season) &&
-        params.season >= 1 &&
-        params.season <= 200
-          ? params.season
-          : 1;
-      const safeEpisode =
-        typeof params.episode === "number" &&
-        Number.isInteger(params.episode) &&
-        params.episode >= 1 &&
-        params.episode <= 5_000
-          ? params.episode
-          : 1;
-      pathname = `/embed/tv/${sourceId}/${safeSeason}/${safeEpisode}`;
+  const safeSeason =
+    typeof params.season === "number" &&
+    Number.isInteger(params.season) &&
+    params.season >= 1 &&
+    params.season <= 200
+      ? params.season
+      : 1;
+  const safeEpisode =
+    typeof params.episode === "number" &&
+    Number.isInteger(params.episode) &&
+    params.episode >= 1 &&
+    params.episode <= 5_000
+      ? params.episode
+      : 1;
+
+  let url: URL;
+  if (urlFormat === "query") {
+    const idParamKey = IMDB_ID_RE.test(sourceId) ? "imdb" : "tmdb";
+    url = new URL(`https://${domain}/embed/${params.mediaType}`);
+    url.searchParams.set(idParamKey, sourceId);
+    if (params.mediaType === "tv" && !useTvPicker) {
+      url.searchParams.set("season", String(safeSeason));
+      url.searchParams.set("episode", String(safeEpisode));
     }
   } else {
-    pathname = `/embed/movie/${sourceId}`;
+    let pathname: string;
+    if (params.mediaType === "tv") {
+      pathname = useTvPicker
+        ? `/embed/tv/${sourceId}`
+        : `/embed/tv/${sourceId}/${safeSeason}/${safeEpisode}`;
+    } else {
+      pathname = `/embed/movie/${sourceId}`;
+    }
+    url = new URL(`https://${domain}${pathname}`);
   }
-
-  const url = new URL(`https://${domain}${pathname}`);
 
   if (params.settings?.autoplay) {
     url.searchParams.set("autoplay", "1");

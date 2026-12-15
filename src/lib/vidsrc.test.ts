@@ -379,6 +379,8 @@ describe("VidSrc (vidsrc.sh + custom domain) API integration", () => {
         supportedContentTypes: ["movie", "tv"],
         movieEnabled: true,
         tvEnabled: true,
+        downloadsEnabled: true,
+        urlFormat: "path",
         allowedOrigin: "https://vidsrc.sh",
         isCustomDomain: false,
         supportsImdbId: true,
@@ -388,5 +390,39 @@ describe("VidSrc (vidsrc.sh + custom domain) API integration", () => {
       },
     });
     expect(sources.map((s) => s.id)).toEqual(["primary", "vidsrc"]);
+  });
+
+  it("persists admin-selected default URL format (path vs query) in VidSrc config", async () => {
+    const { clearVidSrcCaches, getVidSrcConfig, toPublicVidSrcConfig, updateVidSrcConfig } =
+      await import("./vidsrc.server");
+    const { buildVidSrcEmbedUrl: buildClientEmbedUrl, isApprovedEmbedUrl } =
+      await import("./vidsrc-player");
+
+    clearVidSrcCaches();
+    const updatedQuery = await updateVidSrcConfig({
+      urlFormat: "query",
+      updatedBy: "admin-url-format-test",
+    });
+    expect(updatedQuery.urlFormat).toBe("query");
+    expect(toPublicVidSrcConfig(updatedQuery).urlFormat).toBe("query");
+
+    clearVidSrcCaches();
+    const reloaded = await getVidSrcConfig({ bypassCache: true });
+    expect(reloaded.urlFormat).toBe("query");
+
+    const clientQueryUrl = buildClientEmbedUrl({
+      domain: "vidsrc.sh",
+      mediaType: "movie",
+      imdbId: "tt1300854",
+      urlFormat: "query",
+    });
+    expect(clientQueryUrl).toBe("https://vidsrc.sh/embed/movie?imdb=tt1300854");
+    expect(isApprovedEmbedUrl(clientQueryUrl)).toBe(true);
+
+    const restoredPath = await updateVidSrcConfig({
+      urlFormat: "path",
+      updatedBy: "admin-url-format-test",
+    });
+    expect(restoredPath.urlFormat).toBe("path");
   });
 });

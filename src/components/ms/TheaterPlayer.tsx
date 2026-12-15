@@ -38,6 +38,7 @@ import {
   saveWatchProgress,
   type VidSrcSeasonMetadata,
 } from "@/lib/vidsrc-service";
+import { VidSrcDownloadButton } from "@/components/ms/VidSrcDownloadButton";
 import { cn } from "@/lib/utils";
 
 type PlayerStatus = "idle" | "playing" | "paused" | "completed" | "seeked";
@@ -65,6 +66,8 @@ export interface TheaterPlayerProps {
   initialEpisode?: number | undefined;
   initialSeasonsCount?: number | null | undefined;
   defaultDomain?: string | undefined;
+  defaultUrlFormat?: "path" | "query" | undefined;
+  downloadsEnabled?: boolean | undefined;
   onClose: () => void;
   onEpisodeChange?: ((season: number, episode: number) => void) | undefined;
 }
@@ -81,6 +84,8 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
   initialEpisode = 1,
   initialSeasonsCount,
   defaultDomain,
+  defaultUrlFormat = "path",
+  downloadsEnabled = true,
   onClose,
   onEpisodeChange,
 }) => {
@@ -194,11 +199,22 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
       season: mediaType === "tv" ? season : undefined,
       episode: mediaType === "tv" ? episode : undefined,
       useTvPicker,
+      urlFormat: defaultUrlFormat,
       startAt: effectiveStartAt,
       settings,
     });
     return isApprovedEmbedUrl(candidate) ? candidate : "";
-  }, [approvedDomain, effectiveStartAt, episode, mediaType, season, settings, sourceId, useTvPicker]);
+  }, [
+    approvedDomain,
+    defaultUrlFormat,
+    effectiveStartAt,
+    episode,
+    mediaType,
+    season,
+    settings,
+    sourceId,
+    useTvPicker,
+  ]);
 
   const sandboxAttr = useMemo(
     () => getCompatibleIframeSandbox(approvedDomain),
@@ -620,6 +636,16 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
           {/* Toolbar Actions */}
           <div className="flex shrink-0 items-center gap-1.5">
+            {mediaType === "movie" && downloadsEnabled && (
+              <VidSrcDownloadButton
+                imdbId={imdbId}
+                tmdbId={tmdbId}
+                id={id ?? sourceId}
+                title={resolvedTitle}
+                year={resolvedYear}
+              />
+            )}
+
             <button
               type="button"
               onClick={() => setReloadNonce((n) => n + 1)}

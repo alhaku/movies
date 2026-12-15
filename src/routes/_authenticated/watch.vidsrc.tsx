@@ -121,11 +121,17 @@ function WatchVidSrcPage() {
   const playerSettings = useMemo<PlayerSettings>(
     () => ({
       domain: vidsrcConfigQuery.data?.allowedOrigin || "https://vidsrc.sh",
+      urlFormat: vidsrcConfigQuery.data?.urlFormat ?? "path",
       autoplay: Boolean(vidsrcConfigQuery.data?.isCustomDomain),
       autonext: search.type === "tv",
       dsLang: "en",
     }),
-    [search.type, vidsrcConfigQuery.data?.allowedOrigin, vidsrcConfigQuery.data?.isCustomDomain],
+    [
+      search.type,
+      vidsrcConfigQuery.data?.allowedOrigin,
+      vidsrcConfigQuery.data?.isCustomDomain,
+      vidsrcConfigQuery.data?.urlFormat,
+    ],
   );
 
   const playbackQuery = useVidSrcPlayback({
@@ -232,6 +238,10 @@ function WatchVidSrcPage() {
     <VidSrcPlayer
       mediaType={search.type}
       sourceId={sourceId}
+      tmdbId={search.tmdbId}
+      imdbId={search.imdbId}
+      year={search.year}
+      downloadsEnabled={vidsrcConfigQuery.data?.downloadsEnabled !== false}
       title={displayTitle}
       subtitle={displaySubtitle}
       poster={search.poster}

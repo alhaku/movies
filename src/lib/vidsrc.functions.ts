@@ -22,6 +22,11 @@ import type {
   VidSrcUrlFormat,
 } from "./vidsrc.server";
 import type { TmdbBulkImportSummary, TmdbMediaCategory } from "./tmdb-catalog.server";
+import type {
+  VidSrcDownloadQualityOption,
+  VidSrcDownloadResolveResult,
+  VidSrcDownloadSourceKind,
+} from "./vidsrc-download.server";
 
 export type {
   VidSrcAuthorizedPlaybackResult,
@@ -31,6 +36,9 @@ export type {
   VidSrcCatalogTab,
   VidSrcContentInfoResult,
   VidSrcContentType,
+  VidSrcDownloadQualityOption,
+  VidSrcDownloadResolveResult,
+  VidSrcDownloadSourceKind,
   VidSrcFeedKind,
   VidSrcFeedType,
   VidSrcIdListFile,
@@ -86,7 +94,24 @@ const UpdateVidSrcConfigSchema = z
     enabled: z.boolean().optional(),
     movieEnabled: z.boolean().optional(),
     tvEnabled: z.boolean().optional(),
+    downloadsEnabled: z.boolean().optional(),
+    urlFormat: z.enum(["path", "query"]).optional(),
     baseUrl: z.string().trim().max(255).nullable().optional(),
+  })
+  .strict();
+
+const ResolveVidSrcDownloadSchema = z
+  .object({
+    id: VidSrcIdSchema.optional(),
+    tmdbId: z.number().int().positive().max(999_999_999).optional(),
+    imdbId: z
+      .string()
+      .trim()
+      .regex(/^tt\d{5,10}$/i)
+      .optional(),
+    title: z.string().trim().min(1).max(140).optional(),
+    year: z.number().int().min(1888).max(2100).optional(),
+    preferredResolution: z.number().int().min(144).max(4320).optional(),
   })
   .strict();
 
@@ -258,6 +283,40 @@ export const resolveVidSrcPlaybackFn = createServerFn({ method: "POST" })
     });
   });
 
+export const resolveVidSrcDownloadFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) => ResolveVidSrcDownloadSchema.parse(d))
+  .handler(async ({ context, data }): Promise<VidSrcDownloadResolveResult> => {
+    const [{ checkRateLimit }, { resolveVidSrcMovieDownload }] = await Promise.all([
+      import("./rate-limit.server"),
+      import("./vidsrc-download.server"),
+    ]);
+
+    const rl = checkRateLimit(`vidsrc-download:${context.userId}`, {
+      limit: 20,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return {
+        ok: false,
+        provider: "vidsrc",
+        code: "RATE_LIMITED",
+        error: "Too many download requests. Please wait a moment and try again.",
+        status: 429,
+      };
+    }
+
+    return resolveVidSrcMovieDownload({
+      userId: context.userId,
+      id: data.id,
+      tmdbId: data.tmdbId,
+      imdbId: data.imdbId,
+      title: data.title,
+      year: data.year,
+      preferredResolution: data.preferredResolution,
+    });
+  });
+
 export type AdminVidSrcDashboardData = {
   config: VidSrcProviderConfig;
   stats: {
@@ -314,6 +373,8 @@ export const updateAdminVidSrcConfigFn = createServerFn({ method: "POST" })
       enabled: data.enabled,
       movieEnabled: data.movieEnabled,
       tvEnabled: data.tvEnabled,
+      downloadsEnabled: data.downloadsEnabled,
+      urlFormat: data.urlFormat,
       baseUrl: data.baseUrl,
       updatedBy: admin.userId,
     });
@@ -327,6 +388,8 @@ export const updateAdminVidSrcConfigFn = createServerFn({ method: "POST" })
         enabled: updated.enabled,
         movieEnabled: updated.movieEnabled,
         tvEnabled: updated.tvEnabled,
+        downloadsEnabled: updated.downloadsEnabled,
+        urlFormat: updated.urlFormat,
         baseUrl: updated.baseUrl,
         isCustomDomain: updated.isCustomDomain,
       },

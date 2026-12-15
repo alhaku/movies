@@ -85,6 +85,7 @@ function AdminVidSrcPage() {
   const [enabled, setEnabled] = useState(true);
   const [movieEnabled, setMovieEnabled] = useState(true);
   const [tvEnabled, setTvEnabled] = useState(true);
+  const [downloadsEnabled, setDownloadsEnabled] = useState(true);
   const [baseUrlInput, setBaseUrlInput] = useState("https://vidsrc.sh");
 
   // Live embed & Content Info tester
@@ -123,7 +124,9 @@ function AdminVidSrcPage() {
     setEnabled(cfg.enabled);
     setMovieEnabled(cfg.movieEnabled);
     setTvEnabled(cfg.tvEnabled);
+    setDownloadsEnabled(cfg.downloadsEnabled);
     setBaseUrlInput(cfg.baseUrl || "https://vidsrc.sh");
+    setTestFormat(cfg.urlFormat ?? "path");
   }, [dashboard.data?.config]);
 
   const saveMutation = useMutation({
@@ -133,6 +136,8 @@ function AdminVidSrcPage() {
           enabled,
           movieEnabled,
           tvEnabled,
+          downloadsEnabled,
+          urlFormat: testFormat,
           baseUrl: baseUrlInput.trim() || "https://vidsrc.sh",
         },
       }),
@@ -147,6 +152,28 @@ function AdminVidSrcPage() {
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to save VidSrc configuration.");
+    },
+  });
+
+  const saveUrlFormatMutation = useMutation({
+    mutationFn: (nextFormat: VidSrcUrlFormat) =>
+      saveConfig({
+        data: {
+          urlFormat: nextFormat,
+        },
+      }),
+    onSuccess: (updated) => {
+      setTestFormat(updated.urlFormat);
+      toast.success(
+        updated.urlFormat === "query"
+          ? "Saved default URL Format: Query (?imdb= / ?tmdb=)"
+          : "Saved default URL Format: Path (/embed/movie/id)",
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin-vidsrc-dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["vidsrc-config"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Failed to save URL format.");
     },
   });
 
@@ -483,6 +510,22 @@ function AdminVidSrcPage() {
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border/70 p-3.5">
+              <div>
+                <Label htmlFor="vidsrc-downloads-enabled" className="text-sm font-medium">
+                  Movie Downloads (Premium Only)
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Allow active premium subscribers to download VidSrc movies directly to their device.
+                </p>
+              </div>
+              <Switch
+                id="vidsrc-downloads-enabled"
+                checked={downloadsEnabled}
+                onCheckedChange={setDownloadsEnabled}
+              />
+            </div>
+
             <div className="space-y-2 rounded-lg border border-border/70 p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="vidsrc-base-url" className="text-sm font-medium">
@@ -520,6 +563,7 @@ function AdminVidSrcPage() {
               <ul className="mt-1.5 space-y-1 font-mono text-[11px]">
                 <li>GET /api/vidsrc/config</li>
                 <li>GET|POST /api/vidsrc/play?type=movie|tv&amp;id=...&amp;startAt=...&amp;ds_lang=en</li>
+                <li>GET|POST /api/vidsrc/download?id=...&amp;title=... (Premium MP4)</li>
                 <li>GET /api/vidsrc/info?type=movie|tv&amp;id=...</li>
                 <li>GET /api/vidsrc/latest?kind=movie|tv|episode&amp;page=1</li>
               </ul>
@@ -631,19 +675,39 @@ function AdminVidSrcPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>URL Format</Label>
-                <Select
-                  value={testFormat}
-                  onValueChange={(v) => setTestFormat(v as VidSrcUrlFormat)}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="path">Path (/embed/movie/id)</SelectItem>
-                    <SelectItem value="query">Query (?imdb= / ?tmdb=)</SelectItem>
-                  </SelectContent>
-                </Select>
+                <div className="flex items-center justify-between gap-2">
+                  <Label>URL Format</Label>
+                  <span className="text-[11px] text-muted-foreground">
+                    Saved: {(cfg?.urlFormat ?? "path") === "query" ? "Query" : "Path"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Select
+                    value={testFormat}
+                    onValueChange={(v) => setTestFormat(v as VidSrcUrlFormat)}
+                  >
+                    <SelectTrigger className="min-w-0 flex-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="path">Path (/embed/movie/id)</SelectItem>
+                      <SelectItem value="query">Query (?imdb= / ?tmdb=)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={testFormat !== (cfg?.urlFormat ?? "path") ? "default" : "outline"}
+                    disabled={saveUrlFormatMutation.isPending}
+                    onClick={() => saveUrlFormatMutation.mutate(testFormat)}
+                    data-testid="vidsrc-save-url-format-btn"
+                    title="Save selected URL format as the default VidSrc embed format"
+                    className="shrink-0"
+                  >
+                    <Save className="size-3.5" />
+                    {saveUrlFormatMutation.isPending ? "Saving…" : "Save"}
+                  </Button>
+                </div>
               </div>
             </div>
 

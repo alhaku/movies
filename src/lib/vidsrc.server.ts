@@ -84,6 +84,8 @@ export type VidSrcProviderConfig = {
   supportedContentTypes: VidSrcContentType[];
   movieEnabled: boolean;
   tvEnabled: boolean;
+  downloadsEnabled: boolean;
+  urlFormat: VidSrcUrlFormat;
   baseUrl: string;
   isCustomDomain: boolean;
   createdAt: string;
@@ -97,6 +99,8 @@ export type VidSrcPublicConfig = {
   supportedContentTypes: VidSrcContentType[];
   movieEnabled: boolean;
   tvEnabled: boolean;
+  downloadsEnabled: boolean;
+  urlFormat: VidSrcUrlFormat;
   allowedOrigin: string;
   isCustomDomain: boolean;
   supportsImdbId: boolean;
@@ -1244,6 +1248,15 @@ export async function fetchVidSrcIdList(
   }
 }
 
+function normalizeVidSrcUrlFormat(raw: unknown): VidSrcUrlFormat {
+  if (raw === "query" || raw === "aggregator") return "query";
+  return "path";
+}
+
+function urlFormatToDbDefaultMode(format: VidSrcUrlFormat): "standard" | "aggregator" {
+  return format === "query" ? "aggregator" : "standard";
+}
+
 function defaultVidSrcConfig(): VidSrcProviderConfig {
   const now = new Date().toISOString();
   const baseUrl = resolveSafeVidSrcBaseUrl();
@@ -1253,6 +1266,8 @@ function defaultVidSrcConfig(): VidSrcProviderConfig {
     supportedContentTypes: ["movie", "tv"],
     movieEnabled: true,
     tvEnabled: true,
+    downloadsEnabled: true,
+    urlFormat: "path",
     baseUrl,
     isCustomDomain: isCustomVidSrcDomain(baseUrl),
     createdAt: now,
@@ -1289,6 +1304,9 @@ function rowToConfig(row: Record<string, unknown>): VidSrcProviderConfig {
       ? VIDSRC_DEFAULT_BASE_URL
       : rawBaseUrl;
   const baseUrl = resolveSafeVidSrcBaseUrl(effectiveRawBase);
+  // Untouched legacy seed rows stored `downloads_enabled: false` before VidSrc downloads were enabled
+  const downloadsEnabled = !updatedBy ? true : row["downloads_enabled"] !== false;
+  const urlFormat = normalizeVidSrcUrlFormat(row["url_format"] ?? row["default_mode"]);
 
   return {
     providerName: "vidsrc",
@@ -1296,6 +1314,8 @@ function rowToConfig(row: Record<string, unknown>): VidSrcProviderConfig {
     supportedContentTypes,
     movieEnabled,
     tvEnabled,
+    downloadsEnabled,
+    urlFormat,
     baseUrl,
     isCustomDomain: isCustomVidSrcDomain(baseUrl),
     createdAt: typeof row["created_at"] === "string" ? row["created_at"] : now,
@@ -1332,6 +1352,8 @@ export function toPublicVidSrcConfig(cfg: VidSrcProviderConfig): VidSrcPublicCon
     supportedContentTypes: cfg.supportedContentTypes,
     movieEnabled: cfg.movieEnabled,
     tvEnabled: cfg.tvEnabled,
+    downloadsEnabled: cfg.downloadsEnabled,
+    urlFormat: cfg.urlFormat,
     allowedOrigin: cfg.baseUrl,
     isCustomDomain: cfg.isCustomDomain,
     supportsImdbId: true,
@@ -1396,11 +1418,11 @@ export async function getVidSrcConfig(options?: {
       {
         provider_name: VIDSRC_PROVIDER_NAME,
         enabled: seed.enabled,
-        default_mode: "standard",
+        default_mode: urlFormatToDbDefaultMode(seed.urlFormat),
         supported_content_types: seed.supportedContentTypes,
         movie_enabled: seed.movieEnabled,
         tv_enabled: seed.tvEnabled,
-        downloads_enabled: false,
+        downloads_enabled: seed.downloadsEnabled,
         base_url: seed.baseUrl,
         updated_at: seed.updatedAt,
       },
@@ -1422,6 +1444,8 @@ export async function updateVidSrcConfig(input: {
   enabled?: boolean | undefined;
   movieEnabled?: boolean | undefined;
   tvEnabled?: boolean | undefined;
+  downloadsEnabled?: boolean | undefined;
+  urlFormat?: VidSrcUrlFormat | undefined;
   baseUrl?: string | null | undefined;
   updatedBy: string;
 }): Promise<VidSrcProviderConfig> {
@@ -1433,6 +1457,14 @@ export async function updateVidSrcConfig(input: {
     typeof input.movieEnabled === "boolean" ? input.movieEnabled : current.movieEnabled;
   const nextTvEnabled =
     typeof input.tvEnabled === "boolean" ? input.tvEnabled : current.tvEnabled;
+  const nextDownloadsEnabled =
+    typeof input.downloadsEnabled === "boolean"
+      ? input.downloadsEnabled
+      : current.downloadsEnabled;
+  const nextUrlFormat: VidSrcUrlFormat =
+    input.urlFormat === "path" || input.urlFormat === "query"
+      ? input.urlFormat
+      : current.urlFormat;
 
   let nextBaseUrl = current.baseUrl;
   if (input.baseUrl !== undefined) {
@@ -1459,6 +1491,8 @@ export async function updateVidSrcConfig(input: {
     supportedContentTypes,
     movieEnabled: nextMovieEnabled,
     tvEnabled: nextTvEnabled,
+    downloadsEnabled: nextDownloadsEnabled,
+    urlFormat: nextUrlFormat,
     baseUrl: nextBaseUrl,
     isCustomDomain: isCustomVidSrcDomain(nextBaseUrl),
     createdAt: current.createdAt,
@@ -1471,11 +1505,11 @@ export async function updateVidSrcConfig(input: {
     const payload = {
       provider_name: VIDSRC_PROVIDER_NAME,
       enabled: nextConfig.enabled,
-      default_mode: "standard",
+      default_mode: urlFormatToDbDefaultMode(nextConfig.urlFormat),
       supported_content_types: nextConfig.supportedContentTypes,
       movie_enabled: nextConfig.movieEnabled,
       tv_enabled: nextConfig.tvEnabled,
-      downloads_enabled: false,
+      downloads_enabled: nextConfig.downloadsEnabled,
       base_url: nextConfig.baseUrl,
       updated_by: input.updatedBy,
       updated_at: nowIso,
@@ -1774,7 +1808,7 @@ export async function authorizeVidSrcPlayback(params: {
       id: resolvedId,
       season: resolvedSeason,
       episode: resolvedEpisode,
-      format: params.format,
+      format: params.format ?? config.urlFormat,
       autoplay: params.autoplay,
       autonext: params.autonext,
       startAt: params.startAt,

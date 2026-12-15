@@ -419,6 +419,8 @@ function VidSrcBrowsePage() {
             initialEpisode={activeItem.episode ?? 1}
             initialSeasonsCount={activeItem.seasonsCount}
             defaultDomain={config?.allowedOrigin}
+            defaultUrlFormat={config?.urlFormat ?? "path"}
+            downloadsEnabled={config?.downloadsEnabled !== false}
             onClose={() => setActiveItem(null)}
           />
         </div>

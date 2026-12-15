@@ -122,6 +122,27 @@ export async function handleVidSrcConfigRequest(request: Request): Promise<Respo
       );
     }
     if (
+      body["downloadsEnabled"] !== undefined &&
+      typeof body["downloadsEnabled"] !== "boolean"
+    ) {
+      return configJson(
+        { success: false, code: "VALIDATION_ERROR", error: "downloadsEnabled must be a boolean." },
+        400,
+        request,
+      );
+    }
+    if (
+      body["urlFormat"] !== undefined &&
+      body["urlFormat"] !== "path" &&
+      body["urlFormat"] !== "query"
+    ) {
+      return configJson(
+        { success: false, code: "VALIDATION_ERROR", error: "urlFormat must be 'path' or 'query'." },
+        400,
+        request,
+      );
+    }
+    if (
       body["baseUrl"] !== undefined &&
       body["baseUrl"] !== null &&
       typeof body["baseUrl"] !== "string"
@@ -139,6 +160,8 @@ export async function handleVidSrcConfigRequest(request: Request): Promise<Respo
         enabled: body["enabled"] as boolean | undefined,
         movieEnabled: body["movieEnabled"] as boolean | undefined,
         tvEnabled: body["tvEnabled"] as boolean | undefined,
+        downloadsEnabled: body["downloadsEnabled"] as boolean | undefined,
+        urlFormat: body["urlFormat"] as "path" | "query" | undefined,
         baseUrl: body["baseUrl"] as string | null | undefined,
         updatedBy: admin.userId,
       });
@@ -163,6 +186,8 @@ export async function handleVidSrcConfigRequest(request: Request): Promise<Respo
         enabled: updated.enabled,
         movieEnabled: updated.movieEnabled,
         tvEnabled: updated.tvEnabled,
+        downloadsEnabled: updated.downloadsEnabled,
+        urlFormat: updated.urlFormat,
         baseUrl: updated.baseUrl,
         isCustomDomain: updated.isCustomDomain,
       },
