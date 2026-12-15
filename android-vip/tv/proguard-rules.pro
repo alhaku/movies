@@ -1,0 +1,4 @@
+-keep class com.moviestream.vip.core.data.model.** { *; }
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-dontwarn okhttp3.**
+-dontwarn retrofit2.**

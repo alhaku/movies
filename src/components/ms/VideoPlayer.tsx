@@ -713,12 +713,36 @@ export function VideoPlayer({
       }
     };
 
-    // If a direct CDN URL stalls without returning metadata for 5s, advance deterministically
-    // to the next authorized CDN fallback URL (if available).
+    // Track whether the CDN is actively delivering bytes (e.g. downloading an EOF `moov` atom on a
+    // 1–3 GB non-faststart MP4). Fail over fast at 5s when ZERO bytes arrive (dead/blocked host),
+    // but allow a 14s grace window when bytes are actively streaming so we don't abort a healthy
+    // direct BunnyCDN download right before `loadedmetadata` and restart from scratch via the proxy.
+    let receivedProgress = false;
+    const markStartupProgress = () => {
+      receivedProgress = true;
+    };
+    v.addEventListener("progress", markStartupProgress);
+
     const nextFallbackIdx = fallbackIndex + 1;
     if (!activeAltAudioId && nextFallbackIdx < orderedFallbacks.length) {
       stallTimer.current = window.setTimeout(() => {
         if (!cancelled && video.current && video.current.readyState < 1) {
+          const activelyDownloading =
+            receivedProgress || video.current.buffered.length > 0;
+          if (activelyDownloading && !isHls) {
+            stallTimer.current = window.setTimeout(() => {
+              if (!cancelled && video.current && video.current.readyState < 1) {
+                reportPlaybackFailureToServer(
+                  activeSrc,
+                  "startup_timeout",
+                  "CDN took longer than 14 seconds to deliver video metadata; failing over to authorized backup source.",
+                );
+                setRetrying(true);
+                setFallbackIndex(nextFallbackIdx);
+              }
+            }, 9_000);
+            return;
+          }
           reportPlaybackFailureToServer(
             activeSrc,
             "startup_timeout",
@@ -923,6 +947,7 @@ export function VideoPlayer({
         window.clearTimeout(networkStallTimer.current);
         window.clearTimeout(persistentStallTimer.current);
         window.clearTimeout(longBufferingTimer.current);
+        v.removeEventListener("progress", markStartupProgress);
         if (localHls) localHls.destroy();
         if (hlsRef.current === localHls) hlsRef.current = null;
       };
@@ -942,6 +967,7 @@ export function VideoPlayer({
       window.clearTimeout(networkStallTimer.current);
       window.clearTimeout(persistentStallTimer.current);
       window.clearTimeout(longBufferingTimer.current);
+      v.removeEventListener("progress", markStartupProgress);
       v.removeEventListener("loadedmetadata", seek);
       v.removeAttribute("src");
       v.load();
@@ -1825,10 +1851,10 @@ export function VideoPlayer({
               void v.play().catch(() => {});
             }
           }, 3_500);
-          // If the MP4 Range socket stays wedged after 9s while online, reconnect cleanly from lastKnownTimeRef
+          // If the MP4 Range socket stays wedged after 9s while online (after first frame), reconnect cleanly
           persistentStallTimer.current = window.setTimeout(() => {
             const v = video.current;
-            if (!v || v.paused || v.readyState >= 3 || locked || hlsRef.current) return;
+            if (!hasFirstFrameRef.current || !v || v.paused || v.readyState >= 3 || locked || hlsRef.current) return;
             if (typeof navigator !== "undefined" && navigator.onLine === false) return;
             triggerRangeReconnect();
           }, 9_000);

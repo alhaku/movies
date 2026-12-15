@@ -1125,19 +1125,22 @@ function findHealthyAlternateMovieInIndexes(params: {
   };
 }
 
-/** Resolves a playable CDN URL for a movie or episode ID via SoftWatch backup (instant index/snapshot, dead-host rescue, then `/movie/:id/play`). */
-export async function resolveSoftwatchBackupPlayUrl(
+/**
+ * Synchronous 0ms lookup against the warm SoftWatch index and bundled local snapshot
+ * (including automatic alternate-copy rescue when an indexed host is known offline).
+ * Triggers a non-blocking background refresh when the live dashboard cache is cold or stale.
+ */
+export function lookupSoftwatchBackupStreamFast(
   contentId: string,
   validateUrl: (u: string) => boolean,
-  options?: { forceRefresh?: boolean },
-): Promise<{
+): {
   resolvedUrl: string;
-  quality?: string | null;
+  quality: string | null;
+  title: string | null;
   sourceEndpoint: string;
-} | null> {
+} | null {
   const cleanId = contentId.trim();
   if (!cleanId) return null;
-  const forceRefresh = Boolean(options?.forceRefresh);
 
   const findInIndex = (index: SoftwatchIndex | null) => {
     if (!index) return null;
@@ -1174,7 +1177,106 @@ export async function resolveSoftwatchBackupPlayUrl(
     return null;
   };
 
-  // 1. Instant 0–2ms lookup from warm index or local snapshot (never blocks on a 2–3s cold /dashboard fetch)
+  const indexHit = findInIndex(cachedIndex) ?? findInIndex(getLocalSnapshotIndex());
+  if (!indexHit) return null;
+
+  const shouldRefresh =
+    !cachedIndex || Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS;
+  if (shouldRefresh) {
+    void triggerLiveDashboardRefresh().catch(() => {});
+  }
+
+  if (!isKnownOfflineBackupMediaUrl(indexHit.resolvedUrl)) {
+    return {
+      resolvedUrl: indexHit.resolvedUrl,
+      quality: indexHit.quality,
+      title: indexHit.title,
+      sourceEndpoint: indexHit.sourceEndpoint,
+    };
+  }
+
+  if (indexHit.isMovie && indexHit.title) {
+    const altRescue = findHealthyAlternateMovieInIndexes({
+      excludeId: cleanId,
+      excludeUrl: indexHit.resolvedUrl,
+      title: indexHit.title,
+      vjName: indexHit.vjName,
+      validateUrl,
+    });
+    if (altRescue) {
+      return {
+        resolvedUrl: altRescue.resolvedUrl,
+        quality: altRescue.quality ?? indexHit.quality ?? "1080p",
+        title: indexHit.title,
+        sourceEndpoint: "/softwatch/alt-host-rescue",
+      };
+    }
+  }
+
+  return null;
+}
+
+/** Resolves a playable CDN URL for a movie or episode ID via SoftWatch backup (instant index/snapshot, dead-host rescue, then `/movie/:id/play`). */
+export async function resolveSoftwatchBackupPlayUrl(
+  contentId: string,
+  validateUrl: (u: string) => boolean,
+  options?: { forceRefresh?: boolean },
+): Promise<{
+  resolvedUrl: string;
+  quality?: string | null;
+  sourceEndpoint: string;
+} | null> {
+  const cleanId = contentId.trim();
+  if (!cleanId) return null;
+  const forceRefresh = Boolean(options?.forceRefresh);
+
+  if (!forceRefresh) {
+    const fastHit = lookupSoftwatchBackupStreamFast(cleanId, validateUrl);
+    if (fastHit) {
+      return {
+        resolvedUrl: fastHit.resolvedUrl,
+        quality: fastHit.quality,
+        sourceEndpoint: fastHit.sourceEndpoint,
+      };
+    }
+  }
+
+  const findInIndex = (index: SoftwatchIndex | null) => {
+    if (!index) return null;
+    const cachedMovie = index.moviesById.get(cleanId);
+    const cachedMovieUrl = normalizeBackupMediaUrl(
+      cachedMovie?.playingurl ?? cachedMovie?.videoUrl,
+      validateUrl,
+    );
+    if (cachedMovieUrl) {
+      return {
+        resolvedUrl: cachedMovieUrl,
+        quality: cachedMovie?.quality ?? "1080p",
+        sourceEndpoint: "/softwatch/dashboard",
+        title: cachedMovie?.title ?? null,
+        vjName: cachedMovie?.translator ?? null,
+        isMovie: true,
+      };
+    }
+    const cachedEp = index.episodeById.get(cleanId);
+    const cachedEpUrl = normalizeBackupMediaUrl(
+      cachedEp?.playingurl ?? cachedEp?.videoUrl,
+      validateUrl,
+    );
+    if (cachedEpUrl) {
+      return {
+        resolvedUrl: cachedEpUrl,
+        quality: cachedEp?.parentSeries.quality ?? "1080p",
+        sourceEndpoint: "/softwatch/dashboard",
+        title: cachedEp?.parentSeries.title ?? null,
+        vjName: cachedEp?.parentSeries.translator ?? null,
+        isMovie: false,
+      };
+    }
+    return null;
+  };
+
+  // 1. Instant lookup from warm index or local snapshot (used for offline-host or forceRefresh rescue)
   const indexHit = findInIndex(cachedIndex) ?? findInIndex(getLocalSnapshotIndex());
   const indexHitIsOffline = Boolean(indexHit && isKnownOfflineBackupMediaUrl(indexHit.resolvedUrl));
 

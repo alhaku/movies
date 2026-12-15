@@ -1,0 +1,1 @@
+-keep class com.moviestream.vip.core.data.model.** { *; }

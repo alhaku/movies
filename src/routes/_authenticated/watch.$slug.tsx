@@ -154,7 +154,8 @@ function WatchMovie() {
       }
     },
   });
-  const save = useSaveProgress(userId, { movieId: movie?.id });
+  const resolvedMovieUuid = movie?.id ?? (stream.data?.ok ? stream.data.movieId : undefined);
+  const save = useSaveProgress(userId, { movieId: resolvedMovieUuid });
 
   const handleSourceExpired = useCallback(() => {
     if (autoRefreshCountRef.current >= 2) return;
@@ -265,7 +266,7 @@ function WatchMovie() {
     );
   }
 
-  if ((!movie && isLoading) || stream.isLoading) {
+  if (stream.isLoading || (!movie && isLoading && !stream.data?.ok)) {
     return (
       <PlayerLoading
         backdrop={movie?.backdrop_url || movie?.poster_url}
@@ -276,8 +277,16 @@ function WatchMovie() {
       />
     );
   }
-  if (!movie) return <div className="p-20 text-center">Movie not found. <Link to="/" className="text-primary">Go home</Link></div>;
   const s = stream.data;
+  if (!movie && (!s || !s.ok)) {
+    return <div className="p-20 text-center">Movie not found. <Link to="/" className="text-primary">Go home</Link></div>;
+  }
+  const displayTitle =
+    movie?.title ??
+    (s?.ok && s.title ? s.title : slug.replace(/-mw-\d+$/i, "").replace(/-/g, " "));
+  const displaySlug = movie?.slug ?? slug;
+  const displaySubtitle = movie ? `${movie.release_year} · ${movie.age_rating}` : undefined;
+  const displayPoster = movie ? toCdnAssetUrl(movie.backdrop_url || movie.poster_url) : undefined;
   if (stream.error || !s) {
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
@@ -295,7 +304,7 @@ function WatchMovie() {
             {stream.isFetching ? "Retrying…" : "Try again"}
           </Button>
           <Button asChild variant="glass">
-            <Link to="/movie/$slug" params={{ slug: movie.slug }}>
+            <Link to="/movie/$slug" params={{ slug: displaySlug }}>
               Back to movie
             </Link>
           </Button>
@@ -310,9 +319,9 @@ function WatchMovie() {
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
     return (
       <Paywall
-        title={movie.title}
-        backdrop={movie.backdrop_url || movie.poster_url}
-        backTo={`/movie/${movie.slug}`}
+        title={displayTitle}
+        backdrop={movie?.backdrop_url || movie?.poster_url}
+        backTo={`/movie/${displaySlug}`}
         variant={s.reason === "promo-expired" ? "promo-expired" : "preview-ended"}
       />
     );
@@ -343,18 +352,22 @@ function WatchMovie() {
     s.ok && s.previewRemaining !== null
       ? {
           remaining: s.previewRemaining,
-          beat: (action: "start" | "tick" | "pause") => beat({ data: { movieId: movie.id, action } }),
+          beat: (action: "start" | "tick" | "pause") =>
+            beat({ data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action } }),
         }
       : rivePlaybackQuery.data?.success && rivePlaybackQuery.data.previewRemaining !== null
         ? {
             remaining: rivePlaybackQuery.data.previewRemaining,
-            beat: (action: "start" | "tick" | "pause") => beat({ data: { movieId: movie.id, action } }),
+            beat: (action: "start" | "tick" | "pause") =>
+              beat({ data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action } }),
           }
         : vidsrcPlaybackQuery.data?.success && vidsrcPlaybackQuery.data.previewRemaining !== null
           ? {
               remaining: vidsrcPlaybackQuery.data.previewRemaining,
               beat: (action: "start" | "tick" | "pause") =>
-                beat({ data: { movieId: movie.id, action } }),
+                beat({
+                  data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action },
+                }),
             }
           : undefined;
 
@@ -371,9 +384,9 @@ function WatchMovie() {
     if (riveData && !riveData.success && (riveData.code === "PREVIEW_USED" || riveData.code === "PROMO_EXPIRED")) {
       return (
         <Paywall
-          title={movie.title}
-          backdrop={movie.backdrop_url || movie.poster_url}
-          backTo={`/movie/${movie.slug}`}
+          title={displayTitle}
+          backdrop={movie?.backdrop_url || movie?.poster_url}
+          backTo={`/movie/${displaySlug}`}
           variant={riveData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
         />
       );
@@ -388,16 +401,16 @@ function WatchMovie() {
 
     return (
       <RiveStreamEmbedPlayer
-        key={`rive-${movie.id}-${effectiveRiveMode}`}
+        key={`rive-${displaySlug}-${effectiveRiveMode}`}
         embedUrl={riveData?.success ? riveData.embedUrl : null}
         allowedOrigin={riveConfigQuery.data?.allowedOrigin}
         modeLabel={modeLabel}
         isResolving={rivePlaybackQuery.isLoading || rivePlaybackQuery.isFetching}
         resolveError={riveData && !riveData.success ? riveData.error : null}
-        title={movie.title}
-        subtitle={`${movie.release_year} · ${movie.age_rating}`}
-        poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
-        backTo={`/movie/${movie.slug}`}
+        title={displayTitle}
+        subtitle={displaySubtitle}
+        poster={displayPoster}
+        backTo={`/movie/${displaySlug}`}
         headerActions={sourceSelectorNode}
         onFallbackToPrimary={s.ok ? () => setActiveSource("primary") : undefined}
         primaryLabel={primaryProviderLabel}
@@ -415,9 +428,9 @@ function WatchMovie() {
     ) {
       return (
         <Paywall
-          title={movie.title}
-          backdrop={movie.backdrop_url || movie.poster_url}
-          backTo={`/movie/${movie.slug}`}
+          title={displayTitle}
+          backdrop={movie?.backdrop_url || movie?.poster_url}
+          backTo={`/movie/${displaySlug}`}
           variant={vidsrcData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
         />
       );
@@ -425,7 +438,7 @@ function WatchMovie() {
 
     return (
       <RiveStreamEmbedPlayer
-        key={`vidsrc-${movie.id}`}
+        key={`vidsrc-${displaySlug}`}
         provider="vidsrc"
         embedUrl={vidsrcData?.success ? vidsrcData.embedUrl : null}
         allowedOrigin={vidsrcConfigQuery.data?.allowedOrigin}
@@ -433,10 +446,10 @@ function WatchMovie() {
         modeLabel="VidSrc"
         isResolving={vidsrcPlaybackQuery.isLoading || vidsrcPlaybackQuery.isFetching}
         resolveError={vidsrcData && !vidsrcData.success ? vidsrcData.error : null}
-        title={movie.title}
-        subtitle={`${movie.release_year} · ${movie.age_rating}`}
-        poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
-        backTo={`/movie/${movie.slug}`}
+        title={displayTitle}
+        subtitle={displaySubtitle}
+        poster={displayPoster}
+        backTo={`/movie/${displaySlug}`}
         headerActions={sourceSelectorNode}
         onFallbackToPrimary={s.ok ? () => setActiveSource("primary") : undefined}
         primaryLabel={primaryProviderLabel}
@@ -451,15 +464,15 @@ function WatchMovie() {
   if (s.embedUrl) {
     return (
       <BunnyStreamPlayer
-        key={movie.id}
+        key={displaySlug}
         embedUrl={s.embedUrl}
-        title={movie.title}
-        subtitle={`${movie.release_year} · ${movie.age_rating}`}
-        poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
+        title={displayTitle}
+        subtitle={displaySubtitle}
+        poster={displayPoster}
         startAt={s.resumePosition ?? 0}
         onProgress={save}
-        backTo={`/movie/${movie.slug}`}
-        downloadTarget={{ movieId: movie.id }}
+        backTo={`/movie/${displaySlug}`}
+        downloadTarget={resolvedMovieUuid ? { movieId: resolvedMovieUuid } : undefined}
         preview={previewConfig}
         headerActions={sourceSelectorNode}
       />
@@ -468,24 +481,24 @@ function WatchMovie() {
 
   return (
     <VideoPlayer
-      key={movie.id}
+      key={displaySlug}
       src={s.url}
       fallbackUrl={s.fallbackUrl}
       fallbackUrls={s.fallbackUrls}
-      movieId={movie.id}
+      movieId={resolvedMovieUuid}
       externalMovieId={s.externalMovieId}
       alternateAudioSources={s.alternateAudioSources}
-      title={movie.title}
-      subtitle={`${movie.release_year} · ${movie.age_rating}`}
-      poster={toCdnAssetUrl(movie.backdrop_url || movie.poster_url)}
+      title={displayTitle}
+      subtitle={displaySubtitle}
+      poster={displayPoster}
       startAt={pipResumeAt ?? s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
       onSourceExpired={handleSourceExpired}
-      backTo={`/movie/${movie.slug}`}
+      backTo={`/movie/${displaySlug}`}
       watchUrl={watchUrl}
-      downloadTarget={{ movieId: movie.id }}
+      downloadTarget={resolvedMovieUuid ? { movieId: resolvedMovieUuid } : undefined}
       preview={previewConfig}
       telemetryContext={telemetryContext}
       headerActions={sourceSelectorNode}

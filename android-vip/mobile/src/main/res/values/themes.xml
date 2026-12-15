@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MovieStreamVip" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#060609</item>
+        <item name="android:statusBarColor">#060609</item>
+        <item name="android:navigationBarColor">#060609</item>
+    </style>
+
+    <style name="Theme.MovieStreamVip.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#060609</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_vip_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.MovieStreamVip</item>
+    </style>
+</resources>

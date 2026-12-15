@@ -2057,12 +2057,12 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
   };
 }
 
-const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 256 * 1024; // 256 KB initial probe locates EOF moov atom fast without wasting 2 MB
+const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom 4x faster on slow links without wasting 256 KB
 const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
 
 /**
  * Bounds incoming browser `Range` headers for the Munowatch server proxy so open-ended
- * requests (`Range: bytes=0-` or missing `Range`) fetch only a fast 256 KB initial probe
+ * requests (`Range: bytes=0-` or missing `Range`) fetch only a fast 64 KB initial probe
  * (letting EOF-moov MP4s jump to the moov atom immediately) and 3.5 MB `206 Partial Content`
  * chunks for subsequent slices without hitting serverless payload limits.
  */
@@ -2318,6 +2318,54 @@ export async function resolveMunowatchPlayRecord(
 
   if (options.forceRefresh) {
     unavailableMovieIds.delete(cleanId);
+  }
+
+  // 0ms fast-path in backup-primary mode: resolve directly from SoftWatch's in-memory/snapshot
+  // index BEFORE awaiting an external L2 Upstash Redis round-trip (saves 150–650ms on cold start).
+  if (backupOnly && !options.forceRefresh) {
+    const { lookupSoftwatchBackupStreamFast } = await import("./softwatch-backup.server");
+    const fastHit = lookupSoftwatchBackupStreamFast(cleanId, isSafeMunowatchMediaUrl);
+    if (fastHit && !isStreamUrlExpiredOrExpiring(fastHit.resolvedUrl)) {
+      const nowMs = Date.now();
+      const { extractStreamUrlExpirationMs, seedCachedStreamLink } = await import(
+        "./stream-link-cache.server"
+      );
+      const { expiresAtMs } = extractStreamUrlExpirationMs(fastHit.resolvedUrl, { nowMs });
+      if (expiresAtMs > nowMs + 15_000) {
+        const format = detectStreamFormat(fastHit.resolvedUrl);
+        void seedCachedStreamLink({
+          movieId: cleanId,
+          resolvedUrl: fastHit.resolvedUrl,
+          quality: fastHit.quality,
+          format,
+          expiresAtMs,
+          sourceEndpoint: fastHit.sourceEndpoint,
+          validateUrl: isSafeMunowatchMediaUrl,
+          skipRedis: true,
+        }).catch(() => {});
+        return {
+          entry: {
+            movieId: cleanId,
+            resolvedUrl: fastHit.resolvedUrl,
+            format,
+            quality: fastHit.quality ?? "1080p",
+            fetchedAt: new Date(nowMs).toISOString(),
+            fetchedAtMs: nowMs,
+            expiresAt: new Date(expiresAtMs).toISOString(),
+            expiresAtMs,
+            status: "valid" as const,
+            sourceEndpoint: fastHit.sourceEndpoint,
+          },
+          cacheStatus: "hit-l1" as const,
+          resolutionMs: 0,
+          apiFetchMs: null,
+          upstreamStatus: null,
+          failureReason: null,
+          urlExpired: false,
+          attempts: 0,
+        };
+      }
+    }
   }
 
   let detailFallbackExhausted = false;

@@ -11,7 +11,6 @@ import {
   DownloadCloud,
   Film,
   Flame,
-  ListVideo,
   Loader2,
   Play,
   PlayCircle,
@@ -462,7 +461,7 @@ function VidSrcBrowsePage() {
           <>
             {/* Discovery Controls Panel: Media Type + Dynamic TMDB Categories + Genre Filter + Search */}
             <div className="mb-6 flex flex-col gap-3.5 rounded-xl border border-border/80 bg-surface/75 p-3.5 sm:p-4">
-              {/* Row 1: Media Type Switcher & Pagination */}
+              {/* Row 1: Media Type Switcher */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Media type">
                   {(
@@ -472,10 +471,7 @@ function VidSrcBrowsePage() {
                         ? [{ id: "movie" as const, label: "Movies", icon: Film }]
                         : []),
                       ...(config?.tvEnabled !== false
-                        ? [
-                            { id: "tv" as const, label: "TV Shows", icon: Tv },
-                            { id: "episode" as const, label: "Latest Episodes", icon: ListVideo },
-                          ]
+                        ? [{ id: "tv" as const, label: "TV Shows", icon: Tv }]
                         : []),
                     ] as const
                   ).map((item) => {
@@ -500,39 +496,6 @@ function VidSrcBrowsePage() {
                       </button>
                     );
                   })}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Page switcher when browsing feed */}
-                  {!debouncedQuery && (page > 1 || hasMorePages) && (
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={page <= 1 || catalogQuery.isFetching}
-                        onClick={() => setPage((p) => Math.max(1, p - 1))}
-                        className="h-8 px-2.5"
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        Prev
-                      </Button>
-                      <span className="px-2 font-medium tabular-nums text-muted-foreground">
-                        Page {page}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={!hasMorePages || catalogQuery.isFetching}
-                        onClick={() => setPage((p) => p + 1)}
-                        className="h-8 px-2.5"
-                      >
-                        Next
-                        <ChevronRight className="size-3.5" />
-                      </Button>
-                    </div>
-                  )}
                 </div>
               </div>
 

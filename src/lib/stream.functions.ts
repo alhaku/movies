@@ -50,6 +50,9 @@ export type StreamResult =
       videoQuality?: string | null;
       /** Non-sensitive backend link cache status for telemetry. */
       cacheStatus?: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | "bypass";
+      /** Resolved movie ID & title so the watch page can mount VideoPlayer immediately before movie details finish loading. */
+      movieId?: string;
+      title?: string;
     }
   | { ok: false; reason: "preview-used" | "promo-expired" | "not-found" | "provider-error"; message?: string };
 
@@ -164,10 +167,18 @@ export const warmStreamSource = createServerFn({ method: "POST" })
 
       let src: Database["public"]["Tables"]["media_sources"]["Row"] | null = null;
       let fallbackData: Record<string, unknown> | null = null;
+      const isLiveMovieSlugWarm = Boolean(
+        "movieId" in data &&
+          !HIDE_MUNOWATCH_CATALOG &&
+          data.movieSlug &&
+          /-mw-\d+$/i.test(data.movieSlug),
+      );
       if ("movieId" in data) {
-        const bundle = await loadCachedMovieStreamBundleById(data.movieId);
-        src = bundle.mediaSource;
-        fallbackData = bundle.movie as Record<string, unknown> | null;
+        if (!isLiveMovieSlugWarm) {
+          const bundle = await loadCachedMovieStreamBundleById(data.movieId);
+          src = bundle.mediaSource;
+          fallbackData = bundle.movie as Record<string, unknown> | null;
+        }
       } else {
         const bundle = await loadCachedEpisodeStreamBundle(data.episodeId);
         src = bundle.mediaSource;
@@ -549,7 +560,11 @@ export const getStream = createServerFn({ method: "POST" })
     let rawPreviewRemaining: number;
 
     if (resolvedMovieId) {
-      // Fast path: run live MunoWatch lookup in parallel with Supabase DB & per-user auth/resume checks
+      const isLiveSlugHint = Boolean(
+        !HIDE_MUNOWATCH_CATALOG && movieSlugFallback && /-mw-\d+$/i.test(movieSlugFallback),
+      );
+      // Fast path: run live MunoWatch/SoftWatch lookup in parallel with per-user auth/resume checks.
+      // For live `-mw-<id>` slugs, skip redundant Supabase movies/media_sources lookups (0ms vs 2 DB round-trips).
       const liveLookupPromise = !HIDE_MUNOWATCH_CATALOG
         ? import("./munowatch-live.server")
             .then(({ lookupLiveMunowatchStreamRef }) =>
@@ -560,16 +575,24 @@ export const getStream = createServerFn({ method: "POST" })
             )
             .catch(() => null)
         : Promise.resolve(null);
+      const historyPromise = Promise.race([
+        Promise.resolve(
+          supabaseAdmin
+            .from("watch_history")
+            .select("position_seconds, duration_seconds")
+            .eq("user_id", context.userId)
+            .eq("movie_id", resolvedMovieId)
+            .maybeSingle(),
+        ).catch(() => ({ data: null })),
+        new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
+      ]);
       const [acc, prev, bundle, histRes, liveHit] = await Promise.all([
         accessPromise,
         previewPromise,
-        loadCachedMovieStreamBundleById(resolvedMovieId, forceRefresh),
-        supabaseAdmin
-          .from("watch_history")
-          .select("position_seconds, duration_seconds")
-          .eq("user_id", context.userId)
-          .eq("movie_id", resolvedMovieId)
-          .maybeSingle(),
+        isLiveSlugHint
+          ? Promise.resolve({ movie: null, mediaSource: null })
+          : loadCachedMovieStreamBundleById(resolvedMovieId, forceRefresh),
+        historyPromise,
         liveLookupPromise,
       ]);
       verification = acc;
@@ -589,6 +612,11 @@ export const getStream = createServerFn({ method: "POST" })
           munowatch_id: liveHit.munowatchId,
           munowatch_series_code: null,
         };
+      }
+      if (!movieMeta && isLiveSlugHint) {
+        const dbFallback = await loadCachedMovieStreamBundleById(resolvedMovieId, forceRefresh);
+        movieMeta = (dbFallback.movie as SlimMovieMeta | null) ?? null;
+        srcRes = { data: dbFallback.mediaSource };
       }
       if (!movieMeta) {
         return { ok: false, reason: "not-found" };
@@ -657,12 +685,17 @@ export const getStream = createServerFn({ method: "POST" })
         accessPromise,
         previewPromise,
         loadCachedEpisodeStreamBundle(episodeId!, forceRefresh),
-        supabaseAdmin
-          .from("watch_history")
-          .select("position_seconds, duration_seconds")
-          .eq("user_id", context.userId)
-          .eq("episode_id", episodeId!)
-          .maybeSingle(),
+        Promise.race([
+          Promise.resolve(
+            supabaseAdmin
+              .from("watch_history")
+              .select("position_seconds, duration_seconds")
+              .eq("user_id", context.userId)
+              .eq("episode_id", episodeId!)
+              .maybeSingle(),
+          ).catch(() => ({ data: null })),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
+        ]),
         liveEpPromise,
       ]);
       verification = acc;
@@ -1561,6 +1594,8 @@ export const getStream = createServerFn({ method: "POST" })
       ...(videoFormat ? { videoFormat } : {}),
       ...(videoQuality !== undefined ? { videoQuality } : {}),
       ...(cacheStatus ? { cacheStatus } : {}),
+      ...(resolvedMovieId ? { movieId: resolvedMovieId } : {}),
+      ...(movieMeta?.title ? { title: movieMeta.title } : {}),
     };
   });
 

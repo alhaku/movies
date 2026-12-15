@@ -137,6 +137,7 @@ export type VidSrcUrlError = {
     | "PROVIDER_DISABLED"
     | "CONTENT_TYPE_DISABLED"
     | "UNAUTHORIZED"
+    | "PREMIUM_REQUIRED"
     | "PREVIEW_USED"
     | "PROMO_EXPIRED"
     | "NOT_FOUND";
@@ -1633,6 +1634,7 @@ export async function authorizeVidSrcPlayback(params: {
   seriesId?: string | undefined;
   episodeId?: string | undefined;
   allowAdminTest?: boolean;
+  requirePremium?: boolean;
 }): Promise<VidSrcAuthorizedPlaybackResult> {
   const type = normalizeVidSrcType(params.type);
   if (!type) {
@@ -1693,6 +1695,17 @@ export async function authorizeVidSrcPlayback(params: {
       provider: "vidsrc",
       code: "PROMO_EXPIRED",
       error: "Your promotional access has expired. Subscribe to continue watching on MovieStream.",
+      status: 403,
+      previewRemaining: 0,
+    };
+  }
+
+  if (params.requirePremium && !isPremium) {
+    return {
+      success: false,
+      provider: "vidsrc",
+      code: "PREMIUM_REQUIRED",
+      error: "An active MovieStream VIP premium subscription is required to stream movies.",
       status: 403,
       previewRemaining: 0,
     };

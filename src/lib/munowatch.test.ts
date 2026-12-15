@@ -128,9 +128,9 @@ describe("munowatch parsers & validators", () => {
     expect(isSafeMunowatchMediaUrl("https://user:pass@cdn.example.com/video.mp4")).toBe(false);
   });
 
-  it("bounds open-ended and oversized proxy Range headers to 256 KB initial probe and 3.5 MB chunks", () => {
-    expect(boundMunowatchProxyRange(null)).toBe(`bytes=0-${256 * 1024 - 1}`);
-    expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${256 * 1024 - 1}`);
+  it("bounds open-ended and oversized proxy Range headers to 64 KB initial probe and 3.5 MB chunks", () => {
+    expect(boundMunowatchProxyRange(null)).toBe(`bytes=0-${64 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${64 * 1024 - 1}`);
     expect(boundMunowatchProxyRange("bytes=1048576-")).toBe(
       `bytes=1048576-${1048576 + 3_670_016 - 1}`,
     );

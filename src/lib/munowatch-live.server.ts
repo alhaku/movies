@@ -22,6 +22,7 @@ import {
   fetchMunowatchSeries,
   isMunowatchPlaceholderTitle,
   isSafeMunowatchMediaUrl,
+  isSoftwatchBackupPrimaryMode,
   normalizeVjName,
   parseMunowatchDurationMinutes,
   sanitizeMunowatchImageUrl,
@@ -31,6 +32,10 @@ import {
   type MunowatchMovieDetail,
   type MunowatchSeriesEpisode,
 } from "./munowatch.server";
+import {
+  isKnownOfflineBackupMediaUrl,
+  lookupSoftwatchBackupStreamFast,
+} from "./softwatch-backup.server";
 
 export type LiveMunowatchEpisodeRow = {
   id: string;
@@ -1273,12 +1278,26 @@ export async function lookupLiveMunowatchStreamRef(target: {
     const idFromSlug = extractMunowatchIdFromSlug(k);
     if (idFromSlug) {
       const byNum = reg.byMovieId.get(idFromSlug);
+      let playingurl = byNum?.playingurl ?? null;
+      let resolvedTitle = byNum?.title ?? null;
+      if (
+        isSoftwatchBackupPrimaryMode() &&
+        (!playingurl || isKnownOfflineBackupMediaUrl(playingurl))
+      ) {
+        const fastBackup = lookupSoftwatchBackupStreamFast(idFromSlug, isSafeMunowatchMediaUrl);
+        if (fastBackup) {
+          playingurl = fastBackup.resolvedUrl;
+          if (!resolvedTitle && fastBackup.title) {
+            resolvedTitle = fastBackup.title;
+          }
+        }
+      }
       return {
         kind: "movie",
         munowatchId: idFromSlug,
-        title: byNum?.title ?? `Movie ${idFromSlug}`,
+        title: resolvedTitle ?? `Movie ${idFromSlug}`,
         slug: byNum?.slug ?? k,
-        playingurl: byNum?.playingurl ?? null,
+        playingurl,
       };
     }
   }
@@ -1287,12 +1306,15 @@ export async function lookupLiveMunowatchStreamRef(target: {
   if (target.movieId?.trim()) {
     const redisRef = await readCachedStreamRef(target.movieId.trim()).catch(() => null);
     if (redisRef?.kind === "movie") {
+      const fastBackup = isSoftwatchBackupPrimaryMode()
+        ? lookupSoftwatchBackupStreamFast(redisRef.munowatchId, isSafeMunowatchMediaUrl)
+        : null;
       return {
         kind: "movie",
         munowatchId: redisRef.munowatchId,
         title: redisRef.title,
         slug: redisRef.slug,
-        playingurl: null,
+        playingurl: fastBackup?.resolvedUrl ?? null,
       };
     }
   }

@@ -117,6 +117,9 @@ export async function handleVidSrcPlayRequest(request: Request): Promise<Respons
       seriesId: url.searchParams.get("seriesId") ?? undefined,
       episodeId: url.searchParams.get("episodeId") ?? undefined,
       adminTest: url.searchParams.get("adminTest") === "true",
+      requirePremium:
+        url.searchParams.get("requirePremium") === "true" ||
+        url.searchParams.get("vipOnly") === "true",
     };
   }
 
@@ -161,10 +164,19 @@ export async function handleVidSrcPlayRequest(request: Request): Promise<Respons
     seriesId: typeof rawParams["seriesId"] === "string" ? rawParams["seriesId"] : undefined,
     episodeId: typeof rawParams["episodeId"] === "string" ? rawParams["episodeId"] : undefined,
     allowAdminTest: rawParams["adminTest"] === true,
+    requirePremium:
+      rawParams["requirePremium"] === true ||
+      rawParams["requirePremium"] === "true" ||
+      rawParams["vipOnly"] === true ||
+      rawParams["vipOnly"] === "true",
   });
 
   if (!result.success) {
-    if (result.code === "PREVIEW_USED" || result.code === "PROMO_EXPIRED") {
+    if (
+      result.code === "PREMIUM_REQUIRED" ||
+      result.code === "PREVIEW_USED" ||
+      result.code === "PROMO_EXPIRED"
+    ) {
       logSecurityEvent({
         event: "video.entitlement_denied",
         severity: "info",

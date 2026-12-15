@@ -204,20 +204,28 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   }
   const payload = verified.payload;
 
-  try {
-    await assertProviderAccessForUserId(payload.userId, "translated", {
+  // Run provider access and subscription/preview entitlement checks concurrently so cold proxy
+  // requests do not pay two sequential Supabase round-trips before fetching the first video byte.
+  const [providerErr, entitlementAllowed] = await Promise.all([
+    assertProviderAccessForUserId(payload.userId, "translated", {
       requireChosen: true,
       request,
       contextLabel: "api.munowatch.play",
-    });
-  } catch (err) {
-    if (isProviderAccessDeniedError(err)) return buildProviderDeniedJsonResponse(err);
-    throw err;
+    })
+      .then(() => null)
+      .catch((err: unknown) => err),
+    payload.isFreePreview
+      ? verifyCachedFreePreviewAllowed(payload.userId)
+      : verifyCachedPaidEntitlement(payload.userId),
+  ]);
+
+  if (providerErr) {
+    if (isProviderAccessDeniedError(providerErr)) return buildProviderDeniedJsonResponse(providerErr);
+    throw providerErr;
   }
 
   if (payload.isFreePreview) {
-    const previewAllowed = await verifyCachedFreePreviewAllowed(payload.userId);
-    if (!previewAllowed) {
+    if (!entitlementAllowed) {
       logSecurityEvent({
         event: "video.entitlement_denied",
         severity: "info",
@@ -229,8 +237,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
       return jsonError("Free preview time has ended. Subscribe to continue watching.", 403);
     }
   } else {
-    const hasUnlimitedAccess = await verifyCachedPaidEntitlement(payload.userId);
-    if (!hasUnlimitedAccess) {
+    if (!entitlementAllowed) {
       logSecurityEvent({
         event: "video.entitlement_denied",
         severity: "warn",
