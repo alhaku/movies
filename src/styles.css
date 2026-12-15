@@ -254,6 +254,12 @@
     opacity 260ms ease-out;
 }
 
+a.ms-poster-card,
+button.ms-poster-card {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
 /* While pointer actively tilts the card, tighten transform transition for instant responsiveness */
 .ms-poster-card[data-tilting="true"] {
   will-change: transform;

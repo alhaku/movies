@@ -466,20 +466,42 @@ function MunowatchLivePage() {
                       key={`${s.seriesCode}-${s.slug}`}
                       className="flex items-center gap-3 rounded-xl border border-border bg-background p-3"
                     >
-                      <div className="size-16 shrink-0 overflow-hidden rounded-lg bg-surface">
-                        {s.image ? (
-                          <img
-                            src={toCdnAssetUrl(s.image)}
-                            alt={s.title}
-                            referrerPolicy="no-referrer"
-                            className="size-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex size-full items-center justify-center text-muted-foreground">
-                            <ListVideo className="size-5 opacity-40" />
-                          </div>
-                        )}
-                      </div>
+                      {s.localSlug ? (
+                        <Link
+                          to="/series/$slug"
+                          params={{ slug: s.localSlug }}
+                          aria-label={`Open ${s.title}`}
+                          className="group size-16 shrink-0 cursor-pointer overflow-hidden rounded-lg bg-surface outline-none ring-primary focus-visible:ring-2"
+                        >
+                          {s.image ? (
+                            <img
+                              src={toCdnAssetUrl(s.image)}
+                              alt={s.title}
+                              referrerPolicy="no-referrer"
+                              className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="flex size-full items-center justify-center text-muted-foreground">
+                              <ListVideo className="size-5 opacity-40" />
+                            </div>
+                          )}
+                        </Link>
+                      ) : (
+                        <div className="size-16 shrink-0 overflow-hidden rounded-lg bg-surface">
+                          {s.image ? (
+                            <img
+                              src={toCdnAssetUrl(s.image)}
+                              alt={s.title}
+                              referrerPolicy="no-referrer"
+                              className="size-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex size-full items-center justify-center text-muted-foreground">
+                              <ListVideo className="size-5 opacity-40" />
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-semibold text-foreground">{s.title}</p>
                         <p className="text-xs text-muted-foreground">
@@ -529,20 +551,42 @@ function MunowatchLivePage() {
                       key={m.id}
                       className="flex items-center gap-3 rounded-xl border border-border bg-background p-3"
                     >
-                      <div className="size-16 shrink-0 overflow-hidden rounded-lg bg-surface">
-                        {m.image ? (
-                          <img
-                            src={toCdnAssetUrl(m.image)}
-                            alt={m.title}
-                            referrerPolicy="no-referrer"
-                            className="size-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex size-full items-center justify-center text-muted-foreground">
-                            <Film className="size-5 opacity-40" />
-                          </div>
-                        )}
-                      </div>
+                      {m.localSlug ? (
+                        <Link
+                          to="/movie/$slug"
+                          params={{ slug: m.localSlug }}
+                          aria-label={`Open ${m.title}`}
+                          className="group size-16 shrink-0 cursor-pointer overflow-hidden rounded-lg bg-surface outline-none ring-primary focus-visible:ring-2"
+                        >
+                          {m.image ? (
+                            <img
+                              src={toCdnAssetUrl(m.image)}
+                              alt={m.title}
+                              referrerPolicy="no-referrer"
+                              className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="flex size-full items-center justify-center text-muted-foreground">
+                              <Film className="size-5 opacity-40" />
+                            </div>
+                          )}
+                        </Link>
+                      ) : (
+                        <div className="size-16 shrink-0 overflow-hidden rounded-lg bg-surface">
+                          {m.image ? (
+                            <img
+                              src={toCdnAssetUrl(m.image)}
+                              alt={m.title}
+                              referrerPolicy="no-referrer"
+                              className="size-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex size-full items-center justify-center text-muted-foreground">
+                              <Film className="size-5 opacity-40" />
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-semibold text-foreground">{m.title}</p>
                         <p className="text-xs text-muted-foreground">

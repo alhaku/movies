@@ -91,10 +91,23 @@ export const AxisHeroCarousel = memo(function AxisHeroCarousel({
           className="absolute inset-0 size-full object-cover object-center opacity-55"
         />
       )}
-      <div className="absolute inset-0 bg-gradient-to-r from-background via-background/75 to-background/20" />
-      <div className="absolute inset-0 bg-gradient-to-t from-background via-background/35 to-background/60" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background via-background/75 to-background/20" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-background via-background/35 to-background/60" />
+      <Link
+        to="/watch/title/$detailPath"
+        params={{ detailPath: active.detailPath }}
+        search={{
+          type: active.type === "tv" ? "tv" : "movie",
+          ...(active.type === "tv" ? { season: 1, episode: 1 } : {}),
+        }}
+        aria-label={`Open ${active.title}`}
+        onMouseEnter={warmHeroWatch}
+        onFocus={warmHeroWatch}
+        onClick={() => markPlayClickStart()}
+        className="absolute inset-0 z-[1] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+      />
 
-      <div className="relative mx-auto flex min-h-[62vh] max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:min-h-[70vh] md:px-8 lg:min-h-[76vh] lg:pb-16">
+      <div className="pointer-events-none relative z-10 mx-auto flex min-h-[62vh] max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:min-h-[70vh] md:px-8 lg:min-h-[76vh] lg:pb-16">
         <div className="max-w-2xl space-y-4">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
             <span className="inline-flex items-center gap-1 rounded bg-primary/20 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-primary">
@@ -134,7 +147,7 @@ export const AxisHeroCarousel = memo(function AxisHeroCarousel({
             </p>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 pt-1">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-3 pt-1">
             <Button asChild variant="hero" size="lg">
               <Link
                 to="/watch/title/$detailPath"
@@ -159,7 +172,7 @@ export const AxisHeroCarousel = memo(function AxisHeroCarousel({
         </div>
 
         {items.length > 1 && (
-          <div className="mt-6 flex items-center gap-2">
+          <div className="pointer-events-auto mt-6 flex items-center gap-2">
             {items.map((item, idx) => (
               <button
                 key={item.subjectId || item.detailPath}

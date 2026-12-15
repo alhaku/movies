@@ -169,7 +169,52 @@ function MovieDetails() {
           <div className="grid gap-6 sm:gap-8 md:grid-cols-[280px_1fr] lg:grid-cols-[300px_1fr]">
             <Poster3DShowcase
               className="mx-auto w-44 sm:w-56 md:w-full"
-              cardClassName="aspect-[2/3] w-full shadow-card"
+              cardClassName="aspect-[2/3] w-full cursor-pointer shadow-card outline-none ring-primary focus-visible:ring-2"
+              renderCard={({ className: cardClassName, tiltHandlers, children }) => (
+                <button
+                  type="button"
+                  aria-label={`Play ${movie.title}`}
+                  disabled={checkingKey === `movie:${movie.slug}`}
+                  onPointerEnter={(e) => {
+                    tiltHandlers.onPointerEnter(e);
+                    if (isAuthenticated) warmMovieStream(movie.id);
+                  }}
+                  onPointerMove={tiltHandlers.onPointerMove}
+                  onPointerLeave={tiltHandlers.onPointerLeave}
+                  onPointerDown={tiltHandlers.onPointerDown}
+                  onPointerUp={tiltHandlers.onPointerUp}
+                  onPointerCancel={tiltHandlers.onPointerCancel}
+                  onFocus={() => {
+                    if (isAuthenticated) warmMovieStream(movie.id);
+                  }}
+                  onTouchStart={() => {
+                    if (isAuthenticated) warmMovieStream(movie.id);
+                  }}
+                  onClick={() => {
+                    void openWatch({
+                      kind: "movie",
+                      movieId: movie.id,
+                      slug: movie.slug,
+                      title: movie.title,
+                    });
+                  }}
+                  className={cardClassName}
+                >
+                  {children}
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/25 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100"
+                  >
+                    <span className="flex size-14 items-center justify-center rounded-full bg-primary/95 text-primary-foreground shadow-lg shadow-black/50 transition-transform duration-200 group-hover:scale-105">
+                      {checkingKey === `movie:${movie.slug}` ? (
+                        <Loader2 className="size-6 animate-spin" />
+                      ) : (
+                        <Play className="ml-0.5 size-6 fill-current" />
+                      )}
+                    </span>
+                  </span>
+                </button>
+              )}
             >
               <img
                 key={`poster-${movie.id}`}

@@ -197,9 +197,32 @@ export const Hero = memo(function Hero({
           height={1088}
         />
       )}
-      <div className="absolute inset-0 bg-hero-x" />
-      <div className="absolute inset-0 bg-hero-y" />
-      <div className="relative mx-auto flex w-full max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:pb-20 sm:pt-28 md:px-8 md:pb-28">
+      <div className="pointer-events-none absolute inset-0 bg-hero-x" />
+      <div className="pointer-events-none absolute inset-0 bg-hero-y" />
+      <button
+        type="button"
+        aria-label={`Open ${activeMovie.title}`}
+        disabled={checkingKey === `movie:${activeMovie.slug}`}
+        onPointerEnter={() => {
+          rememberMoviePreview(activeMovie);
+          if (isAuthenticated) warmMovieStream(activeMovie.id);
+        }}
+        onTouchStart={() => {
+          rememberMoviePreview(activeMovie);
+          if (isAuthenticated) warmMovieStream(activeMovie.id);
+        }}
+        onClick={() => {
+          rememberMoviePreview(activeMovie);
+          void openWatch({
+            kind: "movie",
+            movieId: activeMovie.id,
+            slug: activeMovie.slug,
+            title: activeMovie.title,
+          });
+        }}
+        className="absolute inset-0 z-[1] cursor-pointer bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+      />
+      <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:pb-20 sm:pt-28 md:px-8 md:pb-28">
         <div key={activeMovie.id} className="max-w-xl animate-fade-up space-y-3 sm:space-y-4">
           <span className="inline-block rounded bg-primary/90 px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-primary-foreground">
             Featured
@@ -226,7 +249,7 @@ export const Hero = memo(function Hero({
           <p className="line-clamp-3 text-sm text-foreground/85 sm:line-clamp-4 sm:text-base md:text-lg">
             {activeMovie.description}
           </p>
-          <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3">
+          <div className="pointer-events-auto flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3">
             {(() => {
               const isCheckingThis = checkingKey === `movie:${activeMovie.slug}`;
               return (
@@ -290,7 +313,7 @@ export const Hero = memo(function Hero({
         </div>
 
         {slides.length > 1 && (
-          <div className="mt-6 flex items-center justify-between gap-4 sm:mt-8">
+          <div className="pointer-events-auto mt-6 flex items-center justify-between gap-4 sm:mt-8">
             <div className="flex items-center gap-2" role="tablist" aria-label="Featured slides">
               {slides.map((slide, idx) => {
                 const isActive = idx === safeIndex;

@@ -107,7 +107,7 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
   const isTv = mediaType === "tv";
 
   const cardClassName = cn(
-    "ms-poster-card group relative block aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted text-left outline-none ring-primary focus-visible:ring-2",
+    "ms-poster-card group relative block aspect-[2/3] w-full cursor-pointer overflow-hidden rounded-xl bg-muted text-left outline-none ring-primary focus-visible:ring-2",
     isActive && "ring-2 ring-primary",
     className,
   );
@@ -155,30 +155,30 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
 
       {/* Top-left badge: Rating for Movies (matching MovieCard), Series/Episode label for TV (matching SeriesCard) */}
       {topLeftOverride ? (
-        <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold text-foreground sm:left-2 sm:top-2 sm:text-xs">
+        <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold text-foreground sm:left-2 sm:top-2 sm:text-xs">
           {isTv ? <Tv className="size-3 text-primary" /> : <Film className="size-3 text-primary" />}
           <span>{topLeftOverride}</span>
         </div>
       ) : isTv ? (
-        <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold text-foreground sm:left-2 sm:top-2 sm:text-xs">
+        <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold text-foreground sm:left-2 sm:top-2 sm:text-xs">
           <Tv className="size-3 text-primary" />
           <span>Series</span>
         </div>
       ) : numericRating ? (
-        <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold text-foreground sm:left-2 sm:top-2 sm:text-xs">
+        <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold text-foreground sm:left-2 sm:top-2 sm:text-xs">
           <Star className="size-3 fill-gold text-gold" /> {numericRating.toFixed(1)}
         </div>
       ) : null}
 
       {/* Top-right badge (Active playing state, VJ tag, quality, or custom label) */}
       {(isActive || topRightBadge) && (
-        <div className="absolute right-1.5 top-1.5 max-w-[55%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
+        <div className="pointer-events-none absolute right-1.5 top-1.5 max-w-[55%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
           {isActive ? "Playing" : topRightBadge}
         </div>
       )}
 
       {/* Bottom title, metadata & smooth desktop hover reveal drawer (exact SoftWatch anatomy) */}
-      <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
         <h3 className="line-clamp-2 font-display text-lg leading-tight text-foreground sm:text-xl">
           {title}
         </h3>
@@ -261,6 +261,7 @@ export function Poster3DShowcase({
   maxRotateX = 5.5,
   maxRotateY = 7,
   maxParallax = 4,
+  renderCard,
 }: {
   children: ReactNode;
   className?: string | undefined;
@@ -268,25 +269,45 @@ export function Poster3DShowcase({
   maxRotateX?: number | undefined;
   maxRotateY?: number | undefined;
   maxParallax?: number | undefined;
+  /** Optional custom root card renderer (e.g. semantic button or Link) to make the entire poster interactive. */
+  renderCard?:
+    | ((props: {
+        className: string;
+        tiltHandlers: ReturnType<typeof usePosterTilt<HTMLElement>>;
+        children: ReactNode;
+      }) => ReactNode)
+    | undefined;
 }) {
-  const tiltHandlers = usePosterTilt<HTMLDivElement>({
+  const tiltHandlers = usePosterTilt<HTMLElement>({
     maxRotateX,
     maxRotateY,
     maxParallax,
   });
 
+  const resolvedCardClassName = cn(
+    "ms-poster-card group relative block overflow-hidden rounded-xl bg-muted",
+    cardClassName,
+  );
+  const inner = (
+    <>
+      {children}
+      <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
+    </>
+  );
+
   return (
     <div className={cn("ms-poster-stage", className)}>
-      <div
-        {...tiltHandlers}
-        className={cn(
-          "ms-poster-card group relative overflow-hidden rounded-xl bg-muted",
-          cardClassName,
-        )}
-      >
-        {children}
-        <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
-      </div>
+      {renderCard ? (
+        renderCard({
+          className: resolvedCardClassName,
+          tiltHandlers,
+          children: inner,
+        })
+      ) : (
+        <div {...tiltHandlers} className={resolvedCardClassName}>
+          {inner}
+        </div>
+      )}
     </div>
   );
 }

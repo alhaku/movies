@@ -122,7 +122,10 @@ export const SeriesCard = memo(function SeriesCard({
         ref={cardRef}
         to="/series/$slug"
         params={{ slug: series.slug }}
-        onPointerEnter={() => rememberSeriesPreview(series)}
+        onPointerEnter={(e) => {
+          rememberSeriesPreview(series);
+          tiltHandlers.onPointerEnter(e);
+        }}
         onPointerMove={tiltHandlers.onPointerMove}
         onPointerLeave={tiltHandlers.onPointerLeave}
         onPointerDown={(e) => {
@@ -132,7 +135,7 @@ export const SeriesCard = memo(function SeriesCard({
         onPointerUp={tiltHandlers.onPointerUp}
         onPointerCancel={tiltHandlers.onPointerCancel}
         onFocus={() => rememberSeriesPreview(series)}
-        className="ms-poster-card group relative block aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
+        className="ms-poster-card group relative block aspect-[2/3] w-full cursor-pointer overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
       >
         {isInView && !imgLoaded && src && <div aria-hidden className="absolute inset-0 shimmer" />}
         {isInView && src ? (
@@ -165,16 +168,16 @@ export const SeriesCard = memo(function SeriesCard({
         )}
         <div className="pointer-events-none absolute inset-0 bg-card-fade" />
         <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
-        <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
+        <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
           <Tv className="size-3 text-primary" />
           <span>Series</span>
         </div>
         {series.vj_name && (
-          <div className="absolute right-1.5 top-1.5 max-w-[52%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
+          <div className="pointer-events-none absolute right-1.5 top-1.5 max-w-[52%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
             VJ {series.vj_name}
           </div>
         )}
-        <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
           <h3 className="line-clamp-2 font-display text-lg leading-tight sm:text-xl">
             {series.title}
           </h3>

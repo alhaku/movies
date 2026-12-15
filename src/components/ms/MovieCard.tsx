@@ -153,8 +153,9 @@ export const MovieCard = memo(function MovieCard({
         ref={cardRef}
         to="/movie/$slug"
         params={{ slug: movie.slug }}
-        onPointerEnter={() => {
+        onPointerEnter={(e) => {
           rememberMoviePreview(movie);
+          tiltHandlers.onPointerEnter(e);
         }}
         onPointerMove={tiltHandlers.onPointerMove}
         onPointerLeave={tiltHandlers.onPointerLeave}
@@ -167,7 +168,7 @@ export const MovieCard = memo(function MovieCard({
         onFocus={() => {
           rememberMoviePreview(movie);
         }}
-        className="ms-poster-card group relative block aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
+        className="ms-poster-card group relative block aspect-[2/3] w-full cursor-pointer overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
       >
         {isInView && !imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
         {isInView && currentSrc ? (
@@ -200,15 +201,15 @@ export const MovieCard = memo(function MovieCard({
         )}
         <div className="pointer-events-none absolute inset-0 bg-card-fade" />
         <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
-        <div className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
+        <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
           <Star className="size-3 fill-gold text-gold" /> {movie.rating.toFixed(1)}
         </div>
         {movie.vj_name && (
-          <div className="absolute right-1.5 top-1.5 max-w-[55%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
+          <div className="pointer-events-none absolute right-1.5 top-1.5 max-w-[55%] truncate rounded-md bg-primary/90 px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground shadow sm:right-2 sm:top-2 sm:text-[11px]">
             VJ {movie.vj_name}
           </div>
         )}
-        <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2.5 sm:p-3">
           <h3 className="line-clamp-2 font-display text-lg leading-tight sm:text-xl">{movie.title}</h3>
           <p className="truncate text-[11px] text-muted-foreground sm:text-xs">
             {movie.release_year}
