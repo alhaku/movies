@@ -580,7 +580,8 @@ function Account() {
                         <img
                           src={toCdnAssetUrl(img)}
                           alt=""
-                          className="ms-poster-media size-full object-cover"
+                          draggable={false}
+                          className="ms-poster-media pointer-events-none size-full select-none object-cover"
                           loading="lazy"
                           referrerPolicy="no-referrer"
                           onError={(e) => {
@@ -588,7 +589,7 @@ function Account() {
                           }}
                         />
                       )}
-                      <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20"><div className="h-full bg-primary" style={{ width: `${pct}%` }} /></div>
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-foreground/20"><div className="h-full bg-primary" style={{ width: `${pct}%` }} /></div>
                     </Poster3DShowcase>
                     <p className="mt-2 font-semibold">{title}</p>
                     <p className="text-xs text-muted-foreground">{pct}% watched</p>
@@ -599,6 +600,7 @@ function Account() {
                     key={h.id}
                     to="/watch/$slug"
                     params={{ slug: m.slug }}
+                    draggable={false}
                     onPointerEnter={() => warmMovieStream(m.id)}
                     onFocus={() => warmMovieStream(m.id)}
                     onTouchStart={() => warmMovieStream(m.id)}
@@ -611,6 +613,7 @@ function Account() {
                     key={h.id}
                     to="/watch/episode/$id"
                     params={{ id: ep.id }}
+                    draggable={false}
                     onPointerEnter={() => warmEpisodeStream(ep.id)}
                     onFocus={() => warmEpisodeStream(ep.id)}
                     onTouchStart={() => warmEpisodeStream(ep.id)}

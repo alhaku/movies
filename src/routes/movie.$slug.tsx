@@ -158,10 +158,10 @@ function MovieDetails() {
               e.currentTarget.style.display = "none";
             }
           }}
-          className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]"
+          className="pointer-events-none absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]"
         />
-        <div className="absolute inset-0 bg-hero-x" />
-        <div className="absolute inset-0 bg-hero-y" />
+        <div className="pointer-events-none absolute inset-0 bg-hero-x" />
+        <div className="pointer-events-none absolute inset-0 bg-hero-y" />
         <div className="relative mx-auto max-w-[1600px] px-4 pb-10 pt-20 sm:pt-22 md:px-8 md:pb-12 md:pt-24">
           <div className="mb-3 sm:mb-4">
             <BackButton fallbackTo="/movies" />
@@ -173,6 +173,7 @@ function MovieDetails() {
               renderCard={({ className: cardClassName, tiltHandlers, children }) => (
                 <button
                   type="button"
+                  draggable={false}
                   aria-label={`Play ${movie.title}`}
                   disabled={checkingKey === `movie:${movie.slug}`}
                   onPointerEnter={(e) => {
@@ -222,6 +223,7 @@ function MovieDetails() {
                 srcSet={posterImg.srcSet}
                 sizes={posterImg.sizes}
                 alt={`${movie.title} poster`}
+                draggable={false}
                 loading="eager"
                 decoding="async"
                 fetchPriority="high"
@@ -232,7 +234,7 @@ function MovieDetails() {
                     : null;
                   applyCdnImageFallback(e.currentTarget, [coverFallback, movie.backdrop_url, posterFallback]);
                 }}
-                className="ms-poster-media size-full object-cover"
+                className="ms-poster-media pointer-events-none size-full select-none object-cover"
                 width={400}
                 height={600}
               />

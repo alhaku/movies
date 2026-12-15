@@ -66,6 +66,7 @@ function Tile({
       <Link
         to="/search"
         search={search}
+        draggable={false}
         {...tiltHandlers}
         className="ms-poster-card group relative block aspect-video w-full overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
       >
@@ -73,6 +74,7 @@ function Tile({
           <img
             src={toCdnAssetUrl(image)}
             alt=""
+            draggable={false}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
@@ -81,12 +83,12 @@ function Tile({
                 e.currentTarget.style.display = "none";
               }
             }}
-            className="ms-poster-media size-full object-cover opacity-65 transition-opacity duration-300 group-hover:opacity-85"
+            className="ms-poster-media pointer-events-none size-full select-none object-cover opacity-65 transition-opacity duration-300 group-hover:opacity-85"
           />
         )}
         <div className="pointer-events-none absolute inset-0 bg-card-fade" />
         <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
-        <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3 sm:p-4">
           <h3 className="truncate text-2xl leading-tight sm:text-3xl">{title}</h3>
           <p className="text-xs text-muted-foreground">
             {count.toLocaleString("en-US")} title{count === 1 ? "" : "s"}

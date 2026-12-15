@@ -153,6 +153,7 @@ export const MovieCard = memo(function MovieCard({
         ref={cardRef}
         to="/movie/$slug"
         params={{ slug: movie.slug }}
+        draggable={false}
         onPointerEnter={(e) => {
           rememberMoviePreview(movie);
           tiltHandlers.onPointerEnter(e);
@@ -170,7 +171,9 @@ export const MovieCard = memo(function MovieCard({
         }}
         className="ms-poster-card group relative block aspect-[2/3] w-full cursor-pointer overflow-hidden rounded-xl bg-muted outline-none ring-primary focus-visible:ring-2"
       >
-        {isInView && !imgLoaded && !allFailed && <div aria-hidden className="absolute inset-0 shimmer" />}
+        {isInView && !imgLoaded && !allFailed && (
+          <div aria-hidden className="pointer-events-none absolute inset-0 shimmer" />
+        )}
         {isInView && currentSrc ? (
           <img
             key={`${movie.id}-${sourceIndex}-${retryCount}`}
@@ -179,6 +182,7 @@ export const MovieCard = memo(function MovieCard({
             srcSet={responsiveImg?.srcSet}
             sizes={responsiveImg?.sizes}
             alt={movie.title}
+            draggable={false}
             loading={priority ? "eager" : "lazy"}
             decoding="async"
             fetchPriority={priority ? "high" : "auto"}
@@ -187,17 +191,17 @@ export const MovieCard = memo(function MovieCard({
             height={600}
             onLoad={() => setImgLoaded(true)}
             onError={handleError}
-            className="ms-poster-media relative size-full object-cover"
+            className="ms-poster-media pointer-events-none relative size-full select-none object-cover"
           />
         ) : allFailed || !currentSrc ? (
           <div
             aria-hidden
-            className="flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
+            className="pointer-events-none flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
           >
             <Film className="size-10" />
           </div>
         ) : (
-          <div aria-hidden className="size-full bg-muted/60" />
+          <div aria-hidden className="pointer-events-none size-full bg-muted/60" />
         )}
         <div className="pointer-events-none absolute inset-0 bg-card-fade" />
         <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />

@@ -145,11 +145,11 @@ function AxisTitleDetailPage() {
             src={details.cover}
             alt=""
             referrerPolicy="no-referrer"
-            className="absolute inset-0 size-full scale-105 object-cover opacity-40 blur-[3px]"
+            className="pointer-events-none absolute inset-0 size-full scale-105 object-cover opacity-40 blur-[3px]"
           />
         )}
-        <div className="absolute inset-0 bg-hero-x" />
-        <div className="absolute inset-0 bg-hero-y" />
+        <div className="pointer-events-none absolute inset-0 bg-hero-x" />
+        <div className="pointer-events-none absolute inset-0 bg-hero-y" />
 
         <div className="relative mx-auto max-w-[1600px] px-4 pb-10 pt-20 md:px-8 md:pb-12 md:pt-24">
           <div className="mb-4">
@@ -182,6 +182,7 @@ function AxisTitleDetailPage() {
                           title: details.title,
                         }}
                         aria-label={`Play ${details.title}`}
+                        draggable={false}
                         {...tiltHandlers}
                         className={cardClassName}
                       >
@@ -203,11 +204,12 @@ function AxisTitleDetailPage() {
                 <img
                   src={details.cover}
                   alt={details.title}
+                  draggable={false}
                   referrerPolicy="no-referrer"
-                  className="ms-poster-media size-full object-cover"
+                  className="ms-poster-media pointer-events-none size-full select-none object-cover"
                 />
               ) : (
-                <div className="flex size-full items-center justify-center text-muted-foreground">
+                <div className="pointer-events-none flex size-full items-center justify-center text-muted-foreground">
                   {isTv ? <Tv className="size-12 opacity-40" /> : <Film className="size-12 opacity-40" />}
                 </div>
               )}

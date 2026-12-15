@@ -325,7 +325,7 @@ function MunowatchLivePage() {
                   ctaLabel={isSeries ? "Watch Series" : "Watch Now"}
                   priority={idx < 6}
                   renderWrapper={({ className: cardClassName, tiltHandlers, children }) => (
-                    <Link {...target} {...tiltHandlers} className={cardClassName}>
+                    <Link {...target} draggable={false} {...tiltHandlers} className={cardClassName}>
                       {children}
                     </Link>
                   )}

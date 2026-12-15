@@ -159,10 +159,10 @@ function SeriesDetails() {
               e.currentTarget.style.display = "none";
             }
           }}
-          className="absolute inset-0 size-full object-cover opacity-50"
+          className="pointer-events-none absolute inset-0 size-full object-cover opacity-50"
         />
-        <div className="absolute inset-0 bg-hero-x" />
-        <div className="absolute inset-0 bg-hero-y" />
+        <div className="pointer-events-none absolute inset-0 bg-hero-x" />
+        <div className="pointer-events-none absolute inset-0 bg-hero-y" />
         <div className="relative mx-auto max-w-[1600px] space-y-3 px-4 pb-10 pt-20 sm:space-y-4 sm:pt-24 md:px-8 md:pb-12 md:pt-28">
           <div className="pb-1">
             <BackButton fallbackTo="/series" />
@@ -273,6 +273,7 @@ function SeriesDetails() {
                 <Link
                   to="/watch/episode/$id"
                   params={{ id: e.id }}
+                  draggable={false}
                   preload={isAuthenticated ? "intent" : false}
                   onPointerEnter={() => {
                     if (isAuthenticated) warmEpisodeStream(e.id);
@@ -305,17 +306,18 @@ function SeriesDetails() {
                     <img
                       src={toCdnAssetUrl(e.thumbnail_url || s.backdrop_url || s.poster_url)}
                       alt=""
+                      draggable={false}
                       loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"
                       onError={(ev) => {
                         applyCdnImageFallback(ev.currentTarget, [s.poster_url, s.backdrop_url]);
                       }}
-                      className="ms-poster-media size-full object-cover"
+                      className="ms-poster-media pointer-events-none size-full select-none object-cover"
                     />
-                    <Play className="absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
+                    <Play className="pointer-events-none absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
                     {pct > 0 && (
-                      <div className="absolute inset-x-0 bottom-0 h-1 bg-foreground/20">
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-foreground/20">
                         <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
                       </div>
                     )}

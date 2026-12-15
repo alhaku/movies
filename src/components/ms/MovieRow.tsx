@@ -69,7 +69,7 @@ export const MovieRow = memo(function MovieRow({
           type="button"
           onClick={() => scroll(-1)}
           aria-label={`Scroll ${title} left`}
-          className="absolute left-0 top-0 z-40 hidden h-full w-11 items-center justify-center bg-gradient-to-r from-background via-background/70 to-transparent opacity-0 transition-opacity hover:text-primary group-hover/row:opacity-100 focus-visible:opacity-100 md:flex"
+          className="pointer-events-none absolute left-0 top-0 z-40 hidden h-full w-11 items-center justify-center bg-gradient-to-r from-background via-background/70 to-transparent opacity-0 transition-opacity hover:text-primary group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 md:flex"
         >
           <ChevronLeft className="size-8" />
         </button>
@@ -99,7 +99,7 @@ export const MovieRow = memo(function MovieRow({
           type="button"
           onClick={() => scroll(1)}
           aria-label={`Scroll ${title} right`}
-          className="absolute right-0 top-0 z-40 hidden h-full w-11 items-center justify-center bg-gradient-to-l from-background via-background/70 to-transparent opacity-0 transition-opacity hover:text-primary group-hover/row:opacity-100 focus-visible:opacity-100 md:flex"
+          className="pointer-events-none absolute right-0 top-0 z-40 hidden h-full w-11 items-center justify-center bg-gradient-to-l from-background via-background/70 to-transparent opacity-0 transition-opacity hover:text-primary group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 md:flex"
         >
           <ChevronRight className="size-8" />
         </button>

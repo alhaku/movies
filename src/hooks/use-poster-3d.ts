@@ -220,9 +220,9 @@ export interface CoverflowCarouselOptions {
  * horizontal MovieStream poster carousels (`MovieRow`, `AxisSubjectRail`, etc.).
  *
  * Reads item geometry in a single batch and writes GPU-composited CSS custom
- * properties (`--p-cf-ry`, `--p-cf-tz`, `--p-cf-sc`, `--p-cf-op`) + `data-coverflow-focus`
+ * properties (`--p-cf-ry`, `--p-cf-sc`, `--p-cf-op`) + `data-coverflow-focus`
  * so active/center posters subtly rise in prominence while neighbouring posters angle
- * gently into depth without clipping or layout shifts.
+ * gently into depth without clipping, layout shifts, or Z-axis hit-test occlusion.
  */
 export function useCoverflowCarousel(
   scrollerRef: RefObject<HTMLElement | null>,
@@ -232,7 +232,6 @@ export function useCoverflowCarousel(
   const enabled = options?.enabled ?? true;
   const maxAngle = options?.maxAngle ?? 10.5;
   const minScale = options?.minScale ?? 0.94;
-  const maxDepth = options?.maxDepth ?? 34;
   const minOpacity = options?.minOpacity ?? 0.84;
 
   useEffect(() => {
@@ -256,7 +255,6 @@ export function useCoverflowCarousel(
         const card = item.querySelector<HTMLElement>(".ms-poster-card");
         if (!card) continue;
         card.style.removeProperty("--p-cf-ry");
-        card.style.removeProperty("--p-cf-tz");
         card.style.removeProperty("--p-cf-sc");
         card.style.removeProperty("--p-cf-op");
       }
@@ -277,7 +275,6 @@ export function useCoverflowCarousel(
       // Subtle mobile attenuation to keep touch scrolling ultra-clean on low-end phones
       const isCompact = scrollerWidth < 640;
       const effectiveAngle = isCompact ? maxAngle * 0.72 : maxAngle;
-      const effectiveDepth = isCompact ? maxDepth * 0.65 : maxDepth;
       const effectiveMinScale = isCompact ? Math.max(minScale, 0.955) : minScale;
 
       // Batch DOM reads first to avoid layout thrashing
@@ -336,12 +333,10 @@ export function useCoverflowCarousel(
         const curve = absNorm * absNorm;
 
         const angle = (-signedNorm * effectiveAngle * (0.35 + 0.65 * absNorm)).toFixed(2);
-        const depth = (-curve * effectiveDepth).toFixed(1);
         const scale = (1 - curve * (1 - effectiveMinScale)).toFixed(4);
         const opacity = (1 - curve * (1 - minOpacity)).toFixed(3);
 
         card.style.setProperty("--p-cf-ry", `${angle}deg`);
-        card.style.setProperty("--p-cf-tz", `${depth}px`);
         card.style.setProperty("--p-cf-sc", scale);
         card.style.setProperty("--p-cf-op", opacity);
 
@@ -412,5 +407,5 @@ export function useCoverflowCarousel(
       }
       resetAll();
     };
-  }, [enabled, itemCount, maxAngle, maxDepth, minOpacity, minScale, scrollerRef]);
+  }, [enabled, itemCount, maxAngle, minOpacity, minScale, scrollerRef]);
 }

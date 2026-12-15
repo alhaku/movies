@@ -236,6 +236,7 @@ export const AxisSubjectCard = memo(function AxisSubjectCard({
         <Link
           to="/title/$detailPath"
           params={{ detailPath: item.detailPath }}
+          draggable={false}
           {...tiltHandlers}
           className={cardClassName}
         >

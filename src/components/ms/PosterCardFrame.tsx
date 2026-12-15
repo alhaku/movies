@@ -114,12 +114,15 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
 
   const content = (
     <>
-      {showImage && !imgLoaded && <div aria-hidden className="absolute inset-0 shimmer" />}
+      {showImage && !imgLoaded && (
+        <div aria-hidden className="pointer-events-none absolute inset-0 shimmer" />
+      )}
       {showImage ? (
         <img
           ref={imgRef}
           src={activeSrc ?? ""}
           alt={title}
+          draggable={false}
           loading={priority ? "eager" : "lazy"}
           decoding="async"
           fetchPriority={priority ? "high" : "auto"}
@@ -136,12 +139,12 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
             setImgLoaded(true);
             onImageError?.();
           }}
-          className="ms-poster-media relative size-full object-cover"
+          className="ms-poster-media pointer-events-none relative size-full select-none object-cover"
         />
       ) : (
         <div
           aria-hidden
-          className="flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
+          className="pointer-events-none flex size-full flex-col items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50"
         >
           {isTv ? <Tv className="size-10" /> : <Film className="size-10" />}
         </div>
@@ -238,6 +241,7 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
       ) : (
         <button
           type="button"
+          draggable={false}
           onClick={onClick}
           data-poster-active={isActive ? "true" : undefined}
           {...tiltHandlers}

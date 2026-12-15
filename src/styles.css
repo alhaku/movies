@@ -198,10 +198,10 @@
 /* ============================================================================
  * Global 3D Perspective, Parallax & Coverflow Movie Poster System
  * GPU-composited (transform & opacity only) for 60fps across desktop & mobile.
+ * Uses inline perspective() with z=0 (no preserve-3d / negative translateZ)
+ * so poster links & buttons remain 100% clickable and tappable everywhere.
  * ============================================================================ */
 .ms-poster-stage {
-  perspective: 1100px;
-  transform-style: preserve-3d;
   position: relative;
   z-index: 1;
 }
@@ -225,22 +225,19 @@
   --p-px: 0px;
   --p-py: 0px;
   --p-cf-ry: 0deg;
-  --p-cf-tz: 0px;
   --p-cf-sc: 1;
   --p-cf-op: 1;
   --p-hover-sc: 1;
   --p-hover-ty: 0px;
-  --p-hover-tz: 0px;
   --p-img-sc: 1;
   --p-glare-x: 50%;
   --p-glare-y: 20%;
   --p-glare-o: 0;
 
   position: relative;
-  transform-style: preserve-3d;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  transform: translate3d(0, var(--p-hover-ty), calc(var(--p-cf-tz) + var(--p-hover-tz)))
+  transform-origin: center center;
+  transform: perspective(1100px)
+    translate3d(0, var(--p-hover-ty), 0)
     rotateY(calc(var(--p-cf-ry) + var(--p-ry)))
     rotateX(var(--p-rx))
     scale(calc(var(--p-cf-sc) * var(--p-hover-sc)));
@@ -258,6 +255,9 @@ a.ms-poster-card,
 button.ms-poster-card {
   cursor: pointer;
   touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* While pointer actively tilts the card, tighten transform transition for instant responsiveness */
@@ -289,43 +289,47 @@ button.ms-poster-card {
   .ms-poster-card:hover,
   .ms-poster-card:focus-visible {
     --p-cf-ry: 0deg !important;
-    --p-cf-tz: 0px !important;
     --p-cf-sc: 1 !important;
     --p-cf-op: 1 !important;
     --p-hover-sc: 1.055;
     --p-hover-ty: -6px;
-    --p-hover-tz: 24px;
     --p-img-sc: 1.075;
     box-shadow:
       0 24px 48px -14px oklch(0 0 0 / 92%),
       0 10px 24px -12px color-mix(in oklab, var(--primary) 34%, transparent),
       inset 0 0 0 1px oklch(1 0 0 / 16%);
   }
+
+  .ms-poster-card:hover:active {
+    --p-hover-sc: 1.03;
+    --p-hover-ty: -4px;
+    transition-duration: 90ms;
+  }
 }
 
 /* Keyboard focus accessibility on all devices */
 .ms-poster-card:focus-visible {
   --p-cf-ry: 0deg !important;
-  --p-cf-tz: 0px !important;
   --p-cf-sc: 1 !important;
   --p-cf-op: 1 !important;
 }
 
-/* Touch & press feedback (works on mobile & desktop without relying on hover) */
+/* Touch & press feedback (works on mobile & desktop without shifting out from under pointer) */
 .ms-poster-card:active,
 .ms-poster-card[data-touch-pressed="true"] {
-  --p-hover-sc: 0.97;
-  --p-hover-ty: 1px;
-  --p-hover-tz: 0px;
-  transition-duration: 120ms;
+  --p-hover-sc: 0.985;
+  --p-hover-ty: 0px;
+  transition-duration: 100ms;
 }
 
 /* Parallax artwork plane inside clipped poster frame */
 .ms-poster-media {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
   transform: translate3d(var(--p-px, 0px), var(--p-py, 0px), 0) scale(var(--p-img-sc, 1));
   transition: transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
 }
 
 .ms-poster-card[data-tilting="true"] .ms-poster-media {
@@ -359,10 +363,6 @@ button.ms-poster-card {
 
 /* Respect prefers-reduced-motion: disable 3D rotations, parallax, sheen & Coverflow motion */
 @media (prefers-reduced-motion: reduce) {
-  .ms-poster-stage {
-    perspective: none;
-    transform-style: flat;
-  }
   .ms-poster-card,
   .ms-poster-card:hover,
   .ms-poster-card:focus-visible,
