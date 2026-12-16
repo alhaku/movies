@@ -45,17 +45,17 @@ import { cn } from "@/lib/utils";
 export const Route = createFileRoute("/vidsrc")({
   head: () => ({
     meta: [
-      { title: "VidSrc Movies & TV — MovieStream" },
+      { title: "Cinema HD Movies & TV — MovieStream" },
       {
         name: "description",
         content:
-          "Browse Trending, Popular, Top Rated, and New Releases movies & TV shows with genre filters and instant VidSrc playback on MovieStream.",
+          "Browse Trending, Popular, Top Rated, and New Releases movies & TV shows with genre filters and instant playback on MovieStream.",
       },
-      { property: "og:title", content: "VidSrc Movies & TV — MovieStream" },
+      { property: "og:title", content: "Cinema HD Movies & TV — MovieStream" },
       {
         property: "og:description",
         content:
-          "Stream Trending, Popular, Top Rated, and New Release movies & TV series on MovieStream via VidSrc.",
+          "Stream Trending, Popular, Top Rated, and New Release movies & TV series directly on MovieStream.",
       },
     ],
   }),
@@ -279,7 +279,7 @@ function VidSrcBrowsePage() {
           <button
             type="button"
             onClick={() => setActiveItem(null)}
-            aria-label="Back to VidSrc catalog"
+            aria-label="Back to catalog"
             data-testid="vidsrc-watch-back-btn"
             className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-surface/90 px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:h-10 sm:px-3.5"
           >
@@ -313,7 +313,7 @@ function VidSrcBrowsePage() {
   return (
     <div className="pb-16">
       <PageHeader
-        title="VidSrc"
+        title="Cinema HD"
         subtitle="Explore Trending, Popular, Top Rated, and New Release movies & TV shows by genre with instant inline playback."
       />
 
@@ -322,10 +322,10 @@ function VidSrcBrowsePage() {
         {config && !config.enabled ? (
           <div className="mx-auto max-w-xl rounded-2xl border border-border bg-surface p-8 text-center">
             <PlayCircle className="mx-auto mb-3 size-10 text-muted-foreground" />
-            <h2 className="font-display text-2xl text-foreground">VidSrc Is Currently Paused</h2>
+            <h2 className="font-display text-2xl text-foreground">Cinema HD Is Currently Paused</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              The VidSrc playback provider is turned off right now. You can continue watching on
-              MovieStream&apos;s main Movies, Series, or RiveStream libraries.
+              This streaming section is paused right now. You can continue watching on
+              MovieStream&apos;s main Movies, Series, or Stream Hub libraries.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Button asChild variant="hero">
@@ -521,7 +521,7 @@ function VidSrcBrowsePage() {
                     <Button asChild variant="outline" size="sm">
                       <Link to="/admin/vidsrc">
                         <Settings className="mr-1.5 size-3.5" />
-                        VidSrc Settings
+                        Catalog Settings
                       </Link>
                     </Button>
                   </div>
@@ -564,7 +564,7 @@ function VidSrcBrowsePage() {
             {catalogQuery.isLoading && items.length === 0 ? (
               <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3">
                 <Loader2 className="size-8 animate-spin text-primary" />
-                <p className="text-sm text-muted-foreground">Loading TMDB &amp; VidSrc library…</p>
+                <p className="text-sm text-muted-foreground">Loading MovieStream library…</p>
               </div>
             ) : items.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface/60 px-6 py-16 text-center">
@@ -597,7 +597,7 @@ function VidSrcBrowsePage() {
                     <Button asChild variant="hero" size="sm">
                       <Link to="/admin/vidsrc">
                         <Settings className="mr-1.5 size-3.5" />
-                        Open VidSrc Admin
+                        Open Catalog Admin
                       </Link>
                     </Button>
                   )}

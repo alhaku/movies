@@ -29,16 +29,16 @@ type RiveStreamTabFilter = "all" | "movie" | "tv";
 export const Route = createFileRoute("/rivestream")({
   head: () => ({
     meta: [
-      { title: "RiveStream Movies & TV — MovieStream" },
+      { title: "Stream Hub Movies & TV — MovieStream" },
       {
         name: "description",
         content:
-          "Browse and stream movies and TV series with RiveStream Standard, Aggregator, and Torrent playback on MovieStream.",
+          "Browse and stream movies and TV series with multi-server playback on MovieStream.",
       },
-      { property: "og:title", content: "RiveStream Movies & TV — MovieStream" },
+      { property: "og:title", content: "Stream Hub Movies & TV — MovieStream" },
       {
         property: "og:description",
-        content: "Stream movies and TV series directly on MovieStream via RiveStream.",
+        content: "Stream movies and TV series directly on MovieStream.",
       },
     ],
   }),
@@ -50,9 +50,9 @@ const MODE_OPTIONS: Array<{
   label: string;
   hint: string;
 }> = [
-  { id: "standard", label: "Standard", hint: "Default multi-server embed" },
-  { id: "aggregator", label: "Aggregator", hint: "Aggregated sources" },
-  { id: "torrent", label: "Torrent", hint: "Torrent streams" },
+  { id: "standard", label: "Server 1", hint: "Default HD streaming server" },
+  { id: "aggregator", label: "Server 2", hint: "Multi-source streaming server" },
+  { id: "torrent", label: "Server 3", hint: "Alternative streaming server" },
 ];
 
 function RiveStreamTitleCard({
@@ -81,7 +81,7 @@ function RiveStreamTitleCard({
       metaText={primaryMeta}
       description={item.overview}
       secondaryMeta={item.genres.length > 0 ? item.genres.slice(0, 3).join(" · ") : null}
-      ctaLabel={`Watch (${mode})`}
+      ctaLabel="Watch Now"
       priority={priority}
       onClick={() => onPlay(item)}
     />
@@ -155,8 +155,8 @@ function RiveStreamBrowsePage() {
   return (
     <div className="pb-16">
       <PageHeader
-        title="RiveStream"
-        subtitle="Watch movies and TV shows directly through RiveStream Standard, Aggregator, or Torrent playback."
+        title="Stream Hub"
+        subtitle="Watch movies and TV shows directly in MovieStream with multi-server HD playback."
       />
 
       <div className="mx-auto max-w-[1600px] px-4 md:px-8">
@@ -165,11 +165,11 @@ function RiveStreamBrowsePage() {
           <div className="mx-auto max-w-xl rounded-2xl border border-border bg-surface p-8 text-center">
             <Radio className="mx-auto mb-3 size-10 text-muted-foreground" />
             <h2 className="font-display text-2xl text-foreground">
-              RiveStream Is Currently Paused
+              Stream Hub Is Currently Paused
             </h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              The RiveStream playback provider is turned off right now. You can continue watching
-              on MovieStream&apos;s main Movies and Series libraries.
+              This streaming section is paused right now. You can continue watching on
+              MovieStream&apos;s main Movies and Series libraries.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Button asChild variant="hero">
@@ -226,7 +226,7 @@ function RiveStreamBrowsePage() {
 
                 {/* Playback Mode Selector */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-1 text-xs font-medium text-muted-foreground">Mode:</span>
+                  <span className="mr-1 text-xs font-medium text-muted-foreground">Server:</span>
                   {MODE_OPTIONS.map((m) => {
                     const active = selectedMode === m.id;
                     return (
@@ -259,7 +259,7 @@ function RiveStreamBrowsePage() {
                   <Input
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="Search imported RiveStream movies and TV shows…"
+                    placeholder="Search Stream Hub movies and TV shows…"
                     className="pl-9 pr-9"
                   />
                   {searchInput && (
@@ -291,8 +291,8 @@ function RiveStreamBrowsePage() {
             <div className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
               <span>
                 {catalogQuery.isLoading && items.length === 0
-                  ? "Loading imported RiveStream titles…"
-                  : `${counts.all} imported title${counts.all === 1 ? "" : "s"} ready to play · Mode: ${selectedMode}`}
+                  ? "Loading MovieStream titles…"
+                  : `${counts.all} title${counts.all === 1 ? "" : "s"} ready to play`}
               </span>
               {catalogQuery.isFetching && items.length > 0 && (
                 <span className="inline-flex items-center gap-1.5 text-primary">
@@ -305,15 +305,15 @@ function RiveStreamBrowsePage() {
             {catalogQuery.isLoading && items.length === 0 ? (
               <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3">
                 <Loader2 className="size-8 animate-spin text-primary" />
-                <p className="text-sm text-muted-foreground">Loading RiveStream library…</p>
+                <p className="text-sm text-muted-foreground">Loading MovieStream library…</p>
               </div>
             ) : items.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface/60 px-6 py-16 text-center">
                 <Clapperboard className="mb-3 size-10 text-muted-foreground/50" />
                 <p className="text-sm font-medium text-foreground">
                   {searchInput
-                    ? "No imported RiveStream titles match your search."
-                    : "No imported RiveStream movies or TV shows are ready yet."}
+                    ? "No titles match your search."
+                    : "No movies or TV shows are ready yet."}
                 </p>
                 <p className="mt-1 max-w-md text-xs text-muted-foreground">
                   {searchInput

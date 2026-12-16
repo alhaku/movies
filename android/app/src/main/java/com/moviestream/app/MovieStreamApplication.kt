@@ -19,28 +19,32 @@ class MovieStreamApplication : Application(), ImageLoaderFactory {
     }
 
     /**
-     * Global Coil ImageLoader configured with a 25% RAM memory cache, 120 MB disk cache,
-     * and the shared public image OkHttpClient so Bunny CDN-backed posters and backdrops
-     * load fast, honor CDN Cache-Control / ETag headers, and survive app restarts.
+     * Global Coil ImageLoader tuned for both Android phones/tablets and memory-constrained
+     * Android TV devices so posters and backdrops load rapidly without OOM pressure.
      */
     override fun newImageLoader(): ImageLoader {
+        val lowRamOrTv = com.moviestream.app.ui.tv.isLowRamOrTvDevice(this)
+        val ramPercent = if (lowRamOrTv) 0.18 else 0.25
+        val diskBytes = if (lowRamOrTv) 80L * 1024 * 1024 else 120L * 1024 * 1024
+
         return ImageLoader.Builder(this)
             .okHttpClient { container.apiClient.imageOkHttpClient }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(ramPercent)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_image_cache"))
-                    .maxSizeBytes(120L * 1024 * 1024)
+                    .maxSizeBytes(diskBytes)
                     .build()
             }
+            .allowRgb565(lowRamOrTv)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .respectCacheHeaders(true)
-            .crossfade(220)
+            .crossfade(if (lowRamOrTv) 150 else 220)
             .build()
     }
 }

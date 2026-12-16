@@ -559,7 +559,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
     resolveError ||
     iframeError ||
     (!isResolving && !embedUrl
-      ? "Unable to load this VidSrc title right now. Please tap Retry or choose another title."
+      ? "Unable to load this title right now. Please tap Retry or choose another title."
       : null);
 
   const effectiveFullscreen = isFullscreen || pseudoFullscreen;
@@ -582,7 +582,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
           <button
             type="button"
             onClick={handleBack}
-            aria-label="Back to VidSrc"
+            aria-label="Back to catalog"
             className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20 sm:size-10"
           >
             <ArrowLeft className="size-5" />
@@ -694,8 +694,8 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
         >
           <span className="flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0 text-amber-400" />
-            This preview pane wraps the app in an outer sandboxed iframe, which VidSrc blocks. Open
-            MovieStream directly in a full browser tab to play.
+            This preview pane wraps the app in an outer sandboxed iframe, which blocks playback.
+            Open MovieStream directly in a full browser tab to play.
           </span>
           <a
             href={typeof window !== "undefined" ? window.location.href : "/vidsrc"}
@@ -734,7 +734,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
               }}
               onError={() => {
                 setIframeLoading(false);
-                setIframeError("Could not load the VidSrc player. Please tap Retry.");
+                setIframeError("Could not load the MovieStream player. Please tap Retry.");
               }}
               className="absolute inset-0 block h-full w-full border-0 bg-black"
             />
@@ -760,7 +760,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                     category: "clickShield",
                     method: "click-shield",
                     target: "Protected video click (kept inside MovieStream)",
-                    rule: "VidSrc Click-Shield",
+                    rule: "MovieStream Click-Shield",
                   });
                 }}
                 onDoubleClick={(e) => {
@@ -774,8 +774,8 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                   recordAdShieldBlock({
                     category: "clickShield",
                     method: "auxclick",
-                    target: "Blocked middle-click new tab over VidSrc player",
-                    rule: "VidSrc Click-Shield",
+                    target: "Blocked middle-click new tab over video player",
+                    rule: "MovieStream Click-Shield",
                   });
                 }}
                 onContextMenu={(e) => {
@@ -784,8 +784,8 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                   recordAdShieldBlock({
                     category: "clickShield",
                     method: "contextmenu",
-                    target: "Blocked context-menu trap over VidSrc player",
-                    rule: "VidSrc Click-Shield",
+                    target: "Blocked context-menu trap over video player",
+                    rule: "MovieStream Click-Shield",
                   });
                 }}
                 className={cn(
@@ -809,7 +809,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                           category: "clickShield",
                           method: "click-shield",
                           target: "Protected play click (kept inside MovieStream)",
-                          rule: "VidSrc Click-Shield",
+                          rule: "MovieStream Click-Shield",
                         });
                       }}
                       className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
@@ -842,7 +842,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
             <div className="relative z-10 flex flex-col items-center gap-3">
               <div className="size-11 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
               <p className="text-sm font-medium text-white/90">
-                {isResolving ? "Preparing VidSrc player…" : "Loading VidSrc stream…"}
+                {isResolving ? "Preparing MovieStream player…" : "Loading video stream…"}
               </p>
             </div>
           </div>
@@ -884,7 +884,7 @@ export const VidSrcPlayer: React.FC<VidSrcPlayerProps> = ({
                   onClick={handleBack}
                   className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 text-sm font-medium text-white transition hover:bg-white/10"
                 >
-                  Back to VidSrc
+                  Back to Catalog
                 </button>
               </div>
             </div>

@@ -801,7 +801,7 @@ export async function authorizeRiveStreamPlayback(params: {
       success: false,
       provider: "rivestream",
       code: "PROVIDER_DISABLED",
-      error: "RiveStream playback provider is currently disabled.",
+      error: "This streaming server is currently paused.",
       status: 503,
     };
   }
@@ -812,7 +812,7 @@ export async function authorizeRiveStreamPlayback(params: {
         success: false,
         provider: "rivestream",
         code: "CONTENT_TYPE_DISABLED",
-        error: "RiveStream movie playback is currently disabled.",
+        error: "Movie playback on this server is currently paused.",
         status: 403,
       };
     }
@@ -821,7 +821,7 @@ export async function authorizeRiveStreamPlayback(params: {
         success: false,
         provider: "rivestream",
         code: "CONTENT_TYPE_DISABLED",
-        error: "RiveStream TV show playback is currently disabled.",
+        error: "TV show playback on this server is currently paused.",
         status: 403,
       };
     }

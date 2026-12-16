@@ -2,14 +2,29 @@ import { createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { lazy, memo, Suspense, useCallback, useMemo, useState } from "react";
-import { Pencil, Plus, Star, Trash2 } from "lucide-react";
+import {
+  CheckSquare,
+  Database,
+  Eye,
+  EyeOff,
+  Film,
+  Globe,
+  Pencil,
+  Plus,
+  Star,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
+  bulkSetDbMoviesPublishedFn,
   deleteAdminMovieFn,
+  getAdminLiveMoviesFn,
   getAdminMoviesFn,
   purgeAllCatalogMoviesAndSeriesFn,
   saveAdminMovieFn,
+  setExternalMoviesPublishedFn,
   toggleAdminMovieFlagFn,
+  type AdminLiveCatalogMovieRow,
 } from "@/lib/admin.functions";
 import { categoriesQuery, genresQuery, invalidateCatalogClientAndServer } from "@/lib/catalog";
 import { slugify } from "@/lib/admin-upload";
@@ -39,6 +54,7 @@ import {
 import { Spinner } from "@/components/ms/PageHeader";
 import { AdminPagination } from "@/components/ms/admin/AdminPagination";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { cn } from "@/lib/utils";
 
 const LazyBulkImport = lazy(() =>
   import("@/components/ms/admin/BulkImport").then((m) => ({ default: m.BulkImport })),
@@ -53,6 +69,7 @@ const LazyVideoFields = lazy(() =>
 export const Route = createFileRoute("/_authenticated/admin/movies")({ component: AdminMovies });
 
 type AdminMovieRow = Awaited<ReturnType<typeof getAdminMoviesFn>>["items"][number];
+type CatalogTab = "live" | "axis" | "database";
 
 type Form = {
   id?: string;
@@ -129,6 +146,8 @@ function getProviderLabel(m: AdminMovieRow): { label: string; tone: string } {
 const MovieTableRow = memo(function MovieTableRow({
   m,
   genreNames,
+  selected,
+  onToggleSelect,
   onTogglePublished,
   onToggleFeatured,
   onEdit,
@@ -136,6 +155,8 @@ const MovieTableRow = memo(function MovieTableRow({
 }: {
   m: AdminMovieRow;
   genreNames: string;
+  selected: boolean;
+  onToggleSelect: (id: string) => void;
   onTogglePublished: (m: AdminMovieRow) => void;
   onToggleFeatured: (m: AdminMovieRow) => void;
   onEdit: (m: AdminMovieRow) => void;
@@ -143,7 +164,14 @@ const MovieTableRow = memo(function MovieTableRow({
 }) {
   const providerBadge = getProviderLabel(m);
   return (
-    <tr className="border-t border-border">
+    <tr className={cn("border-t border-border", !m.published && "bg-destructive/5")}>
+      <td className="w-10 p-3">
+        <Checkbox
+          checked={selected}
+          onCheckedChange={() => onToggleSelect(m.id)}
+          aria-label={`Select ${m.title}`}
+        />
+      </td>
       <td className="p-3">
         <div className="flex items-center gap-3">
           {m.poster_url ? (
@@ -154,12 +182,16 @@ const MovieTableRow = memo(function MovieTableRow({
               height={48}
               loading="lazy"
               decoding="async"
+              referrerPolicy="no-referrer"
               className="h-12 w-8 shrink-0 rounded bg-muted object-cover"
             />
           ) : (
             <div className="h-12 w-8 shrink-0 rounded bg-muted" />
           )}
-          <span className="font-semibold">{m.title}</span>
+          <div className="min-w-0">
+            <div className="truncate font-semibold">{m.title}</div>
+            <div className="truncate text-xs text-muted-foreground">{m.slug}</div>
+          </div>
         </div>
       </td>
       <td className="p-3">
@@ -176,8 +208,8 @@ const MovieTableRow = memo(function MovieTableRow({
             onCheckedChange={() => onTogglePublished(m)}
             aria-label={`Publish ${m.title}`}
           />
-          <span className={m.published ? "text-foreground" : "text-warning"}>
-            {m.published ? "Published" : "Draft"}
+          <span className={m.published ? "text-foreground" : "font-medium text-destructive"}>
+            {m.published ? "Published" : "Unpublished"}
           </span>
         </label>
       </td>
@@ -192,11 +224,145 @@ const MovieTableRow = memo(function MovieTableRow({
         </button>
       </td>
       <td className="p-3 whitespace-nowrap text-right">
-        <Button size="icon" variant="ghost" onClick={() => onEdit(m)} aria-label="Edit">
-          <Pencil />
-        </Button>
-        <Button size="icon" variant="ghost" onClick={() => onDelete(m)} aria-label="Delete">
-          <Trash2 className="text-destructive" />
+        <div className="inline-flex items-center gap-1">
+          <Button
+            size="sm"
+            variant={m.published ? "outline" : "secondary"}
+            onClick={() => onTogglePublished(m)}
+            className={
+              m.published
+                ? "h-8 border-destructive/30 px-2.5 text-xs text-destructive hover:bg-destructive/15 hover:text-destructive"
+                : "h-8 px-2.5 text-xs"
+            }
+          >
+            {m.published ? (
+              <>
+                <EyeOff className="mr-1 size-3.5" /> Unpublish
+              </>
+            ) : (
+              <>
+                <Eye className="mr-1 size-3.5" /> Republish
+              </>
+            )}
+          </Button>
+          <Button size="icon" variant="ghost" onClick={() => onEdit(m)} aria-label="Edit">
+            <Pencil />
+          </Button>
+          <Button size="icon" variant="ghost" onClick={() => onDelete(m)} aria-label="Delete">
+            <Trash2 className="text-destructive" />
+          </Button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+const LiveMovieTableRow = memo(function LiveMovieTableRow({
+  m,
+  selected,
+  isPending,
+  onToggleSelect,
+  onTogglePublished,
+}: {
+  m: AdminLiveCatalogMovieRow;
+  selected: boolean;
+  isPending: boolean;
+  onToggleSelect: (key: string) => void;
+  onTogglePublished: (m: AdminLiveCatalogMovieRow) => void;
+}) {
+  return (
+    <tr className={cn("border-t border-border", !m.published && "bg-destructive/5")}>
+      <td className="w-10 p-3">
+        <Checkbox
+          checked={selected}
+          onCheckedChange={() => onToggleSelect(m.itemKey)}
+          aria-label={`Select ${m.title}`}
+        />
+      </td>
+      <td className="p-3">
+        <div className="flex items-center gap-3">
+          {m.posterUrl ? (
+            <img
+              src={m.posterUrl}
+              alt=""
+              width={32}
+              height={48}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className="h-12 w-8 shrink-0 rounded bg-muted object-cover"
+            />
+          ) : (
+            <div className="flex h-12 w-8 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
+              <Film className="size-4" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="truncate font-semibold">{m.title}</div>
+            <div className="truncate text-xs text-muted-foreground">
+              {m.slug || m.detailPath || m.munowatchId || m.itemKey}
+            </div>
+            {!m.published && m.unpublishedReason && (
+              <div className="mt-0.5 truncate text-xs text-destructive/80">
+                Reason: {m.unpublishedReason}
+              </div>
+            )}
+          </div>
+        </div>
+      </td>
+      <td className="p-3">
+        <span
+          className={cn(
+            "inline-flex rounded-md border px-2 py-0.5 text-xs font-medium",
+            m.source === "live"
+              ? "border-primary/40 bg-primary/15 text-primary"
+              : "border-sky-500/40 bg-sky-500/15 text-sky-300",
+          )}
+        >
+          {m.source === "live" ? "Live Translated" : "Non-Translated"}
+        </span>
+      </td>
+      <td className="p-3 text-muted-foreground">
+        {m.vjName ? (m.source === "live" ? `VJ ${m.vjName}` : m.vjName) : "—"}
+      </td>
+      <td className="p-3">{m.releaseYear ?? "—"}</td>
+      <td className="p-3 text-muted-foreground">
+        {m.genres.length > 0 ? m.genres.slice(0, 3).join(", ") : "—"}
+      </td>
+      <td className="p-3">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+          <Switch
+            checked={m.published}
+            disabled={isPending}
+            onCheckedChange={() => onTogglePublished(m)}
+            aria-label={`Publish ${m.title}`}
+          />
+          <span className={m.published ? "text-foreground" : "font-medium text-destructive"}>
+            {m.published ? "Published" : "Unpublished"}
+          </span>
+        </label>
+      </td>
+      <td className="p-3 whitespace-nowrap text-right">
+        <Button
+          size="sm"
+          variant={m.published ? "outline" : "secondary"}
+          disabled={isPending}
+          onClick={() => onTogglePublished(m)}
+          className={
+            m.published
+              ? "h-8 border-destructive/30 px-2.5 text-xs text-destructive hover:bg-destructive/15 hover:text-destructive"
+              : "h-8 px-2.5 text-xs"
+          }
+        >
+          {m.published ? (
+            <>
+              <EyeOff className="mr-1 size-3.5" /> Unpublish
+            </>
+          ) : (
+            <>
+              <Eye className="mr-1 size-3.5" /> Republish
+            </>
+          )}
         </Button>
       </td>
     </tr>
@@ -206,30 +372,63 @@ const MovieTableRow = memo(function MovieTableRow({
 function AdminMovies() {
   const qc = useQueryClient();
   const fetchAdminMovies = useServerFn(getAdminMoviesFn);
+  const fetchAdminLiveMovies = useServerFn(getAdminLiveMoviesFn);
   const saveMovieServer = useServerFn(saveAdminMovieFn);
   const deleteMovieServer = useServerFn(deleteAdminMovieFn);
   const toggleFlagServer = useServerFn(toggleAdminMovieFlagFn);
+  const bulkSetDbPublishedServer = useServerFn(bulkSetDbMoviesPublishedFn);
+  const setExternalPublishedServer = useServerFn(setExternalMoviesPublishedFn);
   const purgeAllServer = useServerFn(purgeAllCatalogMoviesAndSeriesFn);
+
+  const [tab, setTab] = useState<CatalogTab>("live");
 
   const [q, setQ] = useState("");
   const debouncedQ = useDebouncedValue(q, 250);
-  const [status, setStatus] = useState<"all" | "published" | "draft" | "featured">("all");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [dbStatus, setDbStatus] = useState<"all" | "published" | "draft" | "featured">("all");
+  const [dbPage, setDbPage] = useState(1);
+  const [dbPageSize, setDbPageSize] = useState(25);
+  const [selectedDbIds, setSelectedDbIds] = useState<Set<string>>(() => new Set());
+
+  const [liveQ, setLiveQ] = useState("");
+  const debouncedLiveQ = useDebouncedValue(liveQ, 300);
+  const [liveStatus, setLiveStatus] = useState<"all" | "published" | "unpublished">("all");
+  const [livePage, setLivePage] = useState(1);
+  const [livePageSize, setLivePageSize] = useState(25);
+  const [selectedLiveKeys, setSelectedLiveKeys] = useState<Set<string>>(() => new Set());
 
   const moviesRes = useQuery({
-    queryKey: ["admin-movies", page, pageSize, debouncedQ, status],
+    queryKey: ["admin-movies", dbPage, dbPageSize, debouncedQ, dbStatus],
+    enabled: tab === "database",
     queryFn: () =>
       fetchAdminMovies({
         data: {
-          page,
-          pageSize,
+          page: dbPage,
+          pageSize: dbPageSize,
           search: debouncedQ || undefined,
-          status,
+          status: dbStatus,
         },
       }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const liveSource: "live" | "axis" = tab === "axis" ? "axis" : "live";
+  const liveMoviesRes = useQuery({
+    queryKey: ["admin-live-movies", liveSource, livePage, livePageSize, debouncedLiveQ, liveStatus],
+    enabled: tab !== "database",
+    queryFn: () =>
+      fetchAdminLiveMovies({
+        data: {
+          source: liveSource,
+          page: livePage,
+          pageSize: livePageSize,
+          search: debouncedLiveQ || undefined,
+          status: liveStatus,
+        },
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 20_000,
     refetchOnWindowFocus: false,
   });
 
@@ -280,6 +479,11 @@ function AdminMovies() {
 
   const refreshMovies = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ["admin-movies"] });
+    void qc.invalidateQueries({ queryKey: ["admin-live-movies"] });
+    void qc.invalidateQueries({ queryKey: ["axis-home"] });
+    void qc.invalidateQueries({ queryKey: ["axis-browse"] });
+    void qc.invalidateQueries({ queryKey: ["axis-search"] });
+    void qc.invalidateQueries({ queryKey: ["axis-details"] });
     void invalidateCatalogClientAndServer(qc);
   }, [qc]);
 
@@ -367,6 +571,59 @@ function AdminMovies() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const bulkDbPublished = useMutation({
+    mutationFn: async ({ ids, published }: { ids: string[]; published: boolean }) => {
+      return bulkSetDbPublishedServer({ data: { ids, published } });
+    },
+    onSuccess: (res) => {
+      setSelectedDbIds(new Set());
+      toast.success(
+        res.published
+          ? `Published ${res.count} movie${res.count === 1 ? "" : "s"}.`
+          : `Unpublished ${res.count} movie${res.count === 1 ? "" : "s"}.`,
+      );
+      refreshMovies();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const setExternalPublished = useMutation({
+    mutationFn: async ({
+      items,
+      published,
+    }: {
+      items: AdminLiveCatalogMovieRow[];
+      published: boolean;
+    }) => {
+      return setExternalPublishedServer({
+        data: {
+          published,
+          items: items.map((m) => ({
+            source: m.source,
+            itemKey: m.itemKey,
+            munowatchId: m.munowatchId,
+            detailPath: m.detailPath,
+            slug: m.slug,
+            title: m.title,
+            posterUrl: m.posterUrl,
+            vjName: m.vjName,
+            releaseYear: m.releaseYear,
+          })),
+        },
+      });
+    },
+    onSuccess: (res) => {
+      setSelectedLiveKeys(new Set());
+      toast.success(
+        res.published
+          ? `Republished ${res.count} movie${res.count === 1 ? "" : "s"} — visible to users again.`
+          : `Unpublished ${res.count} movie${res.count === 1 ? "" : "s"} — hidden from users.`,
+      );
+      refreshMovies();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
   const purgeAllCatalog = useMutation({
     mutationFn: () => purgeAllServer(),
     onSuccess: (res) => {
@@ -374,7 +631,7 @@ function AdminMovies() {
       toast.success(
         `Deleted ${res.deletedMovies} movies and ${res.deletedSeries} series from the database.`,
       );
-      setPage(1);
+      setDbPage(1);
       refreshMovies();
     },
     onError: (e: Error) => {
@@ -386,122 +643,460 @@ function AdminMovies() {
   const handleTogglePublished = useCallback((m: AdminMovieRow) => togglePublished.mutate(m), [togglePublished]);
   const handleToggleFeatured = useCallback((m: AdminMovieRow) => toggleFeatured.mutate(m), [toggleFeatured]);
   const handleDelete = useCallback((m: AdminMovieRow) => setDel(m), []);
+  const handleToggleLivePublished = useCallback(
+    (m: AdminLiveCatalogMovieRow) => {
+      setExternalPublished.mutate({ items: [m], published: !m.published });
+    },
+    [setExternalPublished],
+  );
 
-  const list = moviesRes.data?.items ?? [];
+  const handleToggleSelectDb = useCallback((id: string) => {
+    setSelectedDbIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectLive = useCallback((key: string) => {
+    setSelectedLiveKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const dbList = moviesRes.data?.items ?? [];
+  const liveList = useMemo(() => liveMoviesRes.data?.items ?? [], [liveMoviesRes.data?.items]);
+  const liveSummary = liveMoviesRes.data?.summary;
+
+  const allDbSelectedOnPage = dbList.length > 0 && dbList.every((m) => selectedDbIds.has(m.id));
+  const allLiveSelectedOnPage =
+    liveList.length > 0 && liveList.every((m) => selectedLiveKeys.has(m.itemKey));
+
+  const selectedLiveRows = useMemo(
+    () => liveList.filter((m) => selectedLiveKeys.has(m.itemKey)),
+    [liveList, selectedLiveKeys],
+  );
+
   const f = form;
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((p) => (p ? { ...p, [k]: v } : p));
   const toggleIn = (k: "genreIds" | "categoryIds", id: string) =>
     f && set(k, f[k].includes(id) ? f[k].filter((x) => x !== id) : [...f[k], id]);
 
+  const switchTab = (next: CatalogTab) => {
+    setTab(next);
+    setSelectedDbIds(new Set());
+    setSelectedLiveKeys(new Set());
+    setLivePage(1);
+    setDbPage(1);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl sm:text-5xl">Movies</h1>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <Input
-            placeholder="Search movies…"
-            value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-            className="w-full bg-surface sm:w-48"
-          />
-          <Select
-            value={status}
-            onValueChange={(v) => {
-              setStatus(v as "all" | "published" | "draft" | "featured");
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-36 bg-surface">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All status</SelectItem>
-              <SelectItem value="published">Published</SelectItem>
-              <SelectItem value="draft">Draft</SelectItem>
-              <SelectItem value="featured">Featured</SelectItem>
-            </SelectContent>
-          </Select>
-          <Suspense fallback={null}>
-            <LazyBulkImport genres={genres} categories={categories} />
-          </Suspense>
-          <Button
-            variant="destructive"
-            disabled={purgeAllCatalog.isPending}
-            onClick={() => setConfirmPurgeAll(true)}
-          >
-            <Trash2 />
-            {purgeAllCatalog.isPending ? "Deleting…" : "Delete All Movies & Series"}
-          </Button>
-          <Button
-            variant="hero"
-            className="flex-1 sm:flex-initial"
-            onClick={() => setForm({ ...empty, video: { ...empty.video } })}
-          >
-            <Plus /> Add movie
-          </Button>
+        <div>
+          <h1 className="text-3xl sm:text-5xl">Movies</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Unpublish unwanted movies from the Live Translated, Non-Translated, or Database catalogs
+            to hide them immediately for all users.
+          </p>
         </div>
+        {tab === "database" && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Suspense fallback={null}>
+              <LazyBulkImport genres={genres} categories={categories} />
+            </Suspense>
+            <Button
+              variant="destructive"
+              disabled={purgeAllCatalog.isPending}
+              onClick={() => setConfirmPurgeAll(true)}
+            >
+              <Trash2 />
+              {purgeAllCatalog.isPending ? "Deleting…" : "Delete All Movies & Series"}
+            </Button>
+            <Button
+              variant="hero"
+              onClick={() => setForm({ ...empty, video: { ...empty.video } })}
+            >
+              <Plus /> Add movie
+            </Button>
+          </div>
+        )}
       </div>
 
-      {moviesRes.isLoading ? (
-        <Spinner />
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-border">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-sm">
-              <thead className="bg-surface text-left text-muted-foreground">
-                <tr>
-                  <th className="p-3">Title</th>
-                  <th className="p-3">Provider</th>
-                  <th className="p-3">Year</th>
-                  <th className="p-3">Genres</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Views</th>
-                  <th className="p-3">Featured</th>
-                  <th className="p-3"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((m) => (
-                  <MovieTableRow
-                    key={m.id}
-                    m={m}
-                    genreNames={m.genreIds
-                      .map((id) => genreNameMap.get(id))
-                      .filter(Boolean)
-                      .join(", ")}
-                    onTogglePublished={handleTogglePublished}
-                    onToggleFeatured={handleToggleFeatured}
-                    onEdit={edit}
-                    onDelete={handleDelete}
-                  />
-                ))}
-                {list.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="p-10 text-center text-muted-foreground">
-                      No movies found.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          <AdminPagination
-            page={moviesRes.data?.page ?? page}
-            pageSize={pageSize}
-            total={moviesRes.data?.total ?? 0}
-            totalPages={moviesRes.data?.totalPages ?? 1}
-            isFetching={moviesRes.isFetching}
-            onPageChange={setPage}
-            onPageSizeChange={(n) => {
-              setPageSize(n);
-              setPage(1);
-            }}
-            itemLabel="movies"
-          />
+      {/* Catalog Source Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Movie catalog sources">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "live"}
+            onClick={() => switchTab("live")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors",
+              tab === "live"
+                ? "border-primary bg-primary/15 text-foreground"
+                : "border-border bg-surface text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Film className="size-4" />
+            Live Translated
+            {liveSummary && liveSummary.totalLiveUnpublished > 0 && (
+              <span className="rounded bg-destructive/20 px-1.5 py-0.5 text-[11px] font-semibold text-destructive">
+                {liveSummary.totalLiveUnpublished} hidden
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "axis"}
+            onClick={() => switchTab("axis")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors",
+              tab === "axis"
+                ? "border-primary bg-primary/15 text-foreground"
+                : "border-border bg-surface text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Globe className="size-4" />
+            Non-Translated (Axis)
+            {liveSummary && liveSummary.totalAxisUnpublished > 0 && (
+              <span className="rounded bg-destructive/20 px-1.5 py-0.5 text-[11px] font-semibold text-destructive">
+                {liveSummary.totalAxisUnpublished} hidden
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "database"}
+            onClick={() => switchTab("database")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors",
+              tab === "database"
+                ? "border-primary bg-primary/15 text-foreground"
+                : "border-border bg-surface text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Database className="size-4" />
+            Database Movies
+          </button>
         </div>
+
+        {/* Search & Status filter */}
+        {tab !== "database" ? (
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <Input
+              placeholder={
+                tab === "axis"
+                  ? "Search Axis / Nollywood movies…"
+                  : "Search title, VJ, genre, ID…"
+              }
+              value={liveQ}
+              onChange={(e) => {
+                setLiveQ(e.target.value);
+                setLivePage(1);
+                setSelectedLiveKeys(new Set());
+              }}
+              className="w-full bg-surface sm:w-64"
+            />
+            <Select
+              value={liveStatus}
+              onValueChange={(v) => {
+                setLiveStatus(v as "all" | "published" | "unpublished");
+                setLivePage(1);
+                setSelectedLiveKeys(new Set());
+              }}
+            >
+              <SelectTrigger className="w-40 bg-surface">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All status</SelectItem>
+                <SelectItem value="published">Published only</SelectItem>
+                <SelectItem value="unpublished">Unpublished only</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        ) : (
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <Input
+              placeholder="Search database movies…"
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setDbPage(1);
+                setSelectedDbIds(new Set());
+              }}
+              className="w-full bg-surface sm:w-56"
+            />
+            <Select
+              value={dbStatus}
+              onValueChange={(v) => {
+                setDbStatus(v as "all" | "published" | "draft" | "featured");
+                setDbPage(1);
+                setSelectedDbIds(new Set());
+              }}
+            >
+              <SelectTrigger className="w-40 bg-surface">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All status</SelectItem>
+                <SelectItem value="published">Published</SelectItem>
+                <SelectItem value="draft">Unpublished</SelectItem>
+                <SelectItem value="featured">Featured</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+
+      {/* Live Translated & Axis Catalog Moderation View */}
+      {tab !== "database" && (
+        <>
+          {selectedLiveRows.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-sm">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckSquare className="size-4 text-primary" />
+                <span>
+                  {selectedLiveRows.length} movie{selectedLiveRows.length === 1 ? "" : "s"} selected
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={setExternalPublished.isPending}
+                  onClick={() =>
+                    setExternalPublished.mutate({ items: selectedLiveRows, published: false })
+                  }
+                >
+                  <EyeOff className="mr-1.5 size-3.5" />
+                  Unpublish selected
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={setExternalPublished.isPending}
+                  onClick={() =>
+                    setExternalPublished.mutate({ items: selectedLiveRows, published: true })
+                  }
+                >
+                  <Eye className="mr-1.5 size-3.5" />
+                  Republish selected
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setSelectedLiveKeys(new Set())}
+                >
+                  Clear
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {liveMoviesRes.isLoading ? (
+            <Spinner />
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-border">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[780px] text-sm">
+                  <thead className="bg-surface text-left text-muted-foreground">
+                    <tr>
+                      <th className="w-10 p-3">
+                        <Checkbox
+                          checked={allLiveSelectedOnPage}
+                          onCheckedChange={(checked) => {
+                            if (checked) {
+                              setSelectedLiveKeys(new Set(liveList.map((m) => m.itemKey)));
+                            } else {
+                              setSelectedLiveKeys(new Set());
+                            }
+                          }}
+                          aria-label="Select all movies on page"
+                        />
+                      </th>
+                      <th className="p-3">Title</th>
+                      <th className="p-3">Catalog</th>
+                      <th className="p-3">{tab === "axis" ? "Country" : "VJ"}</th>
+                      <th className="p-3">Year</th>
+                      <th className="p-3">Genres</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {liveList.map((m) => (
+                      <LiveMovieTableRow
+                        key={m.itemKey}
+                        m={m}
+                        selected={selectedLiveKeys.has(m.itemKey)}
+                        isPending={setExternalPublished.isPending}
+                        onToggleSelect={handleToggleSelectLive}
+                        onTogglePublished={handleToggleLivePublished}
+                      />
+                    ))}
+                    {liveList.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="p-10 text-center text-muted-foreground">
+                          {liveStatus === "unpublished"
+                            ? "No unpublished movies in this catalog."
+                            : tab === "axis" && !debouncedLiveQ
+                              ? "No trending Axis titles loaded yet. Use the search box above to find any movie to unpublish."
+                              : "No matching movies found."}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <AdminPagination
+                page={liveMoviesRes.data?.page ?? livePage}
+                pageSize={livePageSize}
+                total={liveMoviesRes.data?.total ?? 0}
+                totalPages={liveMoviesRes.data?.totalPages ?? 1}
+                isFetching={liveMoviesRes.isFetching}
+                onPageChange={(nextPage) => {
+                  setLivePage(nextPage);
+                  setSelectedLiveKeys(new Set());
+                }}
+                onPageSizeChange={(n) => {
+                  setLivePageSize(n);
+                  setLivePage(1);
+                  setSelectedLiveKeys(new Set());
+                }}
+                itemLabel="movies"
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Database Movies Table */}
+      {tab === "database" && (
+        <>
+          {selectedDbIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-sm">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckSquare className="size-4 text-primary" />
+                <span>
+                  {selectedDbIds.size} movie{selectedDbIds.size === 1 ? "" : "s"} selected
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={bulkDbPublished.isPending}
+                  onClick={() =>
+                    bulkDbPublished.mutate({ ids: [...selectedDbIds], published: false })
+                  }
+                >
+                  <EyeOff className="mr-1.5 size-3.5" />
+                  Unpublish selected
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={bulkDbPublished.isPending}
+                  onClick={() =>
+                    bulkDbPublished.mutate({ ids: [...selectedDbIds], published: true })
+                  }
+                >
+                  <Eye className="mr-1.5 size-3.5" />
+                  Publish selected
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedDbIds(new Set())}>
+                  Clear
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {moviesRes.isLoading ? (
+            <Spinner />
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-border">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-sm">
+                  <thead className="bg-surface text-left text-muted-foreground">
+                    <tr>
+                      <th className="w-10 p-3">
+                        <Checkbox
+                          checked={allDbSelectedOnPage}
+                          onCheckedChange={(checked) => {
+                            if (checked) {
+                              setSelectedDbIds(new Set(dbList.map((m) => m.id)));
+                            } else {
+                              setSelectedDbIds(new Set());
+                            }
+                          }}
+                          aria-label="Select all database movies on page"
+                        />
+                      </th>
+                      <th className="p-3">Title</th>
+                      <th className="p-3">Provider</th>
+                      <th className="p-3">Year</th>
+                      <th className="p-3">Genres</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3">Views</th>
+                      <th className="p-3">Featured</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dbList.map((m) => (
+                      <MovieTableRow
+                        key={m.id}
+                        m={m}
+                        genreNames={m.genreIds
+                          .map((id) => genreNameMap.get(id))
+                          .filter(Boolean)
+                          .join(", ")}
+                        selected={selectedDbIds.has(m.id)}
+                        onToggleSelect={handleToggleSelectDb}
+                        onTogglePublished={handleTogglePublished}
+                        onToggleFeatured={handleToggleFeatured}
+                        onEdit={edit}
+                        onDelete={handleDelete}
+                      />
+                    ))}
+                    {dbList.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="p-10 text-center text-muted-foreground">
+                          No database movies found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <AdminPagination
+                page={moviesRes.data?.page ?? dbPage}
+                pageSize={dbPageSize}
+                total={moviesRes.data?.total ?? 0}
+                totalPages={moviesRes.data?.totalPages ?? 1}
+                isFetching={moviesRes.isFetching}
+                onPageChange={(nextPage) => {
+                  setDbPage(nextPage);
+                  setSelectedDbIds(new Set());
+                }}
+                onPageSizeChange={(n) => {
+                  setDbPageSize(n);
+                  setDbPage(1);
+                  setSelectedDbIds(new Set());
+                }}
+                itemLabel="movies"
+              />
+            </div>
+          )}
+        </>
       )}
 
       {form && (

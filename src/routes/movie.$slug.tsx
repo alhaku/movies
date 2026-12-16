@@ -23,6 +23,7 @@ import { BackButton } from "@/components/ms/BackButton";
 import { WatchlistButton } from "@/components/ms/WatchlistButton";
 import { DownloadButton } from "@/components/ms/Premium";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
+import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
 import { useAuth } from "@/hooks/use-auth";
 
 export const Route = createFileRoute("/movie/$slug")({
@@ -353,6 +354,17 @@ function MovieDetails() {
               </Button>
               <WatchlistButton movieId={movie.id} movieSlug={movie.slug} />
               <DownloadButton movieId={movie.id} />
+              <AdminUnpublishMovieButton
+                title={movie.title}
+                movieId={movie.id}
+                slug={movie.slug}
+                munowatchId={movie.munowatch_id ?? null}
+                posterUrl={movie.poster_url}
+                vjName={movie.vj_name}
+                releaseYear={movie.release_year}
+                redirectTo="/movies"
+                size="xl"
+              />
             </div>
             </div>
           </div>

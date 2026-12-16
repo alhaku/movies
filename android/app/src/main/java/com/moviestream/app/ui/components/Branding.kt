@@ -98,6 +98,7 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsRedGradient
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.tv.tvFocusable
 import com.moviestream.app.util.Validators
 import java.util.Locale
 
@@ -194,13 +195,21 @@ fun MoviePosterCard(
     width: Dp? = 126.dp,
     onClick: () -> Unit
 ) {
+    var isFocused by remember { mutableStateOf(false) }
     val cardModifier = if (width != null) {
         Modifier.width(width)
     } else {
         Modifier.fillMaxWidth()
     }
     Column(
-        modifier = cardModifier.clickable(onClick = onClick)
+        modifier = cardModifier.tvFocusable(
+            onClick = onClick,
+            shape = RoundedCornerShape(12.dp),
+            focusedScale = 1.05f,
+            focusedBorderColor = Color.Transparent,
+            unfocusedBorderColor = Color.Transparent,
+            onFocusedChange = { isFocused = it }
+        )
     ) {
         Box(
             modifier = Modifier
@@ -208,7 +217,11 @@ fun MoviePosterCard(
                 .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(12.dp))
                 .background(MsCardBg)
-                .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
+                .border(
+                    width = if (isFocused) 2.5.dp else 1.dp,
+                    color = if (isFocused) MsTextPrimary else MsBorder,
+                    shape = RoundedCornerShape(12.dp)
+                )
         ) {
             val context = LocalContext.current
             AsyncImage(

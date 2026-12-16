@@ -162,7 +162,7 @@ export function RiveStreamEmbedPlayer({
   const accessTokenRef = useRef<string | null>(null);
   const lastSavedProgressAtRef = useRef<number>(0);
 
-  const providerName = provider === "vidsrc" ? "VidSrc" : "RiveStream";
+  const providerName = "MovieStream Player";
   const effectiveModeLabel = modeLabel ?? providerName;
   const effectiveAllowedOrigin =
     allowedOrigin ?? (provider === "vidsrc" ? DEFAULT_VIDSRC_ORIGIN : DEFAULT_RIVESTREAM_ORIGIN);
@@ -521,9 +521,9 @@ export function RiveStreamEmbedPlayer({
     resolveError ||
     iframeError ||
     (!isResolving && embedUrl && !validUrl
-      ? `Blocked untrusted embed URL. Only verified ${providerName} embeds are permitted.`
+      ? "Blocked untrusted playback URL. Only verified MovieStream streams are permitted."
       : !isResolving && !embedUrl
-        ? `Unable to load ${providerName} for this title. Try switching to another playback source.`
+        ? "Unable to load this title on the selected server. Try switching to another server."
         : null);
 
   const effectiveFullscreen = isFullscreen || pseudoFullscreen;
@@ -622,7 +622,7 @@ export function RiveStreamEmbedPlayer({
               onError={() => {
                 setIframeLoading(false);
                 setIframeError(
-                  `Could not load the ${providerName} player. Try retrying or switch to another playback source.`,
+                  "Could not load the MovieStream player. Try retrying or switch to another server.",
                 );
               }}
               className="h-full w-full border-0 bg-black"
@@ -649,7 +649,7 @@ export function RiveStreamEmbedPlayer({
                     category: "clickShield",
                     method: "click-shield",
                     target: "Protected video click (kept inside MovieStream)",
-                    rule: "VidSrc Click-Shield",
+                    rule: "MovieStream Click-Shield",
                   });
                 }}
                 onDoubleClick={(e) => {
@@ -663,8 +663,8 @@ export function RiveStreamEmbedPlayer({
                   recordAdShieldBlock({
                     category: "clickShield",
                     method: "auxclick",
-                    target: "Blocked middle-click new tab over VidSrc player",
-                    rule: "VidSrc Click-Shield",
+                    target: "Blocked middle-click new tab over video player",
+                    rule: "MovieStream Click-Shield",
                   });
                 }}
                 onContextMenu={(e) => {
@@ -673,8 +673,8 @@ export function RiveStreamEmbedPlayer({
                   recordAdShieldBlock({
                     category: "clickShield",
                     method: "contextmenu",
-                    target: "Blocked context-menu trap over VidSrc player",
-                    rule: "VidSrc Click-Shield",
+                    target: "Blocked context-menu trap over video player",
+                    rule: "MovieStream Click-Shield",
                   });
                 }}
                 className={cn(
@@ -697,7 +697,7 @@ export function RiveStreamEmbedPlayer({
                         category: "clickShield",
                         method: "click-shield",
                         target: "Protected play click (kept inside MovieStream)",
-                        rule: "VidSrc Click-Shield",
+                        rule: "MovieStream Click-Shield",
                       });
                     }}
                     className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
@@ -797,7 +797,7 @@ export function RiveStreamEmbedPlayer({
               </div>
               <div className="space-y-1.5">
                 <h2 className="font-display text-2xl text-white">
-                  {offline ? "Connection lost" : `${providerName} unavailable`}
+                  {offline ? "Connection lost" : "Stream temporarily unavailable"}
                 </h2>
                 <p className="text-sm text-white/75">
                   {offline

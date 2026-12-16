@@ -40,14 +40,29 @@ android {
         applicationId = "com.moviestream.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1.0"
+        versionCode = 4
+        versionName = "2.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl/\"")
+        buildConfigField("boolean", "IS_TV_FLAVOR", "false")
+    }
+
+    flavorDimensions += "device"
+    productFlavors {
+        create("mobile") {
+            dimension = "device"
+            buildConfigField("boolean", "IS_TV_FLAVOR", "false")
+        }
+        create("tv") {
+            dimension = "device"
+            applicationIdSuffix = ".tv"
+            versionNameSuffix = "-tv"
+            buildConfigField("boolean", "IS_TV_FLAVOR", "true")
+        }
     }
 
     signingConfigs {

@@ -332,7 +332,7 @@ export async function resolveVidSrcMovieDownload(params: {
       ok: false,
       provider: "vidsrc",
       code: "PROVIDER_DISABLED",
-      error: "VidSrc movie downloads are currently disabled.",
+      error: "Movie downloads are currently unavailable.",
       status: 403,
     };
   }
@@ -341,7 +341,7 @@ export async function resolveVidSrcMovieDownload(params: {
       ok: false,
       provider: "vidsrc",
       code: "DOWNLOADS_DISABLED",
-      error: "VidSrc movie downloads are paused by the administrator.",
+      error: "Movie downloads are currently paused.",
       status: 403,
     };
   }
@@ -374,7 +374,7 @@ export async function resolveVidSrcMovieDownload(params: {
       ok: false,
       provider: "vidsrc",
       code: "PREMIUM_REQUIRED",
-      error: "Active MovieStream premium subscription required to download VidSrc movies.",
+      error: "Active MovieStream premium subscription required to download movies.",
       status: 403,
     };
   }

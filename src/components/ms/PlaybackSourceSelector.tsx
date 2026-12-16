@@ -85,17 +85,14 @@ export function getPrimaryProviderLabel(
 ): string {
   switch (provider) {
     case "bunny":
-      return "Bunny Stream";
-    case "yocinema":
-      return "YoCinema";
-    case "munowatch":
-      return "MunoWatch";
     case "axis":
-      return "Axis HD";
+      return "MovieStream HD";
+    case "yocinema":
+    case "munowatch":
     case "storage":
       return "MovieStream Cloud";
     default:
-      return "Primary Stream";
+      return "MovieStream Player";
   }
 }
 
@@ -144,22 +141,22 @@ export function buildAvailablePlaybackSources(params: {
     const modeItems: Array<{ mode: RiveStreamPlaybackMode; label: string; description: string }> = [
       {
         mode: "standard",
-        label: "RiveStream Standard",
-        description: "Standard multi-server embed",
+        label: "Server 1 (HD)",
+        description: "Standard MovieStream server",
       },
       {
         mode: "aggregator",
-        label: "RiveStream Aggregator",
-        description: "Aggregated external sources",
+        label: "Server 2 (Multi)",
+        description: "Multi-source streaming server",
       },
       {
         mode: "torrent",
-        label: "RiveStream Torrent",
-        description: "Torrent stream sources",
+        label: "Server 3 (Alt)",
+        description: "Alternative streaming server",
       },
     ];
 
-    // Order the admin-configured default mode first among RiveStream options
+    // Order the admin-configured default mode first among secondary server options
     const defaultMode = params.riveConfig?.defaultMode ?? "standard";
     modeItems.sort((a, b) => {
       if (a.mode === defaultMode) return -1;
@@ -192,8 +189,8 @@ export function buildAvailablePlaybackSources(params: {
   if (vidsrcAvailable) {
     options.push({
       id: "vidsrc",
-      label: "VidSrc",
-      description: "VidSrc multi-server embed",
+      label: "Server 4 (HD)",
+      description: "Multi-server HD playback",
       provider: "vidsrc",
     });
   }
@@ -536,7 +533,7 @@ export function useVidSrcPlayback(params: {
           success: false,
           provider: "vidsrc",
           code: "VALIDATION_ERROR",
-          error: "Network error while preparing VidSrc playback. Tap Retry or switch sources.",
+          error: "Network error while preparing playback. Tap Retry or switch servers.",
         };
       }
     },

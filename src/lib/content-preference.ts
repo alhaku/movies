@@ -33,8 +33,8 @@ export const CATALOGUE_PROVIDERS: Record<
     preference: "translated",
     title: "Translated Movies",
     shortLabel: "Translated",
-    providerName: "SoftWatch",
-    providerLine: "Powered by SoftWatch.",
+    providerName: "MovieStream",
+    providerLine: "MovieStream Translated Library.",
     description:
       "Luganda and VJ-translated movies and multi-episode TV series with translator search and curated collections.",
     highlights: [
@@ -47,8 +47,8 @@ export const CATALOGUE_PROVIDERS: Record<
     preference: "non_translated",
     title: "Non-Translated Movies",
     shortLabel: "Non-Translated",
-    providerName: "YOCINEMA",
-    providerLine: "Powered by YOCINEMA.",
+    providerName: "MovieStream",
+    providerLine: "MovieStream Originals Library.",
     description:
       "Original-language international movies, TV series, anime, Nigerian cinema, and live sports with multi-language subtitles.",
     highlights: [

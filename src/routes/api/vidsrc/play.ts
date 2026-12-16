@@ -49,7 +49,7 @@ export async function handleVidSrcPlayRequest(request: Request): Promise<Respons
         success: false,
         provider: "vidsrc",
         code: "UNAUTHORIZED",
-        error: "Authentication required to request VidSrc playback.",
+        error: "Authentication required to start playback.",
       },
       401,
       request,

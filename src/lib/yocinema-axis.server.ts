@@ -437,42 +437,36 @@ export function parseAxisErrorPayload(
       };
     }
   }
-  return { message: `YoCinema API error (HTTP ${status})` };
+  return { message: `Catalog service temporarily unavailable (HTTP ${status})` };
 }
 
 export function friendlyAxisErrorMessage(status: number, rawMessage: string): string {
   const lower = rawMessage.toLowerCase();
-  if (status === 401) {
-    return lower.includes("required")
-      ? "YoCinema API key is missing on the server."
-      : "YoCinema API key was not recognized. Check your key in server secrets.";
+  if (status === 401 || status === 402) {
+    return "Originals catalog service is temporarily unavailable. Please try again shortly.";
   }
   if (status === 403) {
-    if (lower.includes("movies-demo")) {
-      return "This YoCinema API key is not yet enabled for the Non-Translated / Sports catalog.";
+    if (
+      lower.includes("movies-demo") ||
+      lower.includes("revoked") ||
+      lower.includes("deleted") ||
+      lower.includes("paused") ||
+      lower.includes("suspended") ||
+      lower.includes("expired") ||
+      lower.includes("inactive")
+    ) {
+      return "Originals catalog service is temporarily unavailable. Please try again shortly.";
     }
-    if (lower.includes("revoked") || lower.includes("deleted")) {
-      return "YoCinema API key has been revoked. Generate a new key in the dashboard.";
-    }
-    if (lower.includes("paused") || lower.includes("suspended")) {
-      return "YoCinema API key is paused or suspended.";
-    }
-    if (lower.includes("expired")) {
-      return "YoCinema API key or plan has expired.";
-    }
-    if (lower.includes("inactive")) {
-      return "YoCinema API account is inactive.";
-    }
-    return rawMessage || "Access denied by YoCinema API.";
+    return "Access to this title is temporarily unavailable.";
   }
   if (status === 410) {
     return "Media link expired. Refreshing a new link…";
   }
   if (status === 429) {
-    return "Daily YoCinema API request limit reached. Please try again later.";
+    return "Catalog service is temporarily busy. Please try again shortly.";
   }
   if (status === 503) {
-    return "YoCinema verification service is temporarily busy. Please try again shortly.";
+    return "Streaming service is temporarily busy. Please try again shortly.";
   }
   if (status === 404) {
     return "This title or stream is not available.";

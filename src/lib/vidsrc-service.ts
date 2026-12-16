@@ -272,7 +272,7 @@ export async function fetchVidSrcInfo(params: {
       poster: null,
       imdbRating: null,
       seasons: [],
-      errorMessage: "Could not build a valid VidSrc metadata URL.",
+      errorMessage: "Could not build a valid title metadata request.",
     };
   }
 
@@ -317,7 +317,7 @@ export async function fetchVidSrcInfo(params: {
         poster: null,
         imdbRating: null,
         seasons: cachedSeasons,
-        errorMessage: `This title is not currently listed on ${domain} (HTTP 404). Try switching mirror domains in Player Options.`,
+        errorMessage: "This title is not currently available on this server (HTTP 404). Try switching servers.",
       };
     }
 
@@ -331,7 +331,7 @@ export async function fetchVidSrcInfo(params: {
         poster: null,
         imdbRating: null,
         seasons: cachedSeasons,
-        errorMessage: `Could not verify availability on ${domain} (HTTP ${res.status}). Playback may still work.`,
+        errorMessage: `Could not verify title availability (HTTP ${res.status}). Playback may still work.`,
       };
     }
 
@@ -362,7 +362,7 @@ export async function fetchVidSrcInfo(params: {
       poster: null,
       imdbRating: null,
       seasons: tvSeasonsCache.get(seriesCacheKey) ?? [],
-      errorMessage: `Live metadata check on ${domain} could not be reached. The embedded player may still load.`,
+      errorMessage: "Live metadata check could not be reached. The video player may still load.",
     };
   }
 }

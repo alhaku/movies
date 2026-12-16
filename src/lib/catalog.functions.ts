@@ -1509,6 +1509,7 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
           .from("movies")
           .select(MOVIE_SELECT)
           .eq("slug", data.slug)
+          .eq("published", true)
           .maybeSingle();
         if (!error && row && isVisiblePublicCatalogRecord(row)) {
           return normaliseMovie(row);

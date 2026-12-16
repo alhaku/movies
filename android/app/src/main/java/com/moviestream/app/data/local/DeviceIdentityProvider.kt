@@ -50,17 +50,21 @@ class DeviceIdentityProvider(context: Context) {
     }
 
     fun getDeviceName(): String {
+        val isTv = com.moviestream.app.ui.tv.isAndroidTvDevice(appContext)
         val manufacturer = (Build.MANUFACTURER ?: "").trim()
         val model = (Build.MODEL ?: "").trim()
         val combined = when {
-            manufacturer.isBlank() && model.isBlank() -> "Android Device"
+            manufacturer.isBlank() && model.isBlank() -> if (isTv) "Android TV" else "Android Device"
             model.startsWith(manufacturer, ignoreCase = true) -> model
             else -> "${manufacturer.replaceFirstChar { it.titlecase(Locale.US) }} $model".trim()
         }
-        return "$combined (Android ${Build.VERSION.RELEASE ?: ""})".trim().take(80)
+        val osLabel = if (isTv) "Android TV" else "Android"
+        return "$combined ($osLabel ${Build.VERSION.RELEASE ?: ""})".trim().take(80)
     }
 
-    fun getDeviceType(): String = "Android"
+    fun getDeviceType(): String {
+        return if (com.moviestream.app.ui.tv.isAndroidTvDevice(appContext)) "Android TV" else "Android"
+    }
 
     private fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

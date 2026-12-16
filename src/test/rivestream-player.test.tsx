@@ -43,9 +43,9 @@ const ENABLED_CONFIG = {
 };
 
 describe("PlaybackSourceSelector & provider availability", () => {
-  it("lists Bunny Stream plus RiveStream Standard/Aggregator/Torrent when enabled and TMDB ID exists", () => {
+  it("lists primary source plus neutral Server 1/2/3 playback modes when enabled and TMDB ID exists", () => {
     const sources = buildAvailablePlaybackSources({
-      primaryLabel: "Bunny Stream",
+      primaryLabel: "MovieStream HD",
       hasPrimarySource: true,
       contentType: "movie",
       tmdbId: 533535,
@@ -53,10 +53,16 @@ describe("PlaybackSourceSelector & provider availability", () => {
     });
 
     expect(sources.map((s) => s.label)).toEqual([
-      "Bunny Stream",
-      "RiveStream Standard",
-      "RiveStream Aggregator",
-      "RiveStream Torrent",
+      "MovieStream HD",
+      "Server 1 (HD)",
+      "Server 2 (Multi)",
+      "Server 3 (Alt)",
+    ]);
+    expect(sources.map((s) => s.id)).toEqual([
+      "primary",
+      "rivestream:standard",
+      "rivestream:aggregator",
+      "rivestream:torrent",
     ]);
   });
 

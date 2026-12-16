@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.ClosedCaptionDisabled
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
@@ -74,7 +75,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +121,10 @@ import com.moviestream.app.ui.theme.MsCardBg
 import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.tv.LocalIsTvMode
+import com.moviestream.app.ui.tv.TvRemoteAction
+import com.moviestream.app.ui.tv.TvRemoteKeyMapper
+import com.moviestream.app.ui.tv.tvFocusable
 import com.moviestream.app.ui.viewmodel.AppViewModel
 import com.moviestream.app.util.Validators
 import kotlinx.coroutines.Dispatchers
@@ -120,11 +132,31 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun formatVideoQualityLabel(height: Int, bitrate: Int): String {
+    val resLabel = when {
+        height >= 2160 -> "2160p 4K"
+        height >= 1440 -> "1440p QHD"
+        height >= 1080 -> "1080p Full HD"
+        height >= 720 -> "720p HD"
+        height >= 480 -> "480p SD"
+        height > 0 -> "${height}p"
+        else -> "Standard"
+    }
+    return if (bitrate > 0) {
+        val mbps = bitrate / 1_000_000.0
+        if (mbps >= 1.0) "$resLabel · ${String.format(java.util.Locale.US, "%.1f Mbps", mbps)}"
+        else "$resLabel · ${bitrate / 1000} kbps"
+    } else {
+        resLabel
+    }
+}
+
 private data class SelectableTrack(
     val label: String,
     val group: TrackGroup,
     val trackIndex: Int,
-    val isSelected: Boolean
+    val isSelected: Boolean,
+    val height: Int = 0
 )
 
 /**
@@ -183,13 +215,18 @@ fun VideoPlayerScreen(
     var isLocked by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
-    var isLandscape by remember { mutableStateOf(false) }
+    val isTvMode = LocalIsTvMode.current
+    var isLandscape by remember { mutableStateOf(isTvMode) }
     var previewStartedOnServer by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var seekFeedbackLabel by remember { mutableStateOf<String?>(null) }
 
+    var videoTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var selectedVideoQualityAuto by remember { mutableStateOf(true) }
     var audioTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
     var textTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
-    var showTrackDialog by remember { mutableStateOf<String?>(null) } // "audio" | "subtitles" | "speed"
+    var showTrackDialog by remember { mutableStateOf<String?>(null) } // "quality" | "audio" | "subtitles" | "speed"
+    val playPauseFocusRequester = remember { FocusRequester() }
 
     val exoPlayer = remember(context) {
         // Application-scoped SimpleCache + OkHttp DataSource caches HLS & MP4 video segments
@@ -226,6 +263,7 @@ fun VideoPlayerScreen(
     }
 
     fun extractTracks(tracks: Tracks) {
+        val foundVideo = mutableListOf<SelectableTrack>()
         val foundAudio = mutableListOf<SelectableTrack>()
         val foundText = mutableListOf<SelectableTrack>()
         for (group in tracks.groups) {
@@ -233,6 +271,18 @@ fun VideoPlayerScreen(
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
                 val format = group.getTrackFormat(i)
+                if (type == C.TRACK_TYPE_VIDEO && format.height > 0) {
+                    foundVideo.add(
+                        SelectableTrack(
+                            label = formatVideoQualityLabel(format.height, format.bitrate),
+                            group = group.mediaTrackGroup,
+                            trackIndex = i,
+                            isSelected = group.isTrackSelected(i),
+                            height = format.height
+                        )
+                    )
+                    continue
+                }
                 val label = listOfNotNull(
                     format.label?.takeIf { it.isNotBlank() },
                     format.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
@@ -250,6 +300,7 @@ fun VideoPlayerScreen(
                 else if (type == C.TRACK_TYPE_TEXT) foundText.add(entry)
             }
         }
+        videoTracks = foundVideo.sortedByDescending { it.height }.distinctBy { it.label }
         audioTracks = foundAudio
         textTracks = foundText
     }
@@ -632,12 +683,29 @@ fun VideoPlayerScreen(
         return
     }
 
-    // Handle Android back button cleanly in ExoPlayer mode (exit landscape first, restore system bars)
+    LaunchedEffect(seekFeedbackLabel) {
+        if (seekFeedbackLabel != null) {
+            delay(1_100L)
+            seekFeedbackLabel = null
+        }
+    }
+
+    LaunchedEffect(controlsVisible, isTvMode, isLoading, streamError) {
+        if (isTvMode && controlsVisible && !isLoading && streamError == null && showTrackDialog == null && !isLocked) {
+            runCatching { playPauseFocusRequester.requestFocus() }
+        }
+    }
+
+    // Handle Android & Android TV Back button cleanly
     BackHandler {
-        if (isLandscape) {
+        if (showTrackDialog != null) {
+            showTrackDialog = null
+        } else if (!isTvMode && isLandscape) {
             isLandscape = false
         } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (!isTvMode) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             activity?.window?.let { window ->
                 WindowCompat.getInsetsController(window, window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
@@ -650,6 +718,58 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || showSubscriptionModal || showTrackDialog != null) {
+                    return@onPreviewKeyEvent false
+                }
+                when (TvRemoteKeyMapper.mapPlayerKey(event.key.nativeKeyCode, controlsVisible)) {
+                    TvRemoteAction.PLAY_PAUSE -> {
+                        if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                            seekFeedbackLabel = "Paused"
+                        } else {
+                            exoPlayer.play()
+                            seekFeedbackLabel = "Playing"
+                        }
+                        controlsVisible = true
+                        true
+                    }
+                    TvRemoteAction.PLAY -> {
+                        exoPlayer.play()
+                        seekFeedbackLabel = "Playing"
+                        controlsVisible = true
+                        true
+                    }
+                    TvRemoteAction.PAUSE -> {
+                        exoPlayer.pause()
+                        seekFeedbackLabel = "Paused"
+                        controlsVisible = true
+                        true
+                    }
+                    TvRemoteAction.SEEK_FORWARD -> {
+                        val cap = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                        val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(cap)
+                        exoPlayer.seekTo(target)
+                        currentPosMs = target
+                        seekFeedbackLabel = "+10s"
+                        controlsVisible = true
+                        true
+                    }
+                    TvRemoteAction.SEEK_BACKWARD -> {
+                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                        exoPlayer.seekTo(target)
+                        currentPosMs = target
+                        seekFeedbackLabel = "-10s"
+                        controlsVisible = true
+                        true
+                    }
+                    TvRemoteAction.SHOW_CONTROLS -> {
+                        controlsVisible = true
+                        true
+                    }
+                    else -> false
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -807,6 +927,26 @@ fun VideoPlayerScreen(
             }
         }
 
+        // Seek / Remote action feedback pill
+        seekFeedbackLabel?.let { label ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 20.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MsBgPrimary.copy(alpha = 0.88f))
+                    .border(1.dp, MsRed, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MsTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         // Custom Cinematic Playback Controls Overlay
         if (controlsVisible && streamError == null && !isLoading) {
             Box(
@@ -851,27 +991,41 @@ fun VideoPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.align(Alignment.Center)
                     ) {
-                        IconButton(
-                            onClick = {
-                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                            },
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(MsBgPrimary.copy(alpha = 0.6f))
+                                .size(54.dp)
+                                .tvFocusable(
+                                    onClick = {
+                                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                        exoPlayer.seekTo(target)
+                                        currentPosMs = target
+                                        seekFeedbackLabel = "-10s"
+                                    },
+                                    shape = CircleShape,
+                                    focusedScale = 1.12f,
+                                    focusedBorderColor = MsTextPrimary
+                                )
+                                .background(MsBgPrimary.copy(alpha = 0.65f), CircleShape)
                         ) {
                             Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10s", tint = MsTextPrimary, modifier = Modifier.size(32.dp))
                         }
 
-                        IconButton(
-                            onClick = {
-                                if (showSubscriptionModal) return@IconButton
-                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            },
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(MsRed)
+                                .size(70.dp)
+                                .focusRequester(playPauseFocusRequester)
+                                .tvFocusable(
+                                    onClick = {
+                                        if (showSubscriptionModal) return@tvFocusable
+                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    },
+                                    shape = CircleShape,
+                                    focusedScale = 1.12f,
+                                    focusedBorderColor = MsTextPrimary
+                                )
+                                .background(MsRed, CircleShape)
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -881,15 +1035,23 @@ fun VideoPlayerScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = {
-                                val cap = if (durationMs > 0L) durationMs else Long.MAX_VALUE
-                                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(cap))
-                            },
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(MsBgPrimary.copy(alpha = 0.6f))
+                                .size(54.dp)
+                                .tvFocusable(
+                                    onClick = {
+                                        val cap = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                                        val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(cap)
+                                        exoPlayer.seekTo(target)
+                                        currentPosMs = target
+                                        seekFeedbackLabel = "+10s"
+                                    },
+                                    shape = CircleShape,
+                                    focusedScale = 1.12f,
+                                    focusedBorderColor = MsTextPrimary
+                                )
+                                .background(MsBgPrimary.copy(alpha = 0.65f), CircleShape)
                         ) {
                             Icon(Icons.Filled.Forward10, contentDescription = "Forward 10s", tint = MsTextPrimary, modifier = Modifier.size(32.dp))
                         }
@@ -961,6 +1123,13 @@ fun VideoPlayerScreen(
                                     tint = MsTextPrimary
                                 )
                             }
+                            IconButton(onClick = { showTrackDialog = "quality" }) {
+                                Icon(
+                                    imageVector = Icons.Filled.HighQuality,
+                                    contentDescription = "Video Quality",
+                                    tint = if (!selectedVideoQualityAuto) MsRed else MsTextPrimary
+                                )
+                            }
                             IconButton(onClick = { showTrackDialog = "audio" }) {
                                 Icon(
                                     imageVector = Icons.Filled.Audiotrack,
@@ -989,12 +1158,14 @@ fun VideoPlayerScreen(
                                     Icon(Icons.Filled.SkipNext, contentDescription = "Next Episode", tint = MsTextPrimary)
                                 }
                             }
-                            IconButton(onClick = { isLandscape = !isLandscape }) {
-                                Icon(
-                                    imageVector = if (isLandscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                    contentDescription = "Fullscreen",
-                                    tint = MsTextPrimary
-                                )
+                            if (!isTvMode) {
+                                IconButton(onClick = { isLandscape = !isLandscape }) {
+                                    Icon(
+                                        imageVector = if (isLandscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                        contentDescription = "Fullscreen",
+                                        tint = MsTextPrimary
+                                    )
+                                }
                             }
                         }
                     }
@@ -1002,8 +1173,63 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Audio Track / Subtitle Track / Speed Selection Dialogs
+        // Video Quality / Audio Track / Subtitle Track / Speed Selection Dialogs
         when (showTrackDialog) {
+            "quality" -> {
+                AlertDialog(
+                    onDismissRequest = { showTrackDialog = null },
+                    containerColor = MsBgSecondary,
+                    title = { Text("Video Quality", color = MsTextPrimary) },
+                    text = {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
+                            TrackOptionRow(
+                                label = "Auto (Recommended)",
+                                selected = selectedVideoQualityAuto,
+                                onClick = {
+                                    selectedVideoQualityAuto = true
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                        .build()
+                                    showTrackDialog = null
+                                }
+                            )
+                            if (videoTracks.isEmpty()) {
+                                Text(
+                                    "Adaptive streaming is active for this video.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MsTextSecondary,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            } else {
+                                videoTracks.forEach { track ->
+                                    TrackOptionRow(
+                                        label = track.label,
+                                        selected = !selectedVideoQualityAuto && track.isSelected,
+                                        onClick = {
+                                            selectedVideoQualityAuto = false
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .setOverrideForType(
+                                                    TrackSelectionOverride(track.group, track.trackIndex)
+                                                )
+                                                .build()
+                                            showTrackDialog = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showTrackDialog = null }) { Text("Close", color = MsRed) }
+                    }
+                )
+            }
+
             "audio" -> {
                 AlertDialog(
                     onDismissRequest = { showTrackDialog = null },
@@ -1154,10 +1380,14 @@ private fun TrackOptionRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) MsRed.copy(alpha = 0.16f) else MsCardBg)
-            .border(1.dp, if (selected) MsRed else MsBorder, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .tvFocusable(
+                onClick = onClick,
+                shape = RoundedCornerShape(10.dp),
+                focusedScale = 1.03f,
+                focusedBorderColor = MsTextPrimary,
+                unfocusedBorderColor = if (selected) MsRed else MsBorder
+            )
+            .background(if (selected) MsRed.copy(alpha = 0.16f) else MsCardBg, RoundedCornerShape(10.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Text(

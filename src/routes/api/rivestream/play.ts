@@ -49,7 +49,7 @@ export async function handleRiveStreamPlayRequest(request: Request): Promise<Res
         success: false,
         provider: "rivestream",
         code: "UNAUTHORIZED",
-        error: "Authentication required to request RiveStream playback.",
+        error: "Authentication required to start playback.",
       },
       401,
       request,

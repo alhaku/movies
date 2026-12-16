@@ -74,6 +74,7 @@ export const CATALOG_PROVIDER_CACHE_SCOPE = HIDE_ALL_PUBLIC_CATALOG
       : "all";
 
 export type CatalogProviderRecordLike = {
+  published?: boolean | null;
   yocinema_id?: string | null;
   munowatch_id?: string | null;
   munowatch_series_code?: string | null;
@@ -114,11 +115,13 @@ export function isMunowatchCatalogRecord(
  * Determines whether a movie or series record should be visible in public catalog views.
  * When `HIDE_ALL_PUBLIC_CATALOG` or `HIDE_YOCINEMA_CATALOG` is active, matching catalog records
  * are hidden from public views without deleting or modifying any database rows.
+ * Unpublished/draft records (`published === false`) are always hidden from public views.
  */
 export function isVisiblePublicCatalogRecord(
   row: CatalogProviderRecordLike | null | undefined,
 ): boolean {
   if (!row) return false;
+  if (row.published === false) return false;
   if (HIDE_ALL_PUBLIC_CATALOG) return false;
   if (HIDE_YOCINEMA_CATALOG && isYocinemaCatalogRecord(row)) return false;
   if (YOCINEMA_ONLY_CATALOG) {

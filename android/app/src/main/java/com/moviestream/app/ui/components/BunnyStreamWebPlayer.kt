@@ -80,11 +80,19 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBorder
 import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.tv.LocalIsTvMode
+import com.moviestream.app.ui.tv.TvRemoteAction
+import com.moviestream.app.ui.tv.TvRemoteKeyMapper
 import com.moviestream.app.util.Validators
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -188,7 +196,7 @@ private fun buildBunnyPlayerWrapperHtml(embedUrl: String): String {
                 } else if (ev === "ended") {
                   window.MovieRoomBunnyBridge.onEnded();
                 } else if (ev === "error") {
-                  window.MovieRoomBunnyBridge.onError("Playback error reported by Bunny Media Player.");
+                  window.MovieRoomBunnyBridge.onError("Playback error reported by MovieStream Player.");
                 }
               });
               window.__movieRoomControl = {
@@ -277,10 +285,11 @@ fun BunnyStreamWebPlayer(
     var isPlaying by remember { mutableStateOf(false) }
     var wasPlayingBeforeBackground by remember { mutableStateOf(false) }
     var hasSeekedInitial by remember(embedUrl) { mutableStateOf(false) }
-    var isLandscape by remember { mutableStateOf(false) }
+    val isTvMode = LocalIsTvMode.current
+    var isLandscape by remember { mutableStateOf(isTvMode) }
     var isOffline by remember { mutableStateOf(false) }
     var errorMessage by remember(embedUrl) {
-        mutableStateOf<String?>(if (validUrl) null else "Invalid Bunny Stream playback URL.")
+        mutableStateOf<String?>(if (validUrl) null else "Invalid MovieStream playback URL.")
     }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
@@ -575,6 +584,39 @@ fun BunnyStreamWebPlayer(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || isLocked) return@onPreviewKeyEvent false
+                when (TvRemoteKeyMapper.mapPlayerKey(event.key.nativeKeyCode, controlsVisible = false)) {
+                    TvRemoteAction.PLAY_PAUSE -> {
+                        val js = if (isPlaying) {
+                            "window.__movieRoomControl && window.__movieRoomControl.pause();"
+                        } else {
+                            "window.__movieRoomControl && window.__movieRoomControl.play();"
+                        }
+                        webViewRef?.evaluateJavascript(js, null)
+                        true
+                    }
+                    TvRemoteAction.PLAY -> {
+                        webViewRef?.evaluateJavascript("window.__movieRoomControl && window.__movieRoomControl.play();", null)
+                        true
+                    }
+                    TvRemoteAction.PAUSE -> {
+                        webViewRef?.evaluateJavascript("window.__movieRoomControl && window.__movieRoomControl.pause();", null)
+                        true
+                    }
+                    TvRemoteAction.SEEK_FORWARD -> {
+                        val target = (currentPosSec + 10).coerceAtMost(if (durationSec > 0) durationSec else currentPosSec + 10)
+                        webViewRef?.evaluateJavascript("window.__movieRoomControl && window.__movieRoomControl.seekTo($target);", null)
+                        true
+                    }
+                    TvRemoteAction.SEEK_BACKWARD -> {
+                        val target = (currentPosSec - 10).coerceAtLeast(0)
+                        webViewRef?.evaluateJavascript("window.__movieRoomControl && window.__movieRoomControl.seekTo($target);", null)
+                        true
+                    }
+                    else -> false
+                }
+            }
     ) {
         // Bunny Stream WebView player container (respects status/nav bars in portrait; full-bleed in landscape fullscreen)
         val playerContainerModifier = if (immersiveActive) {
@@ -644,7 +686,7 @@ fun BunnyStreamWebPlayer(
                                     if (request?.isForMainFrame == true) {
                                         isLoading = false
                                         errorMessage =
-                                            "Could not connect to Bunny Stream (${error?.description ?: "network error"})."
+                                            "Could not connect to the streaming server (${error?.description ?: "network error"})."
                                     }
                                 }
                             }
@@ -822,7 +864,7 @@ fun BunnyStreamWebPlayer(
                     CircularProgressIndicator(color = MsRed)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Loading Bunny Stream…",
+                        text = "Loading MovieStream Player…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MsTextSecondary
                     )

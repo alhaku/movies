@@ -36,6 +36,11 @@ import {
   isKnownOfflineBackupMediaUrl,
   lookupSoftwatchBackupStreamFast,
 } from "./softwatch-backup.server";
+import {
+  filterPublishedLiveMovies,
+  getUnpublishedMoviesSnapshot,
+  isLiveMovieUnpublished,
+} from "./unpublished-movies.server";
 
 export type LiveMunowatchEpisodeRow = {
   id: string;
@@ -464,13 +469,27 @@ let lastGoodLiveCatalog: {
  * Preserves the last known good catalog if upstream transiently fails (e.g. HTTP 503) and never
  * poisons the SWR cache with empty results on upstream errors.
  */
-export async function loadLiveMunowatchCatalog(): Promise<{
+export async function loadLiveMunowatchCatalog(options?: {
+  includeUnpublished?: boolean;
+}): Promise<{
   movies: Movie[];
   series: SeriesCardItem[];
 }> {
   if (MUNOWATCH_API_DISCONNECTED) {
     return { movies: [], series: [] };
   }
+
+  const applyModeration = async (raw: {
+    movies: Movie[];
+    series: SeriesCardItem[];
+  }): Promise<{ movies: Movie[]; series: SeriesCardItem[] }> => {
+    if (options?.includeUnpublished || raw.movies.length === 0) return raw;
+    const unpublished = await getUnpublishedMoviesSnapshot();
+    return {
+      movies: filterPublishedLiveMovies(raw.movies, unpublished),
+      series: raw.series,
+    };
+  };
 
   try {
     const result = await catalogCache.getOrLoad(
@@ -570,10 +589,13 @@ export async function loadLiveMunowatchCatalog(): Promise<{
     if (result.movies.length === 0 && result.series.length === 0) {
       catalogCache.invalidate(LIVE_DASHBOARD_CACHE_KEY);
       if (lastGoodLiveCatalog) {
-        return { movies: lastGoodLiveCatalog.movies, series: lastGoodLiveCatalog.series };
+        return applyModeration({
+          movies: lastGoodLiveCatalog.movies,
+          series: lastGoodLiveCatalog.series,
+        });
       }
     }
-    return result;
+    return applyModeration(result);
   } catch (err) {
     catalogCache.invalidate(LIVE_DASHBOARD_CACHE_KEY);
     if (typeof process === "undefined" || !process.env?.["VITEST"]) {
@@ -587,7 +609,10 @@ export async function loadLiveMunowatchCatalog(): Promise<{
       );
     }
     if (lastGoodLiveCatalog) {
-      return { movies: lastGoodLiveCatalog.movies, series: lastGoodLiveCatalog.series };
+      return applyModeration({
+        movies: lastGoodLiveCatalog.movies,
+        series: lastGoodLiveCatalog.series,
+      });
     }
     return { movies: [], series: [] };
   }
@@ -602,17 +627,24 @@ export async function loadLiveMunowatchCatalog(): Promise<{
 export async function searchLiveMunowatch(
   rawQuery: string,
   type: "all" | "movie" | "series" = "all",
-  options: { maxWaitMs?: number } = {},
+  options: { maxWaitMs?: number; includeUnpublished?: boolean } = {},
 ): Promise<{ movies: Movie[]; series: SeriesCardItem[] }> {
   if (MUNOWATCH_API_DISCONNECTED) return { movies: [], series: [] };
   const cleanQuery = rawQuery.trim();
   if (cleanQuery.length < 2) return { movies: [], series: [] };
 
   const cacheKey = `munowatch:live:search:v3:${cleanQuery.toLowerCase()}`;
-  const filterByType = (res: { movies: Movie[]; series: SeriesCardItem[] }) => ({
-    movies: type === "series" ? [] : res.movies,
-    series: type === "movie" ? [] : res.series,
-  });
+  const filterByType = async (res: { movies: Movie[]; series: SeriesCardItem[] }) => {
+    let movies = type === "series" ? [] : res.movies;
+    if (!options.includeUnpublished && movies.length > 0) {
+      const unpublished = await getUnpublishedMoviesSnapshot();
+      movies = filterPublishedLiveMovies(movies, unpublished);
+    }
+    return {
+      movies,
+      series: type === "movie" ? [] : res.series,
+    };
+  };
 
   const loadPromise = catalogCache
     .getOrLoad(
@@ -706,7 +738,10 @@ export async function searchLiveMunowatch(
  * Fetches full movie details for a Munowatch slug (`<slug>-mw-<id>`), UUID, or numeric ID
  * by querying `/movie/:id` and enriching with any cached dashboard/search metadata.
  */
-export async function fetchLiveMunowatchMovieBySlugOrId(slugOrId: string): Promise<Movie | null> {
+export async function fetchLiveMunowatchMovieBySlugOrId(
+  slugOrId: string,
+  options?: { includeUnpublished?: boolean },
+): Promise<Movie | null> {
   if (MUNOWATCH_API_DISCONNECTED) return null;
   const key = slugOrId.trim();
   if (!key) return null;
@@ -717,11 +752,23 @@ export async function fetchLiveMunowatchMovieBySlugOrId(slugOrId: string): Promi
 
   // If registry was cold (e.g. direct deep link), warm dashboard once before giving up on UUID lookup
   if (!munowatchId) {
-    await loadLiveMunowatchCatalog();
+    await loadLiveMunowatchCatalog({ includeUnpublished: true });
     regHit = reg.bySlug.get(key) ?? reg.byUuid.get(key) ?? null;
     munowatchId = regHit?.munowatchId ?? extractMunowatchIdFromSlug(key);
   }
   if (!munowatchId) return null;
+
+  if (!options?.includeUnpublished) {
+    const unpublished = await getUnpublishedMoviesSnapshot();
+    if (
+      isLiveMovieUnpublished(
+        { munowatch_id: munowatchId, slug: regHit?.slug ?? key },
+        unpublished,
+      )
+    ) {
+      return null;
+    }
+  }
 
   return catalogCache.getOrLoad(
     `munowatch:live:movie-detail:v1:${munowatchId}`,

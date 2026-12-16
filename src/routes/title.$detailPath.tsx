@@ -27,6 +27,7 @@ import { fetchAxisTitleDetailsFn } from "@/lib/yocinema-axis.functions";
 import { warmAxisStream } from "@/lib/stream-warm";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
+import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
@@ -358,6 +359,16 @@ function AxisTitleDetailPage() {
                     <Film className="size-4" /> Watch Trailer
                   </Button>
                 )}
+
+                <AdminUnpublishMovieButton
+                  title={details.title}
+                  detailPath={details.detailPath}
+                  posterUrl={details.cover}
+                  vjName={details.country}
+                  releaseYear={year ? Number(year) : null}
+                  redirectTo={isNigeria ? "/nollywood" : "/originals"}
+                  size="lg"
+                />
               </div>
             </div>
           </div>

@@ -1696,7 +1696,7 @@ export async function authorizeVidSrcPlayback(params: {
       success: false,
       provider: "vidsrc",
       code: "PROVIDER_DISABLED",
-      error: "VidSrc playback provider is currently disabled.",
+      error: "This streaming server is currently paused.",
       status: 503,
     };
   }
@@ -1707,7 +1707,7 @@ export async function authorizeVidSrcPlayback(params: {
         success: false,
         provider: "vidsrc",
         code: "CONTENT_TYPE_DISABLED",
-        error: "VidSrc movie playback is currently disabled.",
+        error: "Movie playback on this server is currently paused.",
         status: 403,
       };
     }
@@ -1716,7 +1716,7 @@ export async function authorizeVidSrcPlayback(params: {
         success: false,
         provider: "vidsrc",
         code: "CONTENT_TYPE_DISABLED",
-        error: "VidSrc TV show playback is currently disabled.",
+        error: "TV show playback on this server is currently paused.",
         status: 403,
       };
     }

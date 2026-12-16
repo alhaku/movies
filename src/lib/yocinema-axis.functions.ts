@@ -143,9 +143,29 @@ export const fetchAxisHomeFn = createServerFn({ method: "GET" }).handler(
     }
     try {
       await assertNonTranslatedAccess("fetchAxisHomeFn");
-      const axis = await import("./yocinema-axis.server");
-      const data = await axis.getAxisHome();
-      return { ok: true, data };
+      const [axis, { filterPublishedAxisSubjects, getUnpublishedMoviesSnapshot }] =
+        await Promise.all([
+          import("./yocinema-axis.server"),
+          import("./unpublished-movies.server"),
+        ]);
+      const [rawData, unpublished] = await Promise.all([
+        axis.getAxisHome(),
+        getUnpublishedMoviesSnapshot(),
+      ]);
+      const banners = filterPublishedAxisSubjects(rawData.banners, unpublished);
+      const sections = rawData.sections.map((sec) => ({
+        ...sec,
+        items: filterPublishedAxisSubjects(sec.items, unpublished),
+      }));
+      return {
+        ok: true,
+        data: {
+          ...rawData,
+          banners,
+          bannerCount: banners.length,
+          sections,
+        },
+      };
     } catch (err) {
       const e = toSafeError(err);
       return { ok: false, error: e.message, status: e.status };
@@ -187,9 +207,17 @@ export const fetchAxisTrendingFn = createServerFn({ method: "POST" })
     }
     try {
       await assertNonTranslatedAccess("fetchAxisTrendingFn");
-      const axis = await import("./yocinema-axis.server");
+      const [axis, { filterPublishedAxisSubjects, getUnpublishedMoviesSnapshot }] =
+        await Promise.all([
+          import("./yocinema-axis.server"),
+          import("./unpublished-movies.server"),
+        ]);
       const countryFilter = data.feedMode === "nigeria" ? "Nigeria" : null;
-      const items = await axis.getAxisTrending(data.limit ?? 30, countryFilter);
+      const [rawItems, unpublished] = await Promise.all([
+        axis.getAxisTrending(data.limit ?? 30, countryFilter),
+        getUnpublishedMoviesSnapshot(),
+      ]);
+      const items = filterPublishedAxisSubjects(rawItems, unpublished);
       return { ok: true, items };
     } catch (err) {
       return { ok: false, error: toSafeError(err).message };
@@ -228,9 +256,17 @@ export const fetchAxisBrowseFn = createServerFn({ method: "POST" })
       }
       try {
         await assertNonTranslatedAccess("fetchAxisBrowseFn");
-        const axis = await import("./yocinema-axis.server");
-        const res = await axis.browseAxis(data);
-        return { ok: true, data: res };
+        const [axis, { filterPublishedAxisSubjects, getUnpublishedMoviesSnapshot }] =
+          await Promise.all([
+            import("./yocinema-axis.server"),
+            import("./unpublished-movies.server"),
+          ]);
+        const [res, unpublished] = await Promise.all([
+          axis.browseAxis(data),
+          getUnpublishedMoviesSnapshot(),
+        ]);
+        const results = filterPublishedAxisSubjects(res.results, unpublished);
+        return { ok: true, data: { ...res, results, count: results.length } };
       } catch (err) {
         const e = toSafeError(err);
         return { ok: false, error: e.message, status: e.status };
@@ -258,9 +294,17 @@ export const fetchAxisSearchFn = createServerFn({ method: "POST" })
       }
       try {
         await assertNonTranslatedAccess("fetchAxisSearchFn");
-        const axis = await import("./yocinema-axis.server");
-        const res = await axis.searchAxis(data);
-        return { ok: true, ...res };
+        const [axis, { filterPublishedAxisSubjects, getUnpublishedMoviesSnapshot }] =
+          await Promise.all([
+            import("./yocinema-axis.server"),
+            import("./unpublished-movies.server"),
+          ]);
+        const [res, unpublished] = await Promise.all([
+          axis.searchAxis(data),
+          getUnpublishedMoviesSnapshot(),
+        ]);
+        const results = filterPublishedAxisSubjects(res.results, unpublished);
+        return { ok: true, ...res, results, count: results.length };
       } catch (err) {
         const e = toSafeError(err);
         return { ok: false, error: e.message, status: e.status };
@@ -316,8 +360,29 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
       }
       try {
         await assertNonTranslatedAccess("fetchAxisTitleDetailsFn");
-        const axis = await import("./yocinema-axis.server");
+        const [
+          axis,
+          { filterPublishedAxisSubjects, getUnpublishedMoviesSnapshot, isAxisTitleUnpublished },
+        ] = await Promise.all([
+          import("./yocinema-axis.server"),
+          import("./unpublished-movies.server"),
+        ]);
+        const unpublished = await getUnpublishedMoviesSnapshot();
+        if (isAxisTitleUnpublished(data.detailPath, unpublished)) {
+          return {
+            ok: false,
+            error: "This title is not currently available.",
+            status: 404,
+          };
+        }
         const details = await axis.getAxisDetails(data.detailPath);
+        if (isAxisTitleUnpublished(details.detailPath, unpublished)) {
+          return {
+            ok: false,
+            error: "This title is not currently available.",
+            status: 404,
+          };
+        }
         const isTv = details.type === "tv";
         const firstGenre = details.genre
           .split(",")
@@ -346,7 +411,7 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
           boundedRelated,
         ]);
 
-        const moreLikeThis = (relatedRes?.results ?? [])
+        const moreLikeThis = filterPublishedAxisSubjects(relatedRes?.results ?? [], unpublished)
           .filter((item) => item.detailPath !== details.detailPath)
           .slice(0, 15);
 
@@ -378,7 +443,14 @@ export const warmAxisStreamFn = createServerFn({ method: "POST" })
     if (HIDE_AXIS_MOVIES) return { ok: false, preconnectOrigin: null };
     try {
       await assertNonTranslatedAccess("warmAxisStreamFn");
-      const axis = await import("./yocinema-axis.server");
+      const [axis, { getUnpublishedMoviesSnapshot, isAxisTitleUnpublished }] = await Promise.all([
+        import("./yocinema-axis.server"),
+        import("./unpublished-movies.server"),
+      ]);
+      const unpublished = await getUnpublishedMoviesSnapshot();
+      if (isAxisTitleUnpublished(data.detailPath, unpublished)) {
+        return { ok: false, preconnectOrigin: null };
+      }
       const stream = await axis.getAxisStream({
         detailPath: data.detailPath,
         type: data.type,
@@ -472,11 +544,25 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       .then((value) => ({ ok: true as const, value }))
       .catch((error: unknown) => ({ ok: false as const, error }));
 
-    const [verification, rawPreviewRemaining, streamOutcome] = await Promise.all([
+    const [verification, rawPreviewRemaining, streamOutcome, unpublishedSnap] = await Promise.all([
       verificationPromise,
       previewPromise,
       streamPromise,
+      import("./unpublished-movies.server").then((m) => m.getUnpublishedMoviesSnapshot()),
     ]);
+
+    const isAdmin = verification.reason === "admin";
+    if (!isAdmin) {
+      const { isAxisTitleUnpublished } = await import("./unpublished-movies.server");
+      if (isAxisTitleUnpublished(data.detailPath, unpublishedSnap)) {
+        return {
+          ok: false,
+          reason: "not-available",
+          message: "This title is not currently available.",
+          status: 404,
+        };
+      }
+    }
 
     const isPremium = verification.hasUnlimitedAccess;
     const previewRemaining = isPremium ? null : rawPreviewRemaining;

@@ -1,0 +1,3 @@
+[install]
+# Cap concurrent registry sockets to avoid saturating container egress limits
+networkConcurrency = 8

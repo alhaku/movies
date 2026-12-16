@@ -108,7 +108,7 @@ export function BunnyStreamPlayer({
   const [playing, setPlaying] = useState(false);
   const [ended, setEnded] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(
-    validUrl ? null : "Invalid Bunny Stream playback URL.",
+    validUrl ? null : "Invalid MovieStream playback URL.",
   );
   const [offline, setOffline] = useState(false);
   const [showHeader, setShowHeader] = useState(true);
@@ -535,7 +535,7 @@ export function BunnyStreamPlayer({
             }}
             onError={() => {
               setLoading(false);
-              setErrorMsg("Failed to load the Bunny Stream player. Please try again.");
+              setErrorMsg("Failed to load the MovieStream player. Please try again.");
             }}
             className="h-full w-full border-0 bg-black"
           />

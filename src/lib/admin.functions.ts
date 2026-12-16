@@ -1276,6 +1276,452 @@ export const toggleAdminMovieFlagFn = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+const BulkSetDbMoviesPublishedInput = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(200),
+  published: z.boolean(),
+});
+
+export const bulkSetDbMoviesPublishedFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof BulkSetDbMoviesPublishedInput>) =>
+    BulkSetDbMoviesPublishedInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const uniqueIds = [...new Set(data.ids)];
+    const { error } = await supabaseAdmin
+      .from("movies")
+      .update({ published: data.published, updated_at: new Date().toISOString() })
+      .in("id", uniqueIds);
+    if (error) throw new Error(error.message);
+
+    const { invalidateCatalogCache } = await import("./cache.server");
+    invalidateCatalogCache();
+
+    await logAdminAction({
+      actor,
+      action: data.published ? "admin.movie.bulk_publish" : "admin.movie.bulk_unpublish",
+      targetType: "movie",
+      targetId: uniqueIds[0] ?? "bulk",
+      metadata: { count: uniqueIds.length, published: data.published },
+    });
+    return { ok: true, count: uniqueIds.length, published: data.published };
+  });
+
+export type AdminLiveCatalogMovieRow = {
+  itemKey: string;
+  source: "live" | "axis";
+  munowatchId: string | null;
+  detailPath: string | null;
+  slug: string | null;
+  title: string;
+  posterUrl: string;
+  vjName: string;
+  releaseYear: number | null;
+  genres: string[];
+  published: boolean;
+  unpublishedAt: string | null;
+  unpublishedReason: string;
+};
+
+const AdminLiveMoviesQueryInput = z
+  .object({
+    page: z.number().int().min(1).optional(),
+    pageSize: z.number().int().min(5).max(100).optional(),
+    search: z.string().trim().max(120).optional(),
+    status: z.enum(["all", "published", "unpublished"]).optional(),
+    source: z.enum(["live", "axis", "all"]).optional(),
+  })
+  .optional();
+
+export const getAdminLiveMoviesFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminLiveMoviesQueryInput>) =>
+    AdminLiveMoviesQueryInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess } = await import("./admin-auth.server");
+    await requireAdminAccess(context);
+
+    const { page, pageSize } = normalizePagination(data?.page, data?.pageSize, {
+      defaultPageSize: 25,
+      maxPageSize: 100,
+    });
+    const search = (data?.search ?? "").trim();
+    const searchLower = search.toLowerCase();
+    const statusFilter = data?.status ?? "all";
+    const sourceFilter = data?.source ?? "live";
+
+    const [
+      {
+        buildUnpublishedMovieKey,
+        getUnpublishedMoviesSnapshot,
+        isAxisTitleUnpublished,
+        isLiveMovieUnpublished,
+      },
+      { loadLiveMunowatchCatalog, searchLiveMunowatch },
+    ] = await Promise.all([
+      import("./unpublished-movies.server"),
+      import("./munowatch-live.server"),
+    ]);
+
+    const unpublishedSnap = await getUnpublishedMoviesSnapshot({ forceRefresh: true });
+    const rowsByKey = new Map<string, AdminLiveCatalogMovieRow>();
+
+    // 1. Live Translated movies (MunoWatch / SoftWatch)
+    if (sourceFilter === "live" || sourceFilter === "all") {
+      const [liveCatalog, liveSearchHits] = await Promise.all([
+        loadLiveMunowatchCatalog({ includeUnpublished: true }).catch(() => ({
+          movies: [],
+          series: [],
+        })),
+        search.length >= 2
+          ? searchLiveMunowatch(search, "movie", {
+              maxWaitMs: 1_200,
+              includeUnpublished: true,
+            }).catch(() => ({ movies: [], series: [] }))
+          : Promise.resolve({ movies: [], series: [] }),
+      ]);
+
+      const combinedLive = [...liveCatalog.movies, ...liveSearchHits.movies];
+      for (const m of combinedLive) {
+        const key = buildUnpublishedMovieKey({
+          source: "live",
+          munowatchId: m.munowatch_id ?? null,
+          slug: m.slug,
+        });
+        if (!key || rowsByKey.has(key)) continue;
+        const hiddenRec = unpublishedSnap.byKey.get(key) ?? null;
+        const isUnpublished = Boolean(hiddenRec) || isLiveMovieUnpublished(m, unpublishedSnap);
+        rowsByKey.set(key, {
+          itemKey: key,
+          source: "live",
+          munowatchId: m.munowatch_id ?? null,
+          detailPath: null,
+          slug: m.slug,
+          title: m.title,
+          posterUrl: m.poster_url ?? "",
+          vjName: m.vj_name ?? "",
+          releaseYear: Number.isFinite(m.release_year) && m.release_year > 0 ? m.release_year : null,
+          genres: m.genres.map((g) => g.name).filter(Boolean),
+          published: !isUnpublished,
+          unpublishedAt: hiddenRec?.unpublishedAt ?? null,
+          unpublishedReason: hiddenRec?.reason ?? "",
+        });
+      }
+    }
+
+    // 2. Non-Translated / Nollywood (Axis) movies when requested
+    if (sourceFilter === "axis" || (sourceFilter === "all" && statusFilter !== "unpublished")) {
+      try {
+        const axis = await import("./yocinema-axis.server");
+        const subjects =
+          search.length >= 2
+            ? (await axis.searchAxis({ q: search, limit: 50 })).results
+            : await axis.getAxisTrending(60, null);
+        for (const s of subjects) {
+          if (!s.detailPath) continue;
+          const key = buildUnpublishedMovieKey({
+            source: "axis",
+            detailPath: s.detailPath,
+          });
+          if (!key || rowsByKey.has(key)) continue;
+          const hiddenRec = unpublishedSnap.byKey.get(key) ?? null;
+          const isUnpublished =
+            Boolean(hiddenRec) || isAxisTitleUnpublished(s.detailPath, unpublishedSnap);
+          const yrMatch = /\b(19\d{2}|20\d{2})\b/.exec(s.releaseDate ?? "");
+          rowsByKey.set(key, {
+            itemKey: key,
+            source: "axis",
+            munowatchId: null,
+            detailPath: s.detailPath,
+            slug: null,
+            title: s.title,
+            posterUrl: s.cover ?? "",
+            vjName: s.country ?? "",
+            releaseYear: yrMatch ? Number(yrMatch[1]) : null,
+            genres: (s.genre ?? "")
+              .split(/[,/|]/)
+              .map((g) => g.trim())
+              .filter(Boolean),
+            published: !isUnpublished,
+            unpublishedAt: hiddenRec?.unpublishedAt ?? null,
+            unpublishedReason: hiddenRec?.reason ?? "",
+          });
+        }
+      } catch {
+        // Axis upstream may be unavailable; still include persisted unpublished Axis items below
+      }
+    }
+
+    // 3. Always include persisted unpublished items matching the source filter so admins can always restore them
+    for (const rec of unpublishedSnap.items) {
+      if (sourceFilter !== "all" && rec.source !== sourceFilter) continue;
+      const existing = rowsByKey.get(rec.itemKey);
+      if (existing) {
+        existing.published = false;
+        existing.unpublishedAt = rec.unpublishedAt;
+        existing.unpublishedReason = rec.reason;
+      } else {
+        rowsByKey.set(rec.itemKey, {
+          itemKey: rec.itemKey,
+          source: rec.source,
+          munowatchId: rec.munowatchId,
+          detailPath: rec.detailPath,
+          slug: rec.slug,
+          title: rec.title,
+          posterUrl: rec.posterUrl,
+          vjName: rec.vjName,
+          releaseYear: rec.releaseYear,
+          genres: [],
+          published: false,
+          unpublishedAt: rec.unpublishedAt,
+          unpublishedReason: rec.reason,
+        });
+      }
+    }
+
+    let allRows = [...rowsByKey.values()];
+
+    if (searchLower) {
+      allRows = allRows.filter(
+        (row) =>
+          row.title.toLowerCase().includes(searchLower) ||
+          (row.slug ?? "").toLowerCase().includes(searchLower) ||
+          (row.detailPath ?? "").toLowerCase().includes(searchLower) ||
+          (row.munowatchId ?? "").toLowerCase().includes(searchLower) ||
+          row.vjName.toLowerCase().includes(searchLower) ||
+          row.genres.some((g) => g.toLowerCase().includes(searchLower)),
+      );
+    }
+
+    const totalPublished = allRows.filter((r) => r.published).length;
+    const totalUnpublished = allRows.filter((r) => !r.published).length;
+
+    if (statusFilter === "published") {
+      allRows = allRows.filter((r) => r.published);
+    } else if (statusFilter === "unpublished") {
+      allRows = allRows.filter((r) => !r.published);
+    }
+
+    if (statusFilter === "unpublished") {
+      allRows.sort((a, b) => (b.unpublishedAt ?? "").localeCompare(a.unpublishedAt ?? ""));
+    }
+
+    const total = allRows.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    const items = allRows.slice(start, start + pageSize);
+
+    return {
+      ...buildPaginatedResult(items, total, safePage, pageSize),
+      summary: {
+        totalPublished,
+        totalUnpublished,
+        totalStoredUnpublished: unpublishedSnap.items.length,
+        totalLiveUnpublished: unpublishedSnap.items.filter((i) => i.source === "live").length,
+        totalAxisUnpublished: unpublishedSnap.items.filter((i) => i.source === "axis").length,
+        storageBackend: unpublishedSnap.storageBackend,
+      },
+    };
+  });
+
+const ExternalMovieModerationItemSchema = z.object({
+  source: z.enum(["live", "axis"]),
+  itemKey: z.string().trim().max(240).optional(),
+  munowatchId: z.string().trim().max(80).nullable().optional(),
+  detailPath: z.string().trim().max(200).nullable().optional(),
+  slug: z.string().trim().max(200).nullable().optional(),
+  title: z.string().trim().min(1).max(240),
+  posterUrl: z.string().trim().max(600).nullable().optional(),
+  vjName: z.string().trim().max(120).nullable().optional(),
+  releaseYear: z.number().int().min(1888).max(2100).nullable().optional(),
+});
+
+const SetExternalMoviesPublishedInput = z.object({
+  published: z.boolean(),
+  reason: z.string().trim().max(300).optional(),
+  items: z.array(ExternalMovieModerationItemSchema).min(1).max(200),
+});
+
+export const setExternalMoviesPublishedFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof SetExternalMoviesPublishedInput>) =>
+    SetExternalMoviesPublishedInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const {
+      buildUnpublishedMovieKey,
+      republishExternalMovies,
+      unpublishExternalMovies,
+    } = await import("./unpublished-movies.server");
+
+    let count = 0;
+    let totalUnpublished = 0;
+
+    if (!data.published) {
+      const res = await unpublishExternalMovies(
+        data.items.map((item) => ({
+          source: item.source,
+          munowatchId: item.munowatchId ?? null,
+          detailPath: item.detailPath ?? null,
+          slug: item.slug ?? null,
+          title: item.title,
+          posterUrl: item.posterUrl ?? "",
+          vjName: item.vjName ?? "",
+          releaseYear: item.releaseYear ?? null,
+          reason: data.reason ?? "",
+        })),
+        { userId: actor.userId, email: actor.email },
+      );
+      count = res.saved.length;
+      totalUnpublished = res.snapshot.items.length;
+    } else {
+      const keys = data.items
+        .map(
+          (item) =>
+            item.itemKey?.trim() ||
+            buildUnpublishedMovieKey({
+              source: item.source,
+              munowatchId: item.munowatchId ?? null,
+              detailPath: item.detailPath ?? null,
+              slug: item.slug ?? null,
+            }),
+        )
+        .filter((k): k is string => Boolean(k));
+      const res = await republishExternalMovies(keys);
+      count = res.removedKeys.length;
+      totalUnpublished = res.snapshot.items.length;
+    }
+
+    await logAdminAction({
+      actor,
+      action: data.published ? "admin.movie.republish_external" : "admin.movie.unpublish_external",
+      targetType: "catalog_unpublished_movies",
+      targetId: data.items[0]?.itemKey || data.items[0]?.slug || data.items[0]?.detailPath || "bulk",
+      metadata: {
+        count,
+        published: data.published,
+        sampleTitles: data.items.slice(0, 5).map((i) => i.title),
+      },
+    });
+
+    return { ok: true, count, published: data.published, totalUnpublished };
+  });
+
+const QuickUnpublishMovieInput = z.object({
+  movieId: z.string().trim().max(80).nullable().optional(),
+  slug: z.string().trim().max(200).nullable().optional(),
+  munowatchId: z.string().trim().max(80).nullable().optional(),
+  detailPath: z.string().trim().max(200).nullable().optional(),
+  title: z.string().trim().min(1).max(240),
+  posterUrl: z.string().trim().max(600).nullable().optional(),
+  vjName: z.string().trim().max(120).nullable().optional(),
+  releaseYear: z.number().int().min(1888).max(2100).nullable().optional(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const unpublishCatalogMovieQuickFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof QuickUnpublishMovieInput>) =>
+    QuickUnpublishMovieInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { invalidateCatalogCache } = await import("./cache.server");
+    const { unpublishExternalMovies } = await import("./unpublished-movies.server");
+
+    let unpublishedDb = false;
+    let unpublishedExternal = false;
+
+    if (data.detailPath) {
+      const res = await unpublishExternalMovies(
+        [
+          {
+            source: "axis",
+            detailPath: data.detailPath,
+            title: data.title,
+            posterUrl: data.posterUrl ?? "",
+            vjName: data.vjName ?? "",
+            releaseYear: data.releaseYear ?? null,
+            reason: data.reason ?? "",
+          },
+        ],
+        { userId: actor.userId, email: actor.email },
+      );
+      unpublishedExternal = res.saved.length > 0;
+    } else {
+      const isLiveTarget = Boolean(data.munowatchId) || Boolean(data.slug && /-mw-\d+$/i.test(data.slug));
+      if (isLiveTarget) {
+        const res = await unpublishExternalMovies(
+          [
+            {
+              source: "live",
+              munowatchId: data.munowatchId ?? null,
+              slug: data.slug ?? null,
+              title: data.title,
+              posterUrl: data.posterUrl ?? "",
+              vjName: data.vjName ?? "",
+              releaseYear: data.releaseYear ?? null,
+              reason: data.reason ?? "",
+            },
+          ],
+          { userId: actor.userId, email: actor.email },
+        );
+        unpublishedExternal = res.saved.length > 0;
+      }
+
+      try {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const nowIso = new Date().toISOString();
+        const isUuid = Boolean(
+          data.movieId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.movieId),
+        );
+        if (isUuid && data.movieId) {
+          const { data: updated } = await supabaseAdmin
+            .from("movies")
+            .update({ published: false, updated_at: nowIso })
+            .eq("id", data.movieId)
+            .select("id");
+          if (updated && updated.length > 0) unpublishedDb = true;
+        }
+        if (!unpublishedDb && data.slug) {
+          const { data: updatedBySlug } = await supabaseAdmin
+            .from("movies")
+            .update({ published: false, updated_at: nowIso })
+            .eq("slug", data.slug)
+            .select("id");
+          if (updatedBySlug && updatedBySlug.length > 0) unpublishedDb = true;
+        }
+      } catch {
+        // Ignore DB lookup errors if already unpublished in live moderation store
+      }
+    }
+
+    invalidateCatalogCache();
+
+    await logAdminAction({
+      actor,
+      action: "admin.movie.quick_unpublish",
+      targetType: data.detailPath ? "axis_movie" : "movie",
+      targetId: data.detailPath || data.slug || data.movieId || data.munowatchId || "unknown",
+      metadata: {
+        title: data.title,
+        unpublishedDb,
+        unpublishedExternal,
+      },
+    });
+
+    return { ok: true, unpublishedDb, unpublishedExternal };
+  });
+
 export const deleteAdminMovieFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: z.infer<typeof DeleteByIdInput>) => DeleteByIdInput.parse(data))

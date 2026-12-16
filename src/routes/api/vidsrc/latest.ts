@@ -47,7 +47,7 @@ export async function handleVidSrcLatestRequest(request: Request): Promise<Respo
         success: false,
         provider: "vidsrc",
         code: "UNAUTHORIZED",
-        error: "Authentication required to query VidSrc latest listings.",
+        error: "Authentication required to query latest listings.",
       },
       401,
       request,

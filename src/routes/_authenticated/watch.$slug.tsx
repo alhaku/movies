@@ -394,10 +394,10 @@ function WatchMovie() {
 
     const modeLabel =
       effectiveRiveMode === "aggregator"
-        ? "RiveStream Aggregator"
+        ? "Server 2 (Multi)"
         : effectiveRiveMode === "torrent"
-          ? "RiveStream Torrent"
-          : "RiveStream Standard";
+          ? "Server 3 (Alt)"
+          : "Server 1 (HD)";
 
     return (
       <RiveStreamEmbedPlayer
@@ -443,7 +443,7 @@ function WatchMovie() {
         embedUrl={vidsrcData?.success ? vidsrcData.embedUrl : null}
         allowedOrigin={vidsrcConfigQuery.data?.allowedOrigin}
         supportsPlayerEvents={vidsrcConfigQuery.data?.supportsPlayerEvents}
-        modeLabel="VidSrc"
+        modeLabel="Server 4 (HD)"
         isResolving={vidsrcPlaybackQuery.isLoading || vidsrcPlaybackQuery.isFetching}
         resolveError={vidsrcData && !vidsrcData.success ? vidsrcData.error : null}
         title={displayTitle}

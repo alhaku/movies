@@ -291,7 +291,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
         if (err instanceof Error && err.name === "AbortError") return;
         if (!controller.signal.aborted) {
           setMetaWarning(
-            `Could not verify live metadata on ${approvedDomain}. Playback may still work.`,
+            "Could not verify live title metadata. Playback may still work.",
           );
         }
       })
@@ -588,7 +588,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           category: "clickShield",
           method: "click-shield",
           target: "Protected video click (kept inside MovieStream)",
-          rule: "VidSrc Click-Shield",
+          rule: "MovieStream Click-Shield",
         });
       }
     },
@@ -597,7 +597,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
   return (
     <section
-      aria-label={`VidSrc Theater Player: ${resolvedTitle}`}
+      aria-label={`MovieStream Player: ${resolvedTitle}`}
       data-testid="vidsrc-theater-player"
       data-ms-ui="theater-player"
       className="mb-6 w-full max-w-full min-w-0 sm:mb-8"
@@ -681,8 +681,8 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                 <strong className="text-white">Preview pane sandbox detected:</strong> This
                 embedded preview wraps MovieStream in an outer{" "}
                 <code className="rounded bg-black/40 px-1">&lt;iframe sandbox&gt;</code>, which
-                browsers automatically inherit into child frames and VidSrc rejects. Open
-                MovieStream directly in a full browser tab to play VidSrc videos.
+                browsers automatically inherit into child frames and can block video playback. Open
+                MovieStream directly in a full browser tab to play.
               </p>
             </div>
             <a
@@ -868,8 +868,8 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     recordAdShieldBlock({
                       category: "clickShield",
                       method: "auxclick",
-                      target: "Blocked middle-click new tab over VidSrc player",
-                      rule: "VidSrc Click-Shield",
+                      target: "Blocked middle-click new tab over video player",
+                      rule: "MovieStream Click-Shield",
                     });
                   }}
                   onContextMenu={(e) => {
@@ -878,8 +878,8 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                     recordAdShieldBlock({
                       category: "clickShield",
                       method: "contextmenu",
-                      target: "Blocked context-menu trap over VidSrc player",
-                      rule: "VidSrc Click-Shield",
+                      target: "Blocked context-menu trap over video player",
+                      rule: "MovieStream Click-Shield",
                     });
                   }}
                   className={cn(
@@ -910,9 +910,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center text-white/75">
               <AlertTriangle className="size-8 text-primary" />
-              <p className="text-sm font-medium text-white">Invalid VidSrc Title ID</p>
+              <p className="text-sm font-medium text-white">Invalid Title ID</p>
               <p className="max-w-sm text-xs text-white/60">
-                A valid IMDb ID (tt...) or numeric TMDB ID is required to play on VidSrc.
+                A valid title identifier is required to start playback on MovieStream.
               </p>
             </div>
           )}

@@ -82,7 +82,7 @@ export const Route = createFileRoute("/_authenticated/watch/vidsrc")({
   },
   head: () => ({
     meta: [
-      { title: "VidSrc Player — MovieStream" },
+      { title: "MovieStream Player" },
       { name: "robots", content: "noindex" },
     ],
   }),
@@ -186,12 +186,12 @@ function WatchVidSrcPage() {
     search.title || (search.type === "tv" ? `TV Series ${sourceId}` : `Movie ${sourceId}`);
   const displaySubtitle =
     search.type === "tv"
-      ? `Season ${season} · Episode ${episode}${search.year ? ` · ${search.year}` : ""} · VidSrc`
-      : `${search.year ? `${search.year} · ` : ""}VidSrc`;
+      ? `Season ${season} · Episode ${episode}${search.year ? ` · ${search.year}` : ""}`
+      : `${search.year ? `${search.year} · ` : ""}MovieStream`;
 
   useEffect(() => {
     if (typeof document !== "undefined") {
-      document.title = `${displayTitle} — VidSrc · MovieStream`;
+      document.title = `${displayTitle} — MovieStream`;
     }
   }, [displayTitle]);
 
@@ -200,10 +200,10 @@ function WatchVidSrcPage() {
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col items-center justify-center px-6 text-center">
         <h1 className="font-display text-3xl text-foreground">Title Not Found</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Choose a movie or TV show from the VidSrc tab to start watching inside MovieStream.
+          Choose a movie or TV show from Cinema HD to start watching inside MovieStream.
         </p>
         <Button asChild variant="hero" className="mt-6">
-          <Link to="/vidsrc">Browse VidSrc</Link>
+          <Link to="/vidsrc">Browse Cinema HD</Link>
         </Button>
       </div>
     );
@@ -257,7 +257,7 @@ function WatchVidSrcPage() {
         playbackData && !playbackData.success
           ? playbackData.error
           : playbackQuery.isError
-            ? "Could not connect to the VidSrc playback service. Please try again."
+            ? "Could not connect to the playback service. Please try again."
             : null
       }
       onEpisodeChange={search.type === "tv" ? handleEpisodeChange : undefined}

@@ -40,9 +40,9 @@ const CATEGORY_META: Array<{
 }> = [
   {
     key: "clickShield",
-    title: "VidSrc Click-Shield (Block New-Tab Clicks)",
+    title: "MovieStream Click-Shield (Block New-Tab Clicks)",
     description:
-      "Absorbs clicks over the VidSrc player and routes Play, Pause, Seek, and Fullscreen through MovieStream so clicks never spawn ad tabs.",
+      "Absorbs clicks over the video player and routes Play, Pause, Seek, and Fullscreen through MovieStream so clicks never spawn ad tabs.",
     ruleSummary: "Active player guard",
   },
   {
@@ -515,11 +515,11 @@ export const AdBlockerPanel: React.FC<AdBlockerPanelProps> = ({ onClose, classNa
           <span className="inline-flex items-center gap-0.5 font-medium text-emerald-400">
             <Lock className="size-3" /> Click-Shield locked
           </span>{" "}
-          intercepts clicks over the VidSrc frame and controls playback through MovieStream&apos;s
-          safe controls so VidSrc&apos;s inner popunder traps never receive clicks. If you unlock
-          direct player clicks to use VidSrc&apos;s inner menus, browser Same-Origin Policy
-          prevents host JavaScript from blocking scripts inside a cross-origin iframe — re-lock
-          Click-Shield right after selecting your server or subtitles, or pair with{" "}
+          intercepts clicks over the embedded player and controls playback through MovieStream&apos;s
+          safe controls so popunder traps never receive clicks. If you unlock direct player clicks
+          to use inner player menus, browser Same-Origin Policy prevents host JavaScript from
+          blocking scripts inside a cross-origin iframe — re-lock Click-Shield right after
+          selecting your server or subtitles, or pair with{" "}
           <strong className="text-white">uBlock Origin</strong> /{" "}
           <strong className="text-white">Brave Shields</strong>.
         </p>

@@ -129,7 +129,7 @@ function WatchRiveStreamPage() {
   const availableSources = useMemo(
     () =>
       buildAvailablePlaybackSources({
-        primaryLabel: usingVidSrc ? "VidSrc" : "RiveStream",
+        primaryLabel: "MovieStream Player",
         hasPrimarySource: false,
         contentType: search.type,
         tmdbId: hasValidTmdbId ? search.tmdbId : null,
@@ -218,26 +218,18 @@ function WatchRiveStreamPage() {
     [updateSearch],
   );
 
-  // Keep document title crisp when switching episodes or providers
-  const providerDisplay = usingVidSrc ? "VidSrc" : "RiveStream";
-  const fallbackIdLabel = hasValidTmdbId
-    ? `TMDB #${search.tmdbId}`
-    : search.imdbId
-      ? `IMDb ${search.imdbId}`
-      : "";
+  // Keep document title crisp when switching episodes or servers
+  const providerDisplay = "MovieStream Player";
   const displayTitle =
-    search.title ||
-    (search.type === "tv"
-      ? `TV Series ${fallbackIdLabel || ""}`.trim()
-      : `Movie ${fallbackIdLabel || ""}`.trim());
+    search.title || (search.type === "tv" ? "TV Series" : "Movie");
   const displaySubtitle =
     search.type === "tv"
-      ? `Season ${season} · Episode ${episode}${search.year ? ` · ${search.year}` : ""} · ${providerDisplay}`
-      : `${search.year ? `${search.year} · ` : ""}${fallbackIdLabel ? `${fallbackIdLabel} · ` : ""}${providerDisplay}`;
+      ? `Season ${season} · Episode ${episode}${search.year ? ` · ${search.year}` : ""}`
+      : `${search.year ? `${search.year} · ` : ""}MovieStream`;
 
   useEffect(() => {
     if (typeof document !== "undefined") {
-      document.title = `${displayTitle} — ${providerDisplay} · MovieStream`;
+      document.title = `${displayTitle} — MovieStream`;
     }
   }, [displayTitle, providerDisplay]);
 
@@ -246,12 +238,12 @@ function WatchRiveStreamPage() {
       <div className="mx-auto flex min-h-[75vh] max-w-md flex-col items-center justify-center px-6 text-center">
         <h1 className="font-display text-3xl text-foreground">Invalid Title ID</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Choose a movie or TV show from the {returnTo === "/vidsrc" ? "VidSrc" : "RiveStream"} tab
-          to start watching.
+          Choose a movie or TV show from {returnTo === "/vidsrc" ? "Cinema HD" : "Stream Hub"} to
+          start watching.
         </p>
         <Button asChild variant="hero" className="mt-6">
           <Link to={returnTo}>
-            Browse {returnTo === "/vidsrc" ? "VidSrc" : "RiveStream"}
+            Browse {returnTo === "/vidsrc" ? "Cinema HD" : "Stream Hub"}
           </Link>
         </Button>
       </div>
@@ -288,12 +280,12 @@ function WatchRiveStreamPage() {
       : undefined;
 
   const modeLabel = usingVidSrc
-    ? "VidSrc"
+    ? "Server 4 (HD)"
     : resolvedMode === "aggregator"
-      ? "RiveStream Aggregator"
+      ? "Server 2 (Multi)"
       : resolvedMode === "torrent"
-        ? "RiveStream Torrent"
-        : "RiveStream Standard";
+        ? "Server 3 (Alt)"
+        : "Server 1 (HD)";
 
   const headerActions = (
     <div className="flex items-center gap-1.5 sm:gap-2">

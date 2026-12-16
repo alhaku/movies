@@ -134,10 +134,18 @@ export const Route = createFileRoute("/api/mobile/stream")({
             if (liveHit) {
               isLiveMunowatchTarget = true;
               resolvedMovieId = munowatchMovieUuid(liveHit.munowatchId);
+              const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
+                "@/lib/unpublished-movies.server"
+              );
+              const unpublishedSnap = await getUnpublishedMoviesSnapshot();
+              const isUnpublishedLive = isLiveMovieUnpublished(
+                { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
+                unpublishedSnap,
+              );
               movieRowFallback = {
                 id: resolvedMovieId,
                 slug: liveHit.slug,
-                published: true,
+                published: !isUnpublishedLive,
                 yocinema_id: null,
                 munowatch_id: liveHit.munowatchId,
                 munowatch_series_code: null,

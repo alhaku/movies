@@ -267,7 +267,7 @@ export function AppDownloadPageContent({ release }: { release: PublicAndroidAppR
             ) : (
               <p className="mt-4 text-sm text-muted-foreground">
                 {release
-                  ? "Includes performance optimizations, Bunny Stream adaptive playback support, promo codes, and stability improvements for Android devices."
+                  ? "Includes performance optimizations, adaptive HD playback support, Android TV remote compatibility, promo codes, and stability improvements for Android mobile and TV devices."
                   : "Release notes will appear here as soon as the latest Movie Stream APK is published."}
               </p>
             )}

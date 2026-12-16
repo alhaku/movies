@@ -81,7 +81,7 @@ export async function handleVidSrcDownloadRequest(request: Request): Promise<Res
         ok: false,
         provider: "vidsrc",
         code: "UNAUTHORIZED",
-        error: "Authentication required to download VidSrc movies.",
+        error: "Authentication required to download movies.",
       },
       401,
       request,

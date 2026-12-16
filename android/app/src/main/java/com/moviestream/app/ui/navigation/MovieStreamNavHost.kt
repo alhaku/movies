@@ -2,6 +2,8 @@ package com.moviestream.app.ui.navigation
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -39,6 +41,16 @@ import com.moviestream.app.ui.screens.SplashScreen
 import com.moviestream.app.ui.screens.SubscriptionScreen
 import com.moviestream.app.ui.screens.VideoPlayerScreen
 import com.moviestream.app.ui.theme.MsBgPrimary
+import com.moviestream.app.ui.tv.LocalIsTvMode
+import com.moviestream.app.ui.tv.TvHomeScreen
+import com.moviestream.app.ui.tv.TvMovieDetailScreen
+import com.moviestream.app.ui.tv.TvMoviesBrowseScreen
+import com.moviestream.app.ui.tv.TvMyListScreen
+import com.moviestream.app.ui.tv.TvNavDestination
+import com.moviestream.app.ui.tv.TvNavigationRail
+import com.moviestream.app.ui.tv.TvSearchScreen
+import com.moviestream.app.ui.tv.TvSeriesBrowseScreen
+import com.moviestream.app.ui.tv.TvSeriesDetailScreen
 import com.moviestream.app.ui.viewmodel.AppViewModel
 
 object Routes {
@@ -47,6 +59,7 @@ object Routes {
     const val HOME = "home"
     const val MOVIES = "movies"
     const val SERIES = "series"
+    const val MY_LIST = "my_list"
     const val DOWNLOADS = "downloads"
     const val PROFILE = "profile"
     const val SEARCH = "search"
@@ -78,6 +91,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     val currentRoute = backStack?.destination?.route
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val isTvMode = LocalIsTvMode.current
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
@@ -95,13 +109,15 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     }
 
     val bottomRoutes = remember { BottomTab.entries.map { it.route }.toSet() }
-    val showBottomBar = currentRoute in bottomRoutes
+    val tvRailRoutes = remember { TvNavDestination.entries.map { it.route }.toSet() }
+    val showMobileBottomBar = !isTvMode && currentRoute in bottomRoutes
+    val showTvRail = isTvMode && currentRoute in tvRailRoutes
 
     Scaffold(
         containerColor = MsBgPrimary,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (showBottomBar) {
+            if (showMobileBottomBar) {
                 MovieStreamBottomBar(
                     currentRoute = currentRoute,
                     onSelect = { tab ->
@@ -116,245 +132,355 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
         }
     ) { innerPadding ->
         val isPlayerRoute = currentRoute == Routes.PLAYER
-        Box(modifier = if (isPlayerRoute) Modifier else Modifier.padding(innerPadding)) {
-            NavHost(
-                navController = navController,
-                startDestination = Routes.SPLASH
-            ) {
-                composable(Routes.SPLASH) {
-                    SplashScreen(
-                        onBootstrap = {
-                            viewModel.bootstrap { authenticated ->
-                                navController.navigate(if (authenticated) Routes.HOME else Routes.AUTH) {
-                                    popUpTo(Routes.SPLASH) { inclusive = true }
+        val rootModifier = if (isPlayerRoute) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        }
+
+        Row(modifier = rootModifier) {
+            if (showTvRail) {
+                TvNavigationRail(
+                    currentRoute = currentRoute,
+                    isPremium = state.account.subscription.hasUnlimitedAccess,
+                    onSelect = { dest ->
+                        if (dest.route != currentRoute) {
+                            navController.navigate(dest.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    }
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                NavHost(
+                    navController = navController,
+                    startDestination = Routes.SPLASH
+                ) {
+                    composable(Routes.SPLASH) {
+                        SplashScreen(
+                            onBootstrap = {
+                                viewModel.bootstrap { authenticated ->
+                                    navController.navigate(if (authenticated) Routes.HOME else Routes.AUTH) {
+                                        popUpTo(Routes.SPLASH) { inclusive = true }
+                                    }
                                 }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
-                composable(Routes.AUTH) {
-                    AuthScreen(
-                        viewModel = viewModel,
-                        onAuthSuccess = {
-                            navController.navigate(Routes.HOME) {
-                                popUpTo(Routes.AUTH) { inclusive = true }
+                    composable(Routes.AUTH) {
+                        AuthScreen(
+                            viewModel = viewModel,
+                            onAuthSuccess = {
+                                navController.navigate(Routes.HOME) {
+                                    popUpTo(Routes.AUTH) { inclusive = true }
+                                }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
-                composable(Routes.HOME) {
-                    HomeScreen(
-                        viewModel = viewModel,
-                        onSearchClick = { navController.navigate(Routes.SEARCH) },
-                        onProfileClick = { navController.navigate(Routes.PROFILE) },
-                        onOpenPlans = { navController.navigate(Routes.PLANS) },
-                        onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
-                        onSeeAllMovies = {
-                            viewModel.clearMovieFilters()
-                            navController.navigate(Routes.MOVIES)
-                        },
-                        onSeeAllSeries = {
-                            viewModel.clearSeriesFilters()
-                            navController.navigate(Routes.SERIES)
-                        },
-                        onSeeCategory = { genreSlug ->
-                            viewModel.clearMovieFilters()
-                            viewModel.selectMovieGenre(genreSlug)
-                            navController.navigate(Routes.MOVIES)
-                        },
-                        onSeeVj = { vjName ->
-                            viewModel.clearMovieFilters()
-                            viewModel.selectMovieVj(vjName)
-                            navController.navigate(Routes.MOVIES)
-                        },
-                        onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                        onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
-                        onWatchMovie = { m ->
-                            navController.navigate(Routes.player(m.id, false, m.title))
-                        },
-                        onResumeHistory = { h ->
-                            val isEp = !h.episodeId.isNullOrBlank()
-                            val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@HomeScreen)
-                            navController.navigate(
-                                Routes.player(cid, isEp, h.title, h.progressSeconds)
+                    composable(Routes.HOME) {
+                        if (isTvMode) {
+                            TvHomeScreen(
+                                viewModel = viewModel,
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
+                                onWatchMovie = { m ->
+                                    navController.navigate(Routes.player(m.id, false, m.title))
+                                },
+                                onResumeHistory = { h ->
+                                    val isEp = !h.episodeId.isNullOrBlank()
+                                    val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@TvHomeScreen)
+                                    navController.navigate(
+                                        Routes.player(cid, isEp, h.title, h.progressSeconds)
+                                    )
+                                },
+                                onSeeGenre = { genreSlug ->
+                                    viewModel.clearMovieFilters()
+                                    viewModel.selectMovieGenre(genreSlug)
+                                    navController.navigate(Routes.MOVIES)
+                                },
+                                onSeeAllMovies = {
+                                    viewModel.clearMovieFilters()
+                                    navController.navigate(Routes.MOVIES)
+                                },
+                                onSeeAllSeries = {
+                                    viewModel.clearSeriesFilters()
+                                    navController.navigate(Routes.SERIES)
+                                }
+                            )
+                        } else {
+                            HomeScreen(
+                                viewModel = viewModel,
+                                onSearchClick = { navController.navigate(Routes.SEARCH) },
+                                onProfileClick = { navController.navigate(Routes.PROFILE) },
+                                onOpenPlans = { navController.navigate(Routes.PLANS) },
+                                onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
+                                onSeeAllMovies = {
+                                    viewModel.clearMovieFilters()
+                                    navController.navigate(Routes.MOVIES)
+                                },
+                                onSeeAllSeries = {
+                                    viewModel.clearSeriesFilters()
+                                    navController.navigate(Routes.SERIES)
+                                },
+                                onSeeCategory = { genreSlug ->
+                                    viewModel.clearMovieFilters()
+                                    viewModel.selectMovieGenre(genreSlug)
+                                    navController.navigate(Routes.MOVIES)
+                                },
+                                onSeeVj = { vjName ->
+                                    viewModel.clearMovieFilters()
+                                    viewModel.selectMovieVj(vjName)
+                                    navController.navigate(Routes.MOVIES)
+                                },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
+                                onWatchMovie = { m ->
+                                    navController.navigate(Routes.player(m.id, false, m.title))
+                                },
+                                onResumeHistory = { h ->
+                                    val isEp = !h.episodeId.isNullOrBlank()
+                                    val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@HomeScreen)
+                                    navController.navigate(
+                                        Routes.player(cid, isEp, h.title, h.progressSeconds)
+                                    )
+                                }
                             )
                         }
-                    )
-                }
+                    }
 
-                composable(Routes.MOVIES) {
-                    MoviesBrowseScreen(
-                        viewModel = viewModel,
-                        onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                        onSearchClick = { navController.navigate(Routes.SEARCH) }
-                    )
-                }
-
-                composable(Routes.SERIES) {
-                    SeriesBrowseScreen(
-                        viewModel = viewModel,
-                        onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
-                        onSearchClick = { navController.navigate(Routes.SEARCH) }
-                    )
-                }
-
-                composable(Routes.DOWNLOADS) {
-                    DownloadsScreen(
-                        viewModel = viewModel,
-                        onPlayDownload = { item ->
-                            navController.navigate(
-                                Routes.player(item.contentId, item.isEpisode, item.title)
+                    composable(Routes.MOVIES) {
+                        if (isTvMode) {
+                            TvMoviesBrowseScreen(
+                                viewModel = viewModel,
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) }
                             )
-                        },
-                        onBrowseMovies = { navController.navigate(Routes.MOVIES) },
-                        onOpenPlans = { navController.navigate(Routes.PLANS) }
-                    )
-                }
-
-                composable(Routes.PROFILE) {
-                    ProfileScreen(
-                        viewModel = viewModel,
-                        onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
-                        onOpenPlans = { navController.navigate(Routes.PLANS) },
-                        onOpenReferAndEarn = { navController.navigate(Routes.REFER_AND_EARN) },
-                        onOpenMyDevices = { navController.navigate(Routes.MY_DEVICES) },
-                        onResumeHistory = { h ->
-                            val isEp = !h.episodeId.isNullOrBlank()
-                            val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@ProfileScreen)
-                            navController.navigate(Routes.player(cid, isEp, h.title, h.progressSeconds))
-                        },
-                        onOpenMovie = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                        onLoggedOut = {
-                            navController.navigate(Routes.AUTH) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
-                    )
-                }
-
-                composable(Routes.REFER_AND_EARN) {
-                    ReferAndEarnScreen(
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() }
-                    )
-                }
-
-                composable(Routes.MY_DEVICES) {
-                    MyDevicesScreen(
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() },
-                        onLoggedOut = {
-                            navController.navigate(Routes.AUTH) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
-                    )
-                }
-
-                composable(Routes.SEARCH) {
-                    SearchScreen(
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() },
-                        onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                        onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
-                    )
-                }
-
-                composable(Routes.PLANS) {
-                    SubscriptionScreen(
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() }
-                    )
-                }
-
-                composable(
-                    route = Routes.MOVIE_DETAIL,
-                    arguments = listOf(navArgument("slug") { type = NavType.StringType })
-                ) { entry ->
-                    val slug = Uri.decode(entry.arguments?.getString("slug").orEmpty())
-                    MovieDetailScreen(
-                        slug = slug,
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() },
-                        onPlayMovie = { m -> navController.navigate(Routes.player(m.id, false, m.title)) },
-                        onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                        onOpenPlans = { navController.navigate(Routes.PLANS) }
-                    )
-                }
-
-                composable(
-                    route = Routes.SERIES_DETAIL,
-                    arguments = listOf(navArgument("slug") { type = NavType.StringType })
-                ) { entry ->
-                    val slug = Uri.decode(entry.arguments?.getString("slug").orEmpty())
-                    SeriesDetailScreen(
-                        slug = slug,
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() },
-                        onPlayEpisode = { series, ep ->
-                            val sorted = series.episodes.sortedWith(
-                                compareBy({ it.seasonNumber }, { it.episodeNumber })
+                        } else {
+                            MoviesBrowseScreen(
+                                viewModel = viewModel,
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onSearchClick = { navController.navigate(Routes.SEARCH) }
                             )
-                            val idx = sorted.indexOfFirst { it.id == ep.id }
-                            val next = if (idx >= 0 && idx + 1 < sorted.size) sorted[idx + 1] else null
-                            navController.navigate(
-                                Routes.player(
-                                    contentId = ep.id,
-                                    isEpisode = true,
-                                    title = "${series.title} · S${ep.seasonNumber}E${ep.episodeNumber}",
-                                    nextEpId = next?.id ?: "_",
-                                    nextEpTitle = next?.let { "${series.title} · S${it.seasonNumber}E${it.episodeNumber}" } ?: "_"
+                        }
+                    }
+
+                    composable(Routes.SERIES) {
+                        if (isTvMode) {
+                            TvSeriesBrowseScreen(
+                                viewModel = viewModel,
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
+                            )
+                        } else {
+                            SeriesBrowseScreen(
+                                viewModel = viewModel,
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
+                                onSearchClick = { navController.navigate(Routes.SEARCH) }
+                            )
+                        }
+                    }
+
+                    composable(Routes.MY_LIST) {
+                        TvMyListScreen(
+                            viewModel = viewModel,
+                            onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                            onBrowseMovies = { navController.navigate(Routes.MOVIES) }
+                        )
+                    }
+
+                    composable(Routes.DOWNLOADS) {
+                        DownloadsScreen(
+                            viewModel = viewModel,
+                            onPlayDownload = { item ->
+                                navController.navigate(
+                                    Routes.player(item.contentId, item.isEpisode, item.title)
                                 )
+                            },
+                            onBrowseMovies = { navController.navigate(Routes.MOVIES) },
+                            onOpenPlans = { navController.navigate(Routes.PLANS) }
+                        )
+                    }
+
+                    composable(Routes.PROFILE) {
+                        ProfileScreen(
+                            viewModel = viewModel,
+                            onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) },
+                            onOpenPlans = { navController.navigate(Routes.PLANS) },
+                            onOpenReferAndEarn = { navController.navigate(Routes.REFER_AND_EARN) },
+                            onOpenMyDevices = { navController.navigate(Routes.MY_DEVICES) },
+                            onResumeHistory = { h ->
+                                val isEp = !h.episodeId.isNullOrBlank()
+                                val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@ProfileScreen)
+                                navController.navigate(Routes.player(cid, isEp, h.title, h.progressSeconds))
+                            },
+                            onOpenMovie = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                            onLoggedOut = {
+                                navController.navigate(Routes.AUTH) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    composable(Routes.REFER_AND_EARN) {
+                        ReferAndEarnScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.MY_DEVICES) {
+                        MyDevicesScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onLoggedOut = {
+                                navController.navigate(Routes.AUTH) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    composable(Routes.SEARCH) {
+                        if (isTvMode) {
+                            TvSearchScreen(
+                                viewModel = viewModel,
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
                             )
-                        },
-                        onOpenPlans = { navController.navigate(Routes.PLANS) }
-                    )
-                }
-
-                composable(
-                    route = Routes.PLAYER,
-                    arguments = listOf(
-                        navArgument("contentId") { type = NavType.StringType },
-                        navArgument("isEpisode") { type = NavType.BoolType },
-                        navArgument("title") { type = NavType.StringType },
-                        navArgument("startSec") { type = NavType.IntType },
-                        navArgument("nextEpId") { type = NavType.StringType },
-                        navArgument("nextEpTitle") { type = NavType.StringType }
-                    )
-                ) { entry ->
-                    val contentId = Uri.decode(entry.arguments?.getString("contentId").orEmpty())
-                    val isEpisode = entry.arguments?.getBoolean("isEpisode") ?: false
-                    val title = Uri.decode(entry.arguments?.getString("title").orEmpty())
-                    val startSec = entry.arguments?.getInt("startSec") ?: 0
-                    val rawNextId = Uri.decode(entry.arguments?.getString("nextEpId").orEmpty())
-                    val rawNextTitle = Uri.decode(entry.arguments?.getString("nextEpTitle").orEmpty())
-
-                    VideoPlayerScreen(
-                        contentId = contentId,
-                        isEpisode = isEpisode,
-                        title = title,
-                        startPositionSec = startSec,
-                        nextEpisodeId = rawNextId.takeIf { it.isNotBlank() && it != "_" },
-                        nextEpisodeTitle = rawNextTitle.takeIf { it.isNotBlank() && it != "_" },
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() },
-                        onOpenPlans = {
-                            navController.popBackStack()
-                            navController.navigate(Routes.PLANS)
-                        },
-                        onPlayNextEpisode = { nextId, nextTitle ->
-                            navController.popBackStack()
-                            navController.navigate(Routes.player(nextId, true, nextTitle))
+                        } else {
+                            SearchScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
+                            )
                         }
-                    )
+                    }
+
+                    composable(Routes.PLANS) {
+                        SubscriptionScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.MOVIE_DETAIL,
+                        arguments = listOf(navArgument("slug") { type = NavType.StringType })
+                    ) { entry ->
+                        val slug = Uri.decode(entry.arguments?.getString("slug").orEmpty())
+                        if (isTvMode) {
+                            TvMovieDetailScreen(
+                                slug = slug,
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onPlayMovie = { m -> navController.navigate(Routes.player(m.id, false, m.title)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onOpenPlans = { navController.navigate(Routes.PLANS) }
+                            )
+                        } else {
+                            MovieDetailScreen(
+                                slug = slug,
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onPlayMovie = { m -> navController.navigate(Routes.player(m.id, false, m.title)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onOpenPlans = { navController.navigate(Routes.PLANS) }
+                            )
+                        }
+                    }
+
+                    composable(
+                        route = Routes.SERIES_DETAIL,
+                        arguments = listOf(navArgument("slug") { type = NavType.StringType })
+                    ) { entry ->
+                        val slug = Uri.decode(entry.arguments?.getString("slug").orEmpty())
+                        val onPlayEp: (com.moviestream.app.data.model.SeriesDto, com.moviestream.app.data.model.EpisodeDto) -> Unit =
+                            { series, ep ->
+                                val sorted = series.episodes.sortedWith(
+                                    compareBy({ it.seasonNumber }, { it.episodeNumber })
+                                )
+                                val idx = sorted.indexOfFirst { it.id == ep.id }
+                                val next = if (idx >= 0 && idx + 1 < sorted.size) sorted[idx + 1] else null
+                                navController.navigate(
+                                    Routes.player(
+                                        contentId = ep.id,
+                                        isEpisode = true,
+                                        title = "${series.title} · S${ep.seasonNumber}E${ep.episodeNumber}",
+                                        nextEpId = next?.id ?: "_",
+                                        nextEpTitle = next?.let { "${series.title} · S${it.seasonNumber}E${it.episodeNumber}" } ?: "_"
+                                    )
+                                )
+                            }
+                        if (isTvMode) {
+                            TvSeriesDetailScreen(
+                                slug = slug,
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onPlayEpisode = onPlayEp,
+                                onOpenPlans = { navController.navigate(Routes.PLANS) }
+                            )
+                        } else {
+                            SeriesDetailScreen(
+                                slug = slug,
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onPlayEpisode = onPlayEp,
+                                onOpenPlans = { navController.navigate(Routes.PLANS) }
+                            )
+                        }
+                    }
+
+                    composable(
+                        route = Routes.PLAYER,
+                        arguments = listOf(
+                            navArgument("contentId") { type = NavType.StringType },
+                            navArgument("isEpisode") { type = NavType.BoolType },
+                            navArgument("title") { type = NavType.StringType },
+                            navArgument("startSec") { type = NavType.IntType },
+                            navArgument("nextEpId") { type = NavType.StringType },
+                            navArgument("nextEpTitle") { type = NavType.StringType }
+                        )
+                    ) { entry ->
+                        val contentId = Uri.decode(entry.arguments?.getString("contentId").orEmpty())
+                        val isEpisode = entry.arguments?.getBoolean("isEpisode") ?: false
+                        val title = Uri.decode(entry.arguments?.getString("title").orEmpty())
+                        val startSec = entry.arguments?.getInt("startSec") ?: 0
+                        val rawNextId = Uri.decode(entry.arguments?.getString("nextEpId").orEmpty())
+                        val rawNextTitle = Uri.decode(entry.arguments?.getString("nextEpTitle").orEmpty())
+
+                        VideoPlayerScreen(
+                            contentId = contentId,
+                            isEpisode = isEpisode,
+                            title = title,
+                            startPositionSec = startSec,
+                            nextEpisodeId = rawNextId.takeIf { it.isNotBlank() && it != "_" },
+                            nextEpisodeTitle = rawNextTitle.takeIf { it.isNotBlank() && it != "_" },
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenPlans = {
+                                navController.popBackStack()
+                                navController.navigate(Routes.PLANS)
+                            },
+                            onPlayNextEpisode = { nextId, nextTitle ->
+                                navController.popBackStack()
+                                navController.navigate(Routes.player(nextId, true, nextTitle))
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 
-    // One-time Welcome Promo Code popup after registration (manual entry only; never auto-applies WIRELESS)
+    // One-time Welcome Promo Code popup after registration (manual entry only)
     if (
         state.isAuthenticated &&
         state.account.promo.shouldShowWelcomePopup &&

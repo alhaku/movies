@@ -43,7 +43,7 @@ export async function handleVidSrcInfoRequest(request: Request): Promise<Respons
         success: false,
         provider: "vidsrc",
         code: "UNAUTHORIZED",
-        error: "Authentication required to query VidSrc content info.",
+        error: "Authentication required to query content info.",
       },
       401,
       request,

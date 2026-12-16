@@ -99,7 +99,7 @@ export async function handleVidSrcCatalogRequest(request: Request): Promise<Resp
   } catch {
     return catalogJson(
       {
-        error: "Unable to load VidSrc movies catalog right now.",
+        error: "Unable to load movies catalog right now.",
         items: [],
         page,
         hasMorePages: false,

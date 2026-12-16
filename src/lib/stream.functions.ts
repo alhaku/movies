@@ -603,9 +603,17 @@ export const getStream = createServerFn({ method: "POST" })
       if (!movieMeta && liveHit) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveHit.playingurl ?? null;
+        const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
+          "./unpublished-movies.server"
+        );
+        const unpublishedSnap = await getUnpublishedMoviesSnapshot();
+        const isUnpublishedLive = isLiveMovieUnpublished(
+          { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
+          unpublishedSnap,
+        );
         movieMeta = {
           id: resolvedMovieId,
-          published: true,
+          published: !isUnpublishedLive,
           slug: liveHit.slug,
           title: liveHit.title,
           yocinema_id: null,
@@ -658,9 +666,17 @@ export const getStream = createServerFn({ method: "POST" })
       } else if (liveResolved) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveResolved.hit.playingurl ?? null;
+        const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
+          "./unpublished-movies.server"
+        );
+        const unpublishedSnap = await getUnpublishedMoviesSnapshot();
+        const isUnpublishedLive = isLiveMovieUnpublished(
+          { munowatch_id: liveResolved.hit.munowatchId, slug: liveResolved.hit.slug },
+          unpublishedSnap,
+        );
         movieMeta = {
           id: liveResolved.uuid,
-          published: true,
+          published: !isUnpublishedLive,
           slug: liveResolved.hit.slug,
           title: liveResolved.hit.title,
           yocinema_id: null,
@@ -1291,7 +1307,7 @@ export const getStream = createServerFn({ method: "POST" })
           return {
             ok: false,
             reason: "provider-error",
-            message: "MunoWatch API key is not configured on the server.",
+            message: "Streaming service is temporarily unavailable. Please try again shortly.",
           };
         }
         const authOrQuotaErr = munoMod.getRecentMunowatchAuthOrQuotaError();
@@ -1299,34 +1315,34 @@ export const getStream = createServerFn({ method: "POST" })
           return {
             ok: false,
             reason: "provider-error",
-            message: authOrQuotaErr.message,
+            message: "Streaming service is temporarily busy. Please try again shortly.",
           };
         }
         if (diagUpstreamStatus === 502 || diagUpstreamStatus === 503 || diagUpstreamStatus === 504) {
           return {
             ok: false,
             reason: "provider-error",
-            message: `MunoWatch streaming service is temporarily unavailable (HTTP ${diagUpstreamStatus}). Please retry shortly.`,
+            message: `Streaming service is temporarily unavailable (HTTP ${diagUpstreamStatus}). Please retry shortly.`,
           };
         }
         if (diagUpstreamStatus === 408) {
           return {
             ok: false,
             reason: "provider-error",
-            message: "MunoWatch took too long to respond. Please tap retry to try again.",
+            message: "Streaming server took too long to respond. Please tap retry to try again.",
           };
         }
         if (diagUpstreamStatus === 404 || diagUpstreamStatus === 410) {
           return {
             ok: false,
             reason: "provider-error",
-            message: "This title is no longer available from MunoWatch.",
+            message: "This title is currently unavailable for streaming.",
           };
         }
         return {
           ok: false,
           reason: "provider-error",
-          message: "This MunoWatch stream is currently unavailable upstream. Please try again shortly.",
+          message: "This stream is currently unavailable. Please try again shortly.",
         };
       }
 
