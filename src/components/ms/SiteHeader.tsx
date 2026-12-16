@@ -15,8 +15,6 @@ import {
   LogOut,
   Menu,
   MonitorSmartphone,
-  PlayCircle,
-  Radio,
   Search,
   Settings,
   Shield,
@@ -67,8 +65,6 @@ const TRANSLATED_NAV: NavItem[] = [
   { key: "home", to: "/", label: "Home", icon: Home, exact: true },
   { key: "movies", to: "/movies", label: "Movies", icon: Clapperboard },
   { key: "series", to: "/series", label: "Series", icon: ListVideo },
-  { key: "rivestream", to: "/rivestream", label: "Stream Hub", icon: Radio },
-  { key: "vidsrc", to: "/vidsrc", label: "Cinema HD", icon: PlayCircle },
   { key: "categories", to: "/categories", label: "Categories", icon: FolderTree },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
 ];
@@ -89,8 +85,6 @@ const NON_TRANSLATED_NAV: NavItem[] = [
     label: "Series",
     icon: ListVideo,
   },
-  { key: "rivestream", to: "/rivestream", label: "Stream Hub", icon: Radio },
-  { key: "vidsrc", to: "/vidsrc", label: "Cinema HD", icon: PlayCircle },
   { key: "nollywood", to: "/nollywood", label: "Nollywood", icon: Film },
   { key: "sports", to: "/sports", label: "Sports", icon: Trophy },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
@@ -200,23 +194,26 @@ export function SiteHeader() {
           : "bg-gradient-to-b from-background/95 to-transparent",
       )}
     >
-      <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-2 px-3 sm:gap-4 sm:px-4 md:px-8 lg:gap-6">
+      <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-2 px-3 sm:gap-3 sm:px-4 md:px-6 xl:gap-5 xl:px-8">
         <Logo className="shrink-0" />
-        <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
+        <nav
+          className="hidden min-w-0 items-center gap-0.5 lg:flex xl:gap-1"
+          aria-label="Main navigation"
+        >
           {navItems.map((n) => (
             <Link
               key={n.key}
               to={n.to}
               {...(n.search ? { search: n.search } : {})}
               activeOptions={{ exact: Boolean(n.exact), includeSearch: Boolean(n.search) }}
-              className="rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              className="whitespace-nowrap rounded-md px-2 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground xl:px-3"
               activeProps={{ className: "text-foreground font-semibold" }}
             >
               {n.label}
             </Link>
           ))}
         </nav>
-        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           {targetPreference && (
             <button
               type="button"
@@ -256,7 +253,8 @@ export function SiteHeader() {
                   variant="glass"
                   size="icon"
                   aria-label="Account menu"
-                  className="relative size-9 sm:size-10"
+                  title="Profile"
+                  className="relative inline-flex size-9 shrink-0 rounded-full border border-border/80 bg-surface/90 text-foreground hover:border-primary/60 hover:bg-accent sm:size-10 [&_svg]:size-5"
                 >
                   <User className="size-5" />
                   {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
@@ -310,8 +308,9 @@ export function SiteHeader() {
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <Button asChild variant="hero" size="sm" className="hidden sm:inline-flex">
+            <Button asChild variant="hero" size="sm" className="hidden shrink-0 sm:inline-flex">
               <Link to="/auth" activeOptions={{ includeSearch: false }} activeProps={{ className: "" }}>
+                <User className="size-4" />
                 Login
               </Link>
             </Button>

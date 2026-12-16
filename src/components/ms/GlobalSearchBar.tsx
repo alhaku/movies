@@ -443,7 +443,7 @@ export function GlobalSearchBar() {
           suppressHydrationWarning
           className={cn(
             "h-9 rounded-lg border border-border/80 bg-surface/90 pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-[width,border-color] duration-200 focus:border-primary/70 focus:ring-1 focus:ring-primary/40",
-            open || query ? "w-72 xl:w-80" : "w-52 lg:w-60 xl:w-64",
+            open || query ? "w-48 lg:w-56 xl:w-72" : "w-40 lg:w-44 xl:w-60",
           )}
         />
         {query && (
