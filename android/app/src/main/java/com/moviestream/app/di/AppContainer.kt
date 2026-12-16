@@ -21,18 +21,20 @@ import kotlinx.coroutines.flow.asSharedFlow
  */
 class AppContainer(private val application: Application) {
 
-    val tokenStore: TokenStore by lazy { TokenStore(application) }
+    private val tokenStoreLazy = lazy { TokenStore(application) }
+    val tokenStore: TokenStore by tokenStoreLazy
 
     val deviceIdentityProvider: DeviceIdentityProvider by lazy { DeviceIdentityProvider(application) }
 
-    val userPreferencesStore: UserPreferencesStore by lazy { UserPreferencesStore(application) }
+    private val userPreferencesStoreLazy = lazy { UserPreferencesStore(application) }
+    val userPreferencesStore: UserPreferencesStore by userPreferencesStoreLazy
 
     val localDb: MovieStreamLocalDb by lazy { MovieStreamLocalDb(application) }
 
     private val _deviceRevokedEvents = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val deviceRevokedEvents = _deviceRevokedEvents.asSharedFlow()
 
-    val apiClient: ApiClient by lazy {
+    private val apiClientLazy = lazy {
         ApiClient(
             context = application,
             tokenStore = tokenStore,
@@ -42,8 +44,9 @@ class AppContainer(private val application: Application) {
             }
         )
     }
+    val apiClient: ApiClient by apiClientLazy
 
-    val repository: MovieStreamRepository by lazy {
+    private val repositoryLazy = lazy {
         MovieStreamRepository(
             api = apiClient.api,
             tokenStore = tokenStore,
@@ -52,13 +55,29 @@ class AppContainer(private val application: Application) {
             clearHttpCache = { apiClient.clearHttpCache() }
         )
     }
+    val repository: MovieStreamRepository by repositoryLazy
 
-    val downloadRepository: DownloadRepository by lazy {
+    private val downloadRepositoryLazy = lazy {
         DownloadRepository(application, tokenStore)
     }
+    val downloadRepository: DownloadRepository by downloadRepositoryLazy
 
-    val videoSegmentCache: VideoSegmentCache by lazy {
+    private val videoSegmentCacheLazy = lazy {
         VideoSegmentCache(application)
+    }
+    val videoSegmentCache: VideoSegmentCache by videoSegmentCacheLazy
+
+    private val mediaOkHttpClientLazy = lazy {
+        apiClient.mediaOkHttpClient
+    }
+
+    /**
+     * Releases in-memory LRU caches without initializing subsystems that haven't been used yet.
+     */
+    fun trimMemory(aggressive: Boolean) {
+        if (repositoryLazy.isInitialized()) {
+            repository.trimMemoryCaches(aggressive = aggressive)
+        }
     }
 
     val appViewModelFactory: ViewModelProvider.Factory by lazy {
@@ -68,12 +87,12 @@ class AppContainer(private val application: Application) {
                 if (modelClass.isAssignableFrom(AppViewModel::class.java)) {
                     return AppViewModel(
                         application = application,
-                        repository = repository,
-                        downloadRepository = downloadRepository,
-                        tokenStore = tokenStore,
-                        preferencesStore = userPreferencesStore,
-                        mediaOkHttpClient = apiClient.mediaOkHttpClient,
-                        videoSegmentCache = videoSegmentCache,
+                        repositoryLazy = repositoryLazy,
+                        downloadRepositoryLazy = downloadRepositoryLazy,
+                        tokenStoreLazy = tokenStoreLazy,
+                        preferencesStoreLazy = userPreferencesStoreLazy,
+                        mediaOkHttpClientLazy = mediaOkHttpClientLazy,
+                        videoSegmentCacheLazy = videoSegmentCacheLazy,
                         deviceRevokedEvents = deviceRevokedEvents
                     ) as T
                 }

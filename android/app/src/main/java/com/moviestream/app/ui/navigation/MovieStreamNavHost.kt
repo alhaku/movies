@@ -52,6 +52,8 @@ import com.moviestream.app.ui.tv.TvSearchScreen
 import com.moviestream.app.ui.tv.TvSeriesBrowseScreen
 import com.moviestream.app.ui.tv.TvSeriesDetailScreen
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 object Routes {
     const val SPLASH = "splash"
@@ -89,18 +91,39 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val isTvMode = LocalIsTvMode.current
 
-    LaunchedEffect(state.snackbarMessage) {
-        val msg = state.snackbarMessage ?: return@LaunchedEffect
+    // Narrow distinct Flow selectors so MovieStreamNavHost and TvNavigationRail never recompose
+    // when unrelated catalog, search, download, or payment fields mutate.
+    val snackbarMessage by remember(viewModel) {
+        viewModel.uiState.map { it.snackbarMessage }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val remoteRevocationNotice by remember(viewModel) {
+        viewModel.uiState.map { it.remoteRevocationNotice }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val isPremium by remember(viewModel) {
+        viewModel.uiState.map { it.account.subscription.hasUnlimitedAccess }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val shouldShowWelcomePromo by remember(viewModel) {
+        viewModel.uiState.map {
+            it.isAuthenticated &&
+                it.account.promo.shouldShowWelcomePopup &&
+                !it.promoWelcomeDismissedLocally
+        }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val isRedeemingPromo by remember(viewModel) {
+        viewModel.uiState.map { it.isRedeemingPromo }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+
+    LaunchedEffect(snackbarMessage) {
+        val msg = snackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearMessage()
     }
 
-    LaunchedEffect(state.remoteRevocationNotice) {
-        if (state.remoteRevocationNotice != null && currentRoute != Routes.AUTH && currentRoute != Routes.SPLASH) {
+    LaunchedEffect(remoteRevocationNotice, currentRoute) {
+        if (remoteRevocationNotice != null && currentRoute != Routes.AUTH && currentRoute != Routes.SPLASH) {
             navController.navigate(Routes.AUTH) {
                 popUpTo(0) { inclusive = true }
             }
@@ -144,7 +167,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
             if (showTvRail) {
                 TvNavigationRail(
                     currentRoute = currentRoute,
-                    isPremium = state.account.subscription.hasUnlimitedAccess,
+                    isPremium = isPremium,
                     onSelect = { dest ->
                         if (dest.route != currentRoute) {
                             navController.navigate(dest.route) {
@@ -481,15 +504,10 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     }
 
     // One-time Welcome Promo Code popup after registration (manual entry only)
-    if (
-        state.isAuthenticated &&
-        state.account.promo.shouldShowWelcomePopup &&
-        !state.promoWelcomeDismissedLocally &&
-        currentRoute == Routes.HOME
-    ) {
+    if (shouldShowWelcomePromo && currentRoute == Routes.HOME) {
         var promoError by remember { mutableStateOf<String?>(null) }
         WelcomePromoDialog(
-            isSubmitting = state.isRedeemingPromo,
+            isSubmitting = isRedeemingPromo,
             errorMessage = promoError,
             onRedeem = { code ->
                 promoError = null

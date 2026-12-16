@@ -36,12 +36,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -50,7 +53,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.moviestream.app.data.model.EpisodeDto
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
@@ -64,8 +69,25 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.ImageSizingPolicy
 import java.util.Locale
 
+private val TvDetailHeroHScrim = Brush.horizontalGradient(
+    0f to MsBgPrimary.copy(alpha = 0.96f),
+    0.62f to MsBgPrimary.copy(alpha = 0.78f),
+    1f to Color.Transparent
+)
+private val TvDetailHeroVScrim = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.72f to MsBgPrimary.copy(alpha = 0.5f),
+    1f to MsBgPrimary
+)
+private val TvDetailPosterShape = RoundedCornerShape(14.dp)
+private val TvEpisodeCardShape = RoundedCornerShape(14.dp)
+private val TvEpisodeThumbShape = RoundedCornerShape(10.dp)
+private val TvEpisodePlayShape = RoundedCornerShape(19.dp)
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvMovieDetailScreen(
     slug: String,
@@ -104,7 +126,13 @@ fun TvMovieDetailScreen(
     }
 
     val playFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(movie.id) { runCatching { playFocusRequester.requestFocus() } }
+    var initialFocusGranted by rememberSaveable(movie.id) { mutableStateOf(false) }
+    LaunchedEffect(movie.id, initialFocusGranted) {
+        if (!initialFocusGranted) {
+            initialFocusGranted = true
+            runCatching { playFocusRequester.requestFocus() }
+        }
+    }
 
     val inList = movie.id in state.watchlistIds
     val similar = remember(state.catalog.movies, movie) {
@@ -114,6 +142,30 @@ fun TvMovieDetailScreen(
             .take(14)
     }
     val context = LocalContext.current
+    val (backdropW, backdropH) = remember { ImageSizingPolicy.backdropTargetPx(isTvMode = true) }
+    val backdropUrl = movie.backdropUrl.ifBlank { movie.posterUrl }
+    val backdropRequest = remember(backdropUrl, backdropW, backdropH) {
+        ImageRequest.Builder(context)
+            .data(backdropUrl)
+            .size(backdropW, backdropH)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+    val posterRequest = remember(movie.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(movie.posterUrl)
+            .size(320, 480)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 48.dp),
@@ -121,8 +173,9 @@ fun TvMovieDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MsBgPrimary)
+            .focusRestorer()
     ) {
-        item(key = "tv_md_hero") {
+        item(key = "tv_md_hero", contentType = "detail_hero") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -130,10 +183,7 @@ fun TvMovieDetailScreen(
                     .background(MsBgSecondary)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(movie.backdropUrl.ifBlank { movie.posterUrl })
-                        .crossfade(true)
-                        .build(),
+                    model = backdropRequest,
                     contentDescription = movie.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -141,24 +191,12 @@ fun TvMovieDetailScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to MsBgPrimary.copy(alpha = 0.96f),
-                                0.62f to MsBgPrimary.copy(alpha = 0.78f),
-                                1f to Color.Transparent
-                            )
-                        )
+                        .background(TvDetailHeroHScrim)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.72f to MsBgPrimary.copy(alpha = 0.5f),
-                                1f to MsBgPrimary
-                            )
-                        )
+                        .background(TvDetailHeroVScrim)
                 )
 
                 Row(
@@ -170,14 +208,14 @@ fun TvMovieDetailScreen(
                         .padding(horizontal = 36.dp, vertical = 28.dp)
                 ) {
                     AsyncImage(
-                        model = movie.posterUrl,
+                        model = posterRequest,
                         contentDescription = movie.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .width(156.dp)
                             .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.5.dp, MsBorder, RoundedCornerShape(14.dp))
+                            .clip(TvDetailPosterShape)
+                            .border(1.5.dp, MsBorder, TvDetailPosterShape)
                     )
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -195,10 +233,11 @@ fun TvMovieDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             if (movie.rating > 0.0) {
+                                val formattedRating = remember(movie.rating) { String.format(Locale.US, "%.1f", movie.rating) }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Filled.Star, contentDescription = null, tint = MsGold, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(String.format(Locale.US, "%.1f", movie.rating), color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                                    Text(formattedRating, color = MsTextPrimary, fontWeight = FontWeight.Bold)
                                 }
                             }
                             if (movie.releaseYear > 0) Text("${movie.releaseYear}", color = MsTextSecondary)
@@ -233,7 +272,7 @@ fun TvMovieDetailScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Play Movie", color = MsTextPrimary, fontWeight = FontWeight.Bold)
                             }
-                            TvSecondaryButton(onClick = { viewModel.toggleWatchlist(movie.id) }) {
+                            TvSecondaryButton(onClick = { viewModel.toggleWatchlist(movie.id, movie.title) }) {
                                 Icon(
                                     imageVector = if (inList) Icons.Filled.Check else Icons.Filled.Add,
                                     contentDescription = null,
@@ -254,7 +293,7 @@ fun TvMovieDetailScreen(
         }
 
         if (similar.isNotEmpty()) {
-            item(key = "tv_md_similar") {
+            item(key = "tv_md_similar", contentType = "similar_carousel") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         text = "More Like This",
@@ -265,9 +304,10 @@ fun TvMovieDetailScreen(
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 36.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.focusRestorer()
                     ) {
-                        items(similar, key = { "tvsim_${it.id}" }) { sim ->
+                        items(similar, key = { "tvsim_${it.id}" }, contentType = { "poster" }) { sim ->
                             MoviePosterCard(
                                 title = sim.title,
                                 posterUrl = sim.posterUrl,
@@ -284,6 +324,7 @@ fun TvMovieDetailScreen(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvSeriesDetailScreen(
     slug: String,
@@ -319,12 +360,34 @@ fun TvSeriesDetailScreen(
     val seasons = remember(series.episodes) {
         series.episodes.map { it.seasonNumber }.distinct().sorted().ifEmpty { listOf(1) }
     }
-    var selectedSeason by remember(seasons) { mutableIntStateOf(seasons.first()) }
+    var selectedSeason by rememberSaveable(seasons) { mutableIntStateOf(seasons.first()) }
     val seasonEpisodes = remember(series.episodes, selectedSeason) {
         series.episodes.filter { it.seasonNumber == selectedSeason }.sortedBy { it.episodeNumber }
     }
     val playFirstRequester = remember { FocusRequester() }
-    LaunchedEffect(series.id) { runCatching { playFirstRequester.requestFocus() } }
+    var initialFocusGranted by rememberSaveable(series.id) { mutableStateOf(false) }
+    LaunchedEffect(series.id, initialFocusGranted) {
+        if (!initialFocusGranted) {
+            initialFocusGranted = true
+            runCatching { playFirstRequester.requestFocus() }
+        }
+    }
+
+    val context = LocalContext.current
+    val (backdropW, backdropH) = remember { ImageSizingPolicy.backdropTargetPx(isTvMode = true) }
+    val (epThumbW, epThumbH) = remember { ImageSizingPolicy.episodeThumbTargetPx(isTvMode = true) }
+    val seriesBackdropUrl = series.backdropUrl.ifBlank { series.posterUrl }
+    val seriesBackdropRequest = remember(seriesBackdropUrl, backdropW, backdropH) {
+        ImageRequest.Builder(context)
+            .data(seriesBackdropUrl)
+            .size(backdropW, backdropH)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 48.dp),
@@ -332,8 +395,9 @@ fun TvSeriesDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MsBgPrimary)
+            .focusRestorer()
     ) {
-        item(key = "tv_sd_hero") {
+        item(key = "tv_sd_hero", contentType = "detail_hero") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -341,7 +405,7 @@ fun TvSeriesDetailScreen(
                     .background(MsBgSecondary)
             ) {
                 AsyncImage(
-                    model = series.backdropUrl.ifBlank { series.posterUrl },
+                    model = seriesBackdropRequest,
                     contentDescription = series.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -349,13 +413,7 @@ fun TvSeriesDetailScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to MsBgPrimary.copy(alpha = 0.96f),
-                                0.65f to MsBgPrimary.copy(alpha = 0.72f),
-                                1f to Color.Transparent
-                            )
-                        )
+                        .background(TvDetailHeroHScrim)
                 )
                 Column(
                     verticalArrangement = Arrangement.Bottom,
@@ -405,12 +463,13 @@ fun TvSeriesDetailScreen(
         }
 
         if (seasons.size > 1) {
-            item(key = "tv_sd_seasons") {
+            item(key = "tv_sd_seasons", contentType = "seasons_row") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.focusRestorer()
                 ) {
-                    items(seasons, key = { "tvsea_$it" }) { season ->
+                    items(seasons, key = { "tvsea_$it" }, contentType = { "chip" }) { season ->
                         TvFilterChip(
                             label = "Season $season",
                             selected = selectedSeason == season,
@@ -421,7 +480,7 @@ fun TvSeriesDetailScreen(
             }
         }
 
-        item(key = "tv_sd_ep_header") {
+        item(key = "tv_sd_ep_header", contentType = "section_header") {
             Text(
                 text = "Episodes (${seasonEpisodes.size})",
                 style = MaterialTheme.typography.titleLarge,
@@ -431,7 +490,19 @@ fun TvSeriesDetailScreen(
             )
         }
 
-        items(seasonEpisodes, key = { "tvep_${it.id}" }) { ep ->
+        items(seasonEpisodes, key = { "tvep_${it.id}" }, contentType = { "episode" }) { ep ->
+            val epThumbUrl = ep.thumbnailUrl.ifBlank { seriesBackdropUrl }
+            val epThumbRequest = remember(epThumbUrl, epThumbW, epThumbH) {
+                ImageRequest.Builder(context)
+                    .data(epThumbUrl)
+                    .size(epThumbW, epThumbH)
+                    .precision(Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -440,12 +511,12 @@ fun TvSeriesDetailScreen(
                     .padding(horizontal = 36.dp)
                     .tvFocusable(
                         onClick = { onPlayEpisode(series, ep) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = TvEpisodeCardShape,
                         focusedScale = 1.02f,
                         focusedBorderColor = MsRed,
                         unfocusedBorderColor = MsBorder
                     )
-                    .background(MsCardBg, RoundedCornerShape(14.dp))
+                    .background(MsCardBg, TvEpisodeCardShape)
                     .padding(14.dp)
             ) {
                 Box(
@@ -453,11 +524,11 @@ fun TvSeriesDetailScreen(
                     modifier = Modifier
                         .width(136.dp)
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(TvEpisodeThumbShape)
                         .background(MsBgSecondary)
                 ) {
                     AsyncImage(
-                        model = ep.thumbnailUrl.ifBlank { series.backdropUrl.ifBlank { series.posterUrl } },
+                        model = epThumbRequest,
                         contentDescription = ep.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -466,7 +537,7 @@ fun TvSeriesDetailScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(RoundedCornerShape(19.dp))
+                            .clip(TvEpisodePlayShape)
                             .background(MsRed.copy(alpha = 0.9f))
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = "Play", tint = MsTextPrimary)

@@ -182,7 +182,8 @@ data class ProfileDto(
     val email: String = "",
     @SerializedName("full_name") val fullName: String = "",
     val phone: String = "",
-    @SerializedName("avatar_url") val avatarUrl: String? = null
+    @SerializedName("avatar_url") val avatarUrl: String? = null,
+    @SerializedName("content_preference") val contentPreference: String? = null
 )
 
 data class ViewingAccessStatusDto(
@@ -324,7 +325,8 @@ data class AccountActionRequest(
     val durationSeconds: Int? = null,
     val fullName: String? = null,
     val phone: String? = null,
-    val code: String? = null
+    val code: String? = null,
+    val contentPreference: String? = null
 )
 
 data class AccountActionResponse(
@@ -336,6 +338,7 @@ data class AccountActionResponse(
     val accessDurationDays: Int? = null,
     val accessExpiresAt: String? = null,
     val discountPercentage: Int? = null,
+    val contentPreference: String? = null,
     val message: String? = null,
     val error: String? = null
 )

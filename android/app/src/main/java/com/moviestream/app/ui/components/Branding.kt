@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -87,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.moviestream.app.R
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.ui.theme.MsBgPrimary
@@ -98,9 +100,18 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsRedGradient
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.tv.LocalIsTvMode
 import com.moviestream.app.ui.tv.tvFocusable
+import com.moviestream.app.util.ImageSizingPolicy
 import com.moviestream.app.util.Validators
 import java.util.Locale
+
+private val PosterCardShape = RoundedCornerShape(12.dp)
+private val PosterBadgeShape = RoundedCornerShape(6.dp)
+private val PosterVjBadgeShape = RoundedCornerShape(5.dp)
+private val PosterBottomScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, MsBgPrimary.copy(alpha = 0.82f))
+)
 
 fun formatUgx(amount: Int): String = Validators.formatUgx(amount)
 
@@ -196,6 +207,25 @@ fun MoviePosterCard(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val isTvMode = LocalIsTvMode.current
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val effectiveWidthDp = width?.value ?: 150f
+    val (targetW, targetH) = remember(effectiveWidthDp, density, isTvMode) {
+        ImageSizingPolicy.posterTargetPx(effectiveWidthDp, density, isTvMode)
+    }
+    val imageRequest = remember(posterUrl, targetW, targetH, isTvMode) {
+        ImageRequest.Builder(context)
+            .data(posterUrl)
+            .size(targetW, targetH)
+            .precision(Precision.INEXACT)
+            .allowRgb565(isTvMode)
+            .crossfade(!isTvMode)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+
     val cardModifier = if (width != null) {
         Modifier.width(width)
     } else {
@@ -204,7 +234,7 @@ fun MoviePosterCard(
     Column(
         modifier = cardModifier.tvFocusable(
             onClick = onClick,
-            shape = RoundedCornerShape(12.dp),
+            shape = PosterCardShape,
             focusedScale = 1.05f,
             focusedBorderColor = Color.Transparent,
             unfocusedBorderColor = Color.Transparent,
@@ -215,22 +245,16 @@ fun MoviePosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(PosterCardShape)
                 .background(MsCardBg)
                 .border(
                     width = if (isFocused) 2.5.dp else 1.dp,
                     color = if (isFocused) MsTextPrimary else MsBorder,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = PosterCardShape
                 )
         ) {
-            val context = LocalContext.current
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = imageRequest,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -241,21 +265,18 @@ fun MoviePosterCard(
                     .fillMaxWidth()
                     .height(48.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, MsBgPrimary.copy(alpha = 0.82f))
-                        )
-                    )
+                    .background(PosterBottomScrimBrush)
             )
             if (rating > 0.0) {
+                val formattedRating = remember(rating) { String.format(Locale.US, "%.1f", rating) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(PosterBadgeShape)
                         .background(MsBgPrimary.copy(alpha = 0.88f))
-                        .border(0.5.dp, MsBorder, RoundedCornerShape(6.dp))
+                        .border(0.5.dp, MsBorder, PosterBadgeShape)
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     Icon(
@@ -266,7 +287,7 @@ fun MoviePosterCard(
                     )
                     Spacer(Modifier.width(2.dp))
                     Text(
-                        text = String.format(Locale.US, "%.1f", rating),
+                        text = formattedRating,
                         style = MaterialTheme.typography.labelSmall,
                         color = MsTextPrimary,
                         fontWeight = FontWeight.Bold
@@ -284,7 +305,7 @@ fun MoviePosterCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(PosterVjBadgeShape)
                         .background(MsRed)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
@@ -303,6 +324,12 @@ fun MoviePosterCard(
 
 @Composable
 fun ShimmerBox(modifier: Modifier = Modifier) {
+    // On low-memory Android TV devices, render a crisp static placeholder to avoid running
+    // multiple simultaneous 60fps infinite alpha animations while loading posters.
+    if (LocalIsTvMode.current) {
+        Box(modifier = modifier.background(MsCardBg.copy(alpha = 0.65f)))
+        return
+    }
     val transition = rememberInfiniteTransition(label = "shimmer")
     val alpha by transition.animateFloat(
         initialValue = 0.35f,
@@ -408,7 +435,7 @@ fun MovieRowSection(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(movies, key = { it.id }) { movie ->
+            items(movies, key = { it.id }, contentType = { "poster" }) { movie ->
                 MoviePosterCard(
                     title = movie.title,
                     posterUrl = movie.posterUrl,

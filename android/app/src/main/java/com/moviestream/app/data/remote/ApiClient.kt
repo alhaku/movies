@@ -7,6 +7,7 @@ import com.moviestream.app.data.local.DeviceIdentityProvider
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
+import com.moviestream.app.util.NetworkRetryPolicy
 import okhttp3.Authenticator
 import okhttp3.Cache
 import okhttp3.CacheControl
@@ -22,6 +23,7 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class ApiClient(
@@ -31,31 +33,39 @@ class ApiClient(
     private val onDeviceRevoked: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
-    private val gson = Gson()
+    private val gson by lazy { Gson() }
     private val refreshLock = Any()
 
     // Dedicated HTTP disk cache for public catalog responses (ETag / 304 Not Modified revalidation).
-    // Private endpoints are explicitly excluded via CacheControl.FORCE_NETWORK and no-store headers.
-    private val apiHttpCache = Cache(
-        File(appContext.cacheDir, "http_api_cache"),
-        20L * 1024 * 1024 // 20 MB
-    )
+    // Lazily created so disk I/O never touches the main thread during startup.
+    private val apiHttpCacheLazy = lazy {
+        Cache(
+            File(appContext.cacheDir, "http_api_cache"),
+            20L * 1024 * 1024 // 20 MB
+        )
+    }
+    private val apiHttpCache: Cache by apiHttpCacheLazy
 
     // Dedicated HTTP cache for poster/backdrop/thumbnail image fetches used by Coil.
-    private val imageHttpCache = Cache(
-        File(appContext.cacheDir, "http_image_cache"),
-        60L * 1024 * 1024 // 60 MB
-    )
+    private val imageHttpCache: Cache by lazy {
+        Cache(
+            File(appContext.cacheDir, "http_image_cache"),
+            60L * 1024 * 1024 // 60 MB
+        )
+    }
 
-    private val sharedConnectionPool = ConnectionPool(8, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool by lazy { ConnectionPool(8, 5, TimeUnit.MINUTES) }
 
     // Dedicated client without Authenticator to execute token refresh safely without recursion
-    private val refreshClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(sharedConnectionPool)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val refreshClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
 
     private fun isPublicCacheableApiRequest(request: Request): Boolean {
         if (!request.method.equals("GET", ignoreCase = true)) return false
@@ -69,6 +79,63 @@ class ApiClient(
         return path.endsWith("/api/mobile/catalog") ||
             path.endsWith("/api/mobile/app-update") ||
             path.endsWith("/api/mobile/health")
+    }
+
+    /**
+     * Controlled retry with exponential backoff strictly for idempotent GET requests facing
+     * transient network failures or 502/503/504 upstream hiccups. When a public cacheable GET
+     * still fails on a slow/offline TV network, gracefully falls back to OkHttp's cached response.
+     */
+    private val idempotentRetryInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (!NetworkRetryPolicy.isIdempotentMethod(request.method)) {
+            return@Interceptor chain.proceed(request)
+        }
+
+        var attempt = 0
+        var lastException: IOException? = null
+        while (attempt <= NetworkRetryPolicy.MAX_GET_RETRIES) {
+            try {
+                val response = chain.proceed(request)
+                if (!NetworkRetryPolicy.shouldRetryHttpCode(response.code) ||
+                    attempt == NetworkRetryPolicy.MAX_GET_RETRIES
+                ) {
+                    return@Interceptor response
+                }
+                response.close()
+            } catch (ioe: IOException) {
+                lastException = ioe
+                if (attempt == NetworkRetryPolicy.MAX_GET_RETRIES) {
+                    break
+                }
+            }
+            attempt++
+            try {
+                Thread.sleep(NetworkRetryPolicy.backoffDelayMs(attempt))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+
+        // Graceful offline/slow-network fallback for public cacheable catalog reads
+        if (isPublicCacheableApiRequest(request)) {
+            val staleRequest = request.newBuilder()
+                .cacheControl(
+                    CacheControl.Builder()
+                        .onlyIfCached()
+                        .maxStale(7, TimeUnit.DAYS)
+                        .build()
+                )
+                .build()
+            val cachedResponse = runCatching { chain.proceed(staleRequest) }.getOrNull()
+            if (cachedResponse != null && cachedResponse.isSuccessful) {
+                return@Interceptor cachedResponse
+            }
+            cachedResponse?.close()
+        }
+
+        throw lastException ?: IOException("Network request failed after retries")
     }
 
     private val authInterceptor = Interceptor { chain ->
@@ -228,26 +295,30 @@ class ApiClient(
         }.getOrNull()
     }
 
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .cache(apiHttpCache)
-        .connectionPool(sharedConnectionPool)
-        .addInterceptor(authInterceptor)
-        .addNetworkInterceptor(cachePolicyNetworkInterceptor)
-        .authenticator(tokenAuthenticator)
-        .apply {
-            if (BuildConfig.DEBUG) {
-                addInterceptor(HttpLoggingInterceptor().apply {
-                    redactHeader("Authorization")
-                    redactHeader("Cookie")
-                    redactHeader("X-Device-Id")
-                    level = HttpLoggingInterceptor.Level.BASIC
-                })
+    private val okHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cache(apiHttpCache)
+            .connectionPool(sharedConnectionPool)
+            .addInterceptor(authInterceptor)
+            .addInterceptor(idempotentRetryInterceptor)
+            .addNetworkInterceptor(cachePolicyNetworkInterceptor)
+            .authenticator(tokenAuthenticator)
+            .apply {
+                if (BuildConfig.DEBUG) {
+                    addInterceptor(HttpLoggingInterceptor().apply {
+                        redactHeader("Authorization")
+                        redactHeader("Cookie")
+                        redactHeader("X-Device-Id")
+                        level = HttpLoggingInterceptor.Level.BASIC
+                    })
+                }
             }
-        }
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
 
     /**
      * Network interceptor for public poster/backdrop/thumbnail image fetches.
@@ -274,47 +345,56 @@ class ApiClient(
      * Public image HTTP client for Coil (posters, backdrops, episode thumbnails).
      * Never sends Authorization or Cookie headers and caches Bunny CDN-backed images on disk.
      */
-    val imageOkHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .cache(imageHttpCache)
-        .connectionPool(sharedConnectionPool)
-        .addInterceptor { chain ->
-            val req = chain.request().newBuilder()
-                .removeHeader("Authorization")
-                .removeHeader("Cookie")
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                .build()
-            chain.proceed(req)
-        }
-        .addNetworkInterceptor(cdnImageCacheNetworkInterceptor)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    val imageOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cache(imageHttpCache)
+            .connectionPool(sharedConnectionPool)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .removeHeader("Authorization")
+                    .removeHeader("Cookie")
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .build()
+                chain.proceed(req)
+            }
+            .addNetworkInterceptor(cdnImageCacheNetworkInterceptor)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
+            .build()
+    }
 
     /**
      * Streaming HTTP client used by Media3 ExoPlayer (supports HTTP Range requests,
-     * cross-protocol CDN redirects, and generous read timeouts for mobile networks).
+     * cross-protocol CDN redirects, and generous read timeouts for TV & mobile networks).
      */
-    val mediaOkHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(sharedConnectionPool)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .retryOnConnectionFailure(true)
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .build()
+    val mediaOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .build()
+    }
 
-    val api: MovieStreamApi = Retrofit.Builder()
-        .baseUrl(BuildConfig.API_BASE_URL)
-        .client(okHttpClient)
-        .addConverterFactory(GsonConverterFactory.create())
-        .build()
-        .create(MovieStreamApi::class.java)
+    val api: MovieStreamApi by lazy {
+        Retrofit.Builder()
+            .baseUrl(BuildConfig.API_BASE_URL)
+            .client(okHttpClient)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(MovieStreamApi::class.java)
+    }
 
     fun clearHttpCache() {
-        runCatching { apiHttpCache.evictAll() }
+        if (apiHttpCacheLazy.isInitialized()) {
+            runCatching { apiHttpCache.evictAll() }
+        }
     }
 
     companion object {

@@ -23,9 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
@@ -41,14 +42,20 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 
+private val TvDefaultFocusShape = RoundedCornerShape(12.dp)
+private val TvChipShape = RoundedCornerShape(10.dp)
+private const val TV_FOCUS_ANIM_MS = 100
+
 /**
- * Focusable TV modifier with animated scale, crisp MovieStream focus border,
- * z-index elevation when focused, and D-pad Center / Enter key activation.
+ * High-performance focusable TV modifier:
+ * - Uses GPU-only graphicsLayer scaling (zero measure/layout relayouts during D-pad hops).
+ * - Reports focus synchronously via onFocusChanged (eliminating per-card LaunchedEffect coroutines).
+ * - Skips border color animation entirely when focused & unfocused border colors match (e.g. MoviePosterCard).
  */
 fun Modifier.tvFocusable(
     onClick: () -> Unit,
     enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = TvDefaultFocusShape,
     focusedScale: Float = 1.05f,
     focusedBorderWidth: Dp = 2.5.dp,
     focusedBorderColor: Color = MsRed,
@@ -57,32 +64,49 @@ fun Modifier.tvFocusable(
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    if (onFocusedChange != null) {
-        androidx.compose.runtime.LaunchedEffect(isFocused) {
-            onFocusedChange(isFocused)
-        }
-    }
 
     val scale by animateFloatAsState(
         targetValue = if (isFocused) focusedScale else 1f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = TV_FOCUS_ANIM_MS),
         label = "tvFocusScale"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) focusedBorderColor else unfocusedBorderColor,
-        animationSpec = tween(durationMillis = 150),
-        label = "tvFocusBorder"
-    )
+    val needsBorderAnim = focusedBorderColor != unfocusedBorderColor
+    val borderColor = if (needsBorderAnim) {
+        val animated by animateColorAsState(
+            targetValue = if (isFocused) focusedBorderColor else unfocusedBorderColor,
+            animationSpec = tween(durationMillis = TV_FOCUS_ANIM_MS),
+            label = "tvFocusBorder"
+        )
+        animated
+    } else {
+        unfocusedBorderColor
+    }
 
-    this
-        .zIndex(if (isFocused) 4f else 0f)
-        .scale(scale)
-        .clip(shape)
-        .border(
+    val focusCallbackModifier = if (onFocusedChange != null) {
+        Modifier.onFocusChanged { focusState -> onFocusedChange(focusState.isFocused) }
+    } else {
+        Modifier
+    }
+
+    val borderModifier = if (needsBorderAnim || unfocusedBorderColor != Color.Transparent) {
+        Modifier.border(
             width = if (isFocused) focusedBorderWidth else if (unfocusedBorderColor != Color.Transparent) 1.dp else 0.dp,
             color = borderColor,
             shape = shape
         )
+    } else {
+        Modifier
+    }
+
+    this
+        .zIndex(if (isFocused) 4f else 0f)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clip(shape)
+        .then(borderModifier)
+        .then(focusCallbackModifier)
         .focusable(enabled = enabled, interactionSource = interactionSource)
         .onPreviewKeyEvent { event ->
             if (enabled && event.type == KeyEventType.KeyUp && TvRemoteKeyMapper.isSelectKey(event.key.nativeKeyCode)) {
@@ -107,23 +131,25 @@ fun TvPrimaryButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(150), label = "tvBtnScale")
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(TV_FOCUS_ANIM_MS), label = "tvBtnScale")
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .zIndex(if (isFocused) 4f else 0f)
-            .scale(scale)
-            .clip(shape)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(TvDefaultFocusShape)
             .background(if (enabled) MsRed else MsCardBg)
             .border(
                 width = if (isFocused) 2.5.dp else 1.dp,
                 color = if (isFocused) MsTextPrimary else MsRed.copy(alpha = 0.6f),
-                shape = shape
+                shape = TvDefaultFocusShape
             )
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .onPreviewKeyEvent { event ->
@@ -152,23 +178,25 @@ fun TvSecondaryButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, tween(150), label = "tvSecBtnScale")
+    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, tween(TV_FOCUS_ANIM_MS), label = "tvSecBtnScale")
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .zIndex(if (isFocused) 4f else 0f)
-            .scale(scale)
-            .clip(shape)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(TvDefaultFocusShape)
             .background(if (isFocused) MsCardBg.copy(alpha = 0.96f) else MsCardBg.copy(alpha = 0.78f))
             .border(
                 width = if (isFocused) 2.5.dp else 1.dp,
                 color = if (isFocused) MsTextPrimary else MsBorder,
-                shape = shape
+                shape = TvDefaultFocusShape
             )
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .onPreviewKeyEvent { event ->
@@ -197,10 +225,9 @@ fun TvFilterChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(10.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(140), label = "tvChipScale")
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(TV_FOCUS_ANIM_MS), label = "tvChipScale")
 
     val bgColor = when {
         selected -> MsRed
@@ -218,10 +245,13 @@ fun TvFilterChip(
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .zIndex(if (isFocused) 3f else 0f)
-            .scale(scale)
-            .clip(shape)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(TvChipShape)
             .background(bgColor)
-            .border(if (isFocused) 2.dp else 1.dp, borderColor, shape)
+            .border(if (isFocused) 2.dp else 1.dp, borderColor, TvChipShape)
             .focusable(interactionSource = interactionSource)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyUp && TvRemoteKeyMapper.isSelectKey(event.key.nativeKeyCode)) {

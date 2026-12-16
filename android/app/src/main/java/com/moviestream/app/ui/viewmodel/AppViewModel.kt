@@ -24,6 +24,8 @@ import com.moviestream.app.data.repository.DeviceLimitException
 import com.moviestream.app.data.repository.MovieStreamRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -102,23 +104,32 @@ data class AppUiState(
 
 class AppViewModel(
     application: Application,
-    val repository: MovieStreamRepository,
-    val downloadRepository: DownloadRepository,
-    private val tokenStore: TokenStore,
-    private val preferencesStore: UserPreferencesStore,
-    val mediaOkHttpClient: OkHttpClient,
-    val videoSegmentCache: VideoSegmentCache,
+    repositoryLazy: Lazy<MovieStreamRepository>,
+    downloadRepositoryLazy: Lazy<DownloadRepository>,
+    tokenStoreLazy: Lazy<TokenStore>,
+    preferencesStoreLazy: Lazy<UserPreferencesStore>,
+    mediaOkHttpClientLazy: Lazy<OkHttpClient>,
+    videoSegmentCacheLazy: Lazy<VideoSegmentCache>,
     private val deviceRevokedEvents: SharedFlow<String>
 ) : AndroidViewModel(application) {
+
+    val repository: MovieStreamRepository by repositoryLazy
+    val downloadRepository: DownloadRepository by downloadRepositoryLazy
+    private val tokenStore: TokenStore by tokenStoreLazy
+    private val preferencesStore: UserPreferencesStore by preferencesStoreLazy
+    val mediaOkHttpClient: OkHttpClient by mediaOkHttpClientLazy
+    val videoSegmentCache: VideoSegmentCache by videoSegmentCacheLazy
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     private var paymentPollJob: Job? = null
     private var searchJob: Job? = null
+    private var hasBootstrapped = false
 
     init {
         viewModelScope.launch {
+            // Observe preferences off the initial frame creation path
             preferencesStore.preferencesFlow.collect { prefs ->
                 _uiState.update {
                     it.copy(
@@ -137,7 +148,9 @@ class AppViewModel(
         viewModelScope.launch {
             deviceRevokedEvents.collect { reasonMessage ->
                 withContext(Dispatchers.IO) {
-                    videoSegmentCache.clearAllSegments()
+                    if (videoSegmentCacheLazy.isInitialized()) {
+                        videoSegmentCache.clearAllSegments()
+                    }
                 }
                 _uiState.update {
                     it.copy(
@@ -155,53 +168,94 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Fast, non-blocking startup sequence optimized for Android TV & mobile:
+     * 1. Hydrates secure tokens + local SQLite catalog/account in parallel on Dispatchers.IO.
+     * 2. Navigates to HOME immediately when a session exists (never blocks cold start on network).
+     * 3. Fetches live catalog & account asynchronously, skipping unnecessary catalog network calls
+     *    if the local cache is still fresh (< 2 min).
+     * 4. Defers secondary startup tasks (downloads scan, app update check) until after the home
+     *    screen has rendered so D-pad focus and poster decodes get full CPU/IO priority.
+     */
     fun bootstrap(onComplete: (authenticated: Boolean) -> Unit) {
+        if (hasBootstrapped) {
+            onComplete(_uiState.value.isAuthenticated)
+            return
+        }
+        hasBootstrapped = true
         viewModelScope.launch {
             _uiState.update { it.copy(isBooting = true) }
 
-            // 1. Hydrate immediately from local SQLite database cache if present
-            val cachedCatalog = repository.loadCachedCatalog()
-            if (cachedCatalog != null) {
-                _uiState.update {
-                    val noMovieFilters = it.selectedMovieGenre == null &&
-                        it.selectedMovieCategory == null &&
-                        it.selectedMovieVj == null &&
-                        it.selectedMovieYear == null &&
-                        it.selectedMovieSort == "latest"
-                    val noSeriesFilters = it.selectedSeriesGenre == null &&
-                        it.selectedSeriesVj == null &&
-                        it.selectedSeriesYear == null &&
-                        it.selectedSeriesSort == "latest"
-                    it.copy(
-                        catalog = cachedCatalog,
-                        browseMovies = if (noMovieFilters) cachedCatalog.movies else it.browseMovies,
-                        browseSeries = if (noSeriesFilters) cachedCatalog.series else it.browseSeries,
-                        hasMoreMovies = if (noMovieFilters) (cachedCatalog.hasMoreMovies || cachedCatalog.totalMovies > cachedCatalog.movies.size) else it.hasMoreMovies,
-                        hasMoreSeries = if (noSeriesFilters) (cachedCatalog.hasMoreSeries || cachedCatalog.totalSeries > cachedCatalog.series.size) else it.hasMoreSeries
-                    )
-                }
-            }
-            val hasCachedCatalog = cachedCatalog != null
-            var cachedAccountLoaded = false
-            if (repository.isLoggedIn()) {
-                val cachedAccount = repository.loadCachedAccount()
-                if (cachedAccount != null) {
-                    cachedAccountLoaded = true
-                    _uiState.update {
-                        it.copy(
-                            isAuthenticated = true,
-                            account = cachedAccount,
-                            watchlistIds = cachedAccount.watchlist.map { w -> w.movieId }.toSet()
-                        )
+            // 1. Parallel off-main-thread local hydration (Keystore + SQLite)
+            val (hasSession, cachedCatalog, cachedAccount) = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val tokenWarmup = async {
+                        tokenStore.warmUp()
+                        tokenStore.hasSession()
                     }
+                    val catalogDeferred = async { repository.loadCachedCatalog() }
+                    val loggedInNow = tokenWarmup.await()
+                    val accountDeferred = async {
+                        if (loggedInNow) repository.loadCachedAccount() else null
+                    }
+                    Triple(loggedInNow, catalogDeferred.await(), accountDeferred.await())
                 }
             }
 
-            // 2. Sync live data from Movie Stream backend without blocking warm startup
-            val catalogJob = launch { refreshCatalog() }
-            var loggedIn = cachedAccountLoaded
-            if (repository.isLoggedIn()) {
-                val syncAccount: suspend () -> Boolean = {
+            if (cachedCatalog != null || cachedAccount != null) {
+                _uiState.update { state ->
+                    val noMovieFilters = state.selectedMovieGenre == null &&
+                        state.selectedMovieCategory == null &&
+                        state.selectedMovieVj == null &&
+                        state.selectedMovieYear == null &&
+                        state.selectedMovieSort == "latest"
+                    val noSeriesFilters = state.selectedSeriesGenre == null &&
+                        state.selectedSeriesVj == null &&
+                        state.selectedSeriesYear == null &&
+                        state.selectedSeriesSort == "latest"
+                    state.copy(
+                        isAuthenticated = hasSession,
+                        catalog = cachedCatalog ?: state.catalog,
+                        browseMovies = if (cachedCatalog != null && noMovieFilters) cachedCatalog.movies else state.browseMovies,
+                        browseSeries = if (cachedCatalog != null && noSeriesFilters) cachedCatalog.series else state.browseSeries,
+                        hasMoreMovies = if (cachedCatalog != null && noMovieFilters) {
+                            cachedCatalog.hasMoreMovies || cachedCatalog.totalMovies > cachedCatalog.movies.size
+                        } else {
+                            state.hasMoreMovies
+                        },
+                        hasMoreSeries = if (cachedCatalog != null && noSeriesFilters) {
+                            cachedCatalog.hasMoreSeries || cachedCatalog.totalSeries > cachedCatalog.series.size
+                        } else {
+                            state.hasMoreSeries
+                        },
+                        account = cachedAccount ?: state.account,
+                        watchlistIds = cachedAccount?.watchlist?.map { w -> w.movieId }?.toSet() ?: state.watchlistIds
+                    )
+                }
+            }
+
+            val hasCachedCatalog = cachedCatalog != null
+            val isCatalogFresh = hasCachedCatalog && withContext(Dispatchers.IO) {
+                repository.isCatalogCacheFresh(maxAgeMs = 120_000L)
+            }
+
+            // 2. Display Home (or Auth) immediately without blocking on live network calls!
+            _uiState.update {
+                it.copy(
+                    isBooting = false,
+                    isAuthenticated = hasSession,
+                    isLoadingCatalog = !hasCachedCatalog
+                )
+            }
+            onComplete(hasSession)
+
+            // 3. Load essential live content asynchronously (skip redundant refresh if cache is fresh)
+            if (!isCatalogFresh) {
+                launch { refreshCatalog(silent = hasCachedCatalog) }
+            }
+
+            if (hasSession) {
+                launch {
                     val accRes = repository.loadAccount()
                     if (accRes.isSuccess) {
                         val acc = accRes.getOrThrow()
@@ -212,31 +266,27 @@ class AppViewModel(
                                 watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
                             )
                         }
-                        true
                     } else if (!repository.isLoggedIn()) {
-                        _uiState.update { it.copy(isAuthenticated = false) }
-                        false
-                    } else if (repository.loadCachedAccount() != null) {
-                        true
-                    } else {
-                        tokenStore.clearSession()
-                        _uiState.update { it.copy(isAuthenticated = false) }
-                        false
+                        // Refresh token explicitly rejected (401/revoked): transition cleanly to Auth
+                        _uiState.update {
+                            it.copy(
+                                isAuthenticated = false,
+                                remoteRevocationNotice = "Session expired. Please sign in again."
+                            )
+                        }
                     }
                 }
-                if (cachedAccountLoaded) {
-                    launch { syncAccount() }
-                } else {
-                    loggedIn = syncAccount()
-                }
             }
-            refreshDownloads()
-            launch { checkForAppUpdate(manual = false) }
-            if (!hasCachedCatalog) {
-                catalogJob.join()
+
+            // 4. Defer secondary non-critical work so initial home layout & poster loading stay smooth
+            launch {
+                delay(1_200L)
+                refreshDownloads()
             }
-            _uiState.update { it.copy(isBooting = false, isAuthenticated = loggedIn) }
-            onComplete(loggedIn)
+            launch {
+                delay(2_500L)
+                checkForAppUpdate(manual = false)
+            }
         }
     }
 
@@ -300,9 +350,15 @@ class AppViewModel(
         }
     }
 
-    fun refreshCatalog(query: String? = null, forceRefresh: Boolean = false) {
+    fun refreshCatalog(
+        query: String? = null,
+        forceRefresh: Boolean = false,
+        silent: Boolean = false
+    ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingCatalog = true, catalogError = null) }
+            if (!silent) {
+                _uiState.update { it.copy(isLoadingCatalog = true, catalogError = null) }
+            }
             repository.loadCatalog(query = query, forceRefresh = forceRefresh)
                 .onSuccess { data ->
                     _uiState.update { state ->
@@ -1018,15 +1074,21 @@ class AppViewModel(
     }
 
     fun toggleWatchlist(movie: MovieDto) {
+        toggleWatchlist(movieId = movie.id, movieTitle = movie.title)
+    }
+
+    fun toggleWatchlist(movieId: String, movieTitle: String? = null) {
+        val resolvedTitle = movieTitle ?: findMovieBySlug(movieId)?.title
         viewModelScope.launch {
-            repository.toggleWatchlist(movie.id)
+            repository.toggleWatchlist(movieId)
                 .onSuccess { res ->
                     val added = res.inWatchlist == true
                     _uiState.update { state ->
-                        val nextSet = if (added) state.watchlistIds + movie.id else state.watchlistIds - movie.id
+                        val nextSet = if (added) state.watchlistIds + movieId else state.watchlistIds - movieId
+                        val label = if (!resolvedTitle.isNullOrBlank()) "\"$resolvedTitle\"" else "title"
                         state.copy(
                             watchlistIds = nextSet,
-                            snackbarMessage = if (added) "Added \"${movie.title}\" to My List" else "Removed from My List"
+                            snackbarMessage = if (added) "Added $label to My List" else "Removed from My List"
                         )
                     }
                     refreshAccount()
@@ -1034,6 +1096,37 @@ class AppViewModel(
                 .onFailure { err ->
                     showMessage(err.message ?: "Could not update My List")
                 }
+        }
+    }
+
+    /**
+     * Persists playback progress on viewModelScope so exiting VideoPlayerScreen never cancels
+     * the final watch-history sync request.
+     */
+    fun savePlaybackProgressAsync(
+        contentId: String,
+        isEpisode: Boolean,
+        progressSeconds: Int,
+        durationSeconds: Int
+    ) {
+        if (progressSeconds <= 0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveProgress(
+                movieId = if (!isEpisode) contentId else null,
+                episodeId = if (isEpisode) contentId else null,
+                progressSeconds = progressSeconds,
+                durationSeconds = durationSeconds
+            )
+        }
+    }
+
+    /**
+     * Sends a preview playback heartbeat on viewModelScope so pausing/closing the player
+     * reliably stops the server-side preview timer even after the composable disposes.
+     */
+    fun sendPreviewBeatAsync(action: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.sendPreviewBeat(action = action)
         }
     }
 

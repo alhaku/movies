@@ -1,8 +1,11 @@
 package com.moviestream.app
 
+import com.moviestream.app.data.local.CatalogueCategory
 import com.moviestream.app.ui.screens.formatVideoQualityLabel
 import com.moviestream.app.ui.tv.TvRemoteAction
 import com.moviestream.app.ui.tv.TvRemoteKeyMapper
+import com.moviestream.app.ui.tv.TvScreenClass
+import com.moviestream.app.ui.tv.calculateTvLayoutMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -95,5 +98,45 @@ class TvNavigationAndQualityTest {
         assertEquals("480p SD · 850 kbps", formatVideoQualityLabel(480, 850_000))
         assertEquals("360p", formatVideoQualityLabel(360, 0))
         assertEquals("Standard", formatVideoQualityLabel(0, 0))
+    }
+
+    @Test
+    fun tvLayoutMetricsAdaptAcrossResolutionsAndAspectRatios() {
+        // Compact 720p / 4:3 screen
+        val compact = calculateTvLayoutMetrics(widthDp = 800, heightDp = 480)
+        assertEquals(TvScreenClass.COMPACT, compact.screenClass)
+        assertTrue(compact.railWidthDp < 200)
+        assertTrue(compact.heroHeightDp < 320)
+        assertTrue(compact.posterCardWidthDp in 128..160)
+        assertTrue(compact.searchKeyHeightDp <= 34)
+
+        // Standard 1080p Android TV (960x540dp at xhdpi)
+        val standard = calculateTvLayoutMetrics(widthDp = 960, heightDp = 540)
+        assertEquals(TvScreenClass.STANDARD, standard.screenClass)
+        assertTrue(standard.heroHeightDp in 280..360)
+        assertTrue(standard.posterCardWidthDp in 132..170)
+
+        // Large 4K / high-dp display
+        val large = calculateTvLayoutMetrics(widthDp = 1440, heightDp = 810)
+        assertEquals(TvScreenClass.LARGE, large.screenClass)
+        assertTrue(large.posterCardWidthDp >= standard.posterCardWidthDp)
+        assertTrue(large.heroHeightDp > standard.heroHeightDp)
+
+        // 21:9 Ultrawide display caps max content width to avoid stretching
+        val ultrawide = calculateTvLayoutMetrics(widthDp = 2200, heightDp = 920)
+        assertEquals(TvScreenClass.ULTRAWIDE, ultrawide.screenClass)
+        assertEquals(1680, ultrawide.maxContentWidthDp)
+    }
+
+    @Test
+    fun catalogueCategorySupportsFlexibleSwitchingAndParsing() {
+        assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.fromStored(null))
+        assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.fromStored("non_translated"))
+        assertEquals(CatalogueCategory.ALL, CatalogueCategory.fromStored("all"))
+        assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.fromServerPreference("non_translated"))
+        assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.fromServerPreference("translated"))
+        assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.TRANSLATED.quickToggleTarget())
+        assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.NON_TRANSLATED.quickToggleTarget())
+        assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.ALL.quickToggleTarget())
     }
 }

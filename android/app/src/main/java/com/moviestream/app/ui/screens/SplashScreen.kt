@@ -2,10 +2,6 @@ package com.moviestream.app.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,14 +17,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,48 +31,42 @@ import com.moviestream.app.ui.components.MovieStreamWordmark
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.tv.LocalIsTvMode
+
+private val SplashStageBrush = Brush.radialGradient(
+    colors = listOf(MsRed.copy(alpha = 0.22f), Color.Transparent),
+    radius = 700f
+)
 
 /**
  * Screen A: Movie Stream Cinematic Splash Screen.
- * Animated Movie Stream emblem and wordmark over a dark radial crimson stage,
- * verifying stored authentication session and pre-hydrating the catalogue.
+ * Preserves the original Movie Stream emblem and dark radial crimson stage while invoking
+ * session/cache bootstrap immediately on frame 1 so Android TV reaches Home without delay.
  */
 @Composable
 fun SplashScreen(
     onBootstrap: () -> Unit
 ) {
-    val scale = remember { Animatable(0.80f) }
-    val alpha = remember { Animatable(0f) }
+    val isTvMode = LocalIsTvMode.current
+    val scale = remember { Animatable(if (isTvMode) 0.94f else 0.88f) }
+    val alpha = remember { Animatable(if (isTvMode) 0.6f else 0f) }
 
-    val pulseTransition = rememberInfiniteTransition(label = "splashPulse")
-    val glowAlpha by pulseTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glowAlpha"
-    )
-
+    // Start local cache hydration & navigation decision immediately — zero artificial delay.
     LaunchedEffect(Unit) {
-        alpha.animateTo(1f, animationSpec = tween(550, easing = FastOutSlowInEasing))
+        onBootstrap()
     }
     LaunchedEffect(Unit) {
-        scale.animateTo(1f, animationSpec = tween(650, easing = FastOutSlowInEasing))
-        onBootstrap()
+        alpha.animateTo(1f, animationSpec = tween(if (isTvMode) 180 else 280, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(Unit) {
+        scale.animateTo(1f, animationSpec = tween(if (isTvMode) 200 else 320, easing = FastOutSlowInEasing))
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MsBgPrimary)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(MsRed.copy(alpha = glowAlpha), Color.Transparent),
-                    radius = 700f
-                )
-            )
+            .background(SplashStageBrush)
             .padding(32.dp)
     ) {
         Column(
@@ -86,8 +74,11 @@ fun SplashScreen(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .align(Alignment.Center)
-                .scale(scale.value)
-                .alpha(alpha.value)
+                .graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                    this.alpha = alpha.value
+                }
         ) {
             MovieStreamPlayIcon(size = 94.dp)
             Spacer(Modifier.height(18.dp))

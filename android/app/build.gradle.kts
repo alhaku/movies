@@ -155,9 +155,10 @@ dependencies {
     // Navigation Compose
     implementation(libs.androidx.navigation.compose)
 
-    // Media3 ExoPlayer (HLS + MP4 + SimpleCache + OkHttp DataSource + Subtitles + UI)
+    // Media3 ExoPlayer (HLS + DASH + MP4 + SimpleCache + OkHttp DataSource + Subtitles + UI)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.exoplayer.dash)
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.database)

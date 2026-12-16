@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moviestream.app.data.local.CatalogueCategory
 import com.moviestream.app.ui.components.MovieRoomGradientButton
 import com.moviestream.app.ui.components.MovieStreamPlayIcon
 import com.moviestream.app.ui.components.MovieStreamWordmark
@@ -68,6 +69,9 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsSuccess
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
+import com.moviestream.app.ui.tv.LocalIsTvMode
+import com.moviestream.app.ui.tv.TvFilterChip
+import com.moviestream.app.ui.tv.tvFocusable
 import com.moviestream.app.ui.viewmodel.AppViewModel
 import com.moviestream.app.util.Validators
 
@@ -81,6 +85,7 @@ fun AuthScreen(
     onAuthSuccess: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val isTvMode = LocalIsTvMode.current
     var isRegister by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
     var identifier by remember { mutableStateOf("") } // Email or Phone on Sign In
@@ -91,6 +96,7 @@ fun AuthScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmPasswordVisible by remember { mutableStateOf(false) }
+    var preferredCategory by remember { mutableStateOf<CatalogueCategory?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -127,10 +133,10 @@ fun AuthScreen(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .widthIn(max = 460.dp)
+                .widthIn(max = if (isTvMode) 520.dp else 460.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 32.dp)
+                .padding(horizontal = 24.dp, vertical = if (isTvMode) 22.dp else 32.dp)
         ) {
             MovieStreamPlayIcon(size = 72.dp)
             Spacer(Modifier.height(10.dp))
@@ -338,8 +344,49 @@ fun AuthScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MsRed,
                             modifier = Modifier
-                                .clickable { showForgotDialog = true }
-                                .padding(4.dp)
+                                .tvFocusable(
+                                    onClick = { showForgotDialog = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    focusedScale = 1.04f,
+                                    focusedBorderColor = MsTextPrimary
+                                )
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Optional Language Category preference right on sign-in (never mandatory or permanent)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Starting Category (Optional — switch anytime)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MsTextSecondary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TvFilterChip(
+                            label = "Translated Movies",
+                            selected = preferredCategory == CatalogueCategory.TRANSLATED,
+                            onClick = {
+                                preferredCategory = if (preferredCategory == CatalogueCategory.TRANSLATED) null else CatalogueCategory.TRANSLATED
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        TvFilterChip(
+                            label = "Non-Translated",
+                            selected = preferredCategory == CatalogueCategory.NON_TRANSLATED,
+                            onClick = {
+                                preferredCategory = if (preferredCategory == CatalogueCategory.NON_TRANSLATED) null else CatalogueCategory.NON_TRANSLATED
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -369,7 +416,8 @@ fun AuthScreen(
                                         email = email,
                                         phone = phone,
                                         password = password,
-                                        referralCode = referralCode.takeIf { it.isNotBlank() }
+                                        referralCode = referralCode.takeIf { it.isNotBlank() },
+                                        preferredCategory = preferredCategory
                                     ) { res ->
                                         isLoading = false
                                         res.onSuccess { needsConfirmation ->
@@ -394,7 +442,11 @@ fun AuthScreen(
                                     errorMessage = "Enter your password"
                                 else -> {
                                     isLoading = true
-                                    viewModel.login(identifier, password) { res ->
+                                    viewModel.login(
+                                        identifier = identifier,
+                                        password = password,
+                                        preferredCategory = preferredCategory
+                                    ) { res ->
                                         isLoading = false
                                         res.onSuccess { onAuthSuccess() }
                                             .onFailure { err -> errorMessage = err.message ?: "Sign in failed" }
@@ -590,9 +642,13 @@ private fun AuthTabButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) MsRed else Color.Transparent)
-            .clickable(onClick = onClick)
+            .tvFocusable(
+                onClick = onClick,
+                shape = RoundedCornerShape(9.dp),
+                focusedScale = 1.03f,
+                focusedBorderColor = MsTextPrimary
+            )
+            .background(if (selected) MsRed else Color.Transparent, RoundedCornerShape(9.dp))
             .padding(vertical = 10.dp)
     ) {
         Text(

@@ -29,6 +29,7 @@ import com.moviestream.app.data.model.StreamRequest
 import com.moviestream.app.data.model.StreamResponse
 import com.moviestream.app.data.model.ViewingAccessStatusDto
 import com.moviestream.app.data.remote.MovieStreamApi
+import com.moviestream.app.util.InFlightRequestDeduplicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.Response
@@ -78,13 +79,17 @@ class MovieStreamRepository(
     private val clearHttpCache: () -> Unit = {}
 ) {
     private val gson = Gson()
+    private val deduplicator = InFlightRequestDeduplicator()
 
     // Bounded in-memory TTL caches strictly for public catalog reads (search, paginated browse,
-    // movie/series details). Private auth, account, subscription, payment, stream, and download
-    // requests are NEVER cached here.
-    private val catalogQueryCache = TtlLruCache<CatalogResponse>(maxEntries = 48, ttlMs = 120_000L)
-    private val movieDetailCache = TtlLruCache<MovieDto>(maxEntries = 64, ttlMs = 180_000L)
-    private val seriesDetailCache = TtlLruCache<SeriesDto>(maxEntries = 64, ttlMs = 180_000L)
+    // movie/series details).
+    private val catalogQueryCache = TtlLruCache<CatalogResponse>(maxEntries = 32, ttlMs = 180_000L)
+    private val movieDetailCache = TtlLruCache<MovieDto>(maxEntries = 48, ttlMs = 240_000L)
+    private val seriesDetailCache = TtlLruCache<SeriesDto>(maxEntries = 48, ttlMs = 240_000L)
+
+    // Short-TTL cache strictly for active unlimited stream tickets (prevents repeated /api/mobile/stream
+    // requests on player recomposition/rotation; bypassed on forceRefresh or preview-limited sessions).
+    private val streamAuthCache = TtlLruCache<StreamResponse>(maxEntries = 10, ttlMs = 45_000L)
 
     private fun extractError(response: Response<*>): String {
         val raw = runCatching { response.errorBody()?.string() }.getOrNull()
@@ -211,6 +216,7 @@ class MovieStreamRepository(
             )
         }
         tokenStore.clearSession()
+        streamAuthCache.clear()
         withContext(Dispatchers.IO) {
             runCatching { localDb.clearAccountCache() }
         }
@@ -222,7 +228,20 @@ class MovieStreamRepository(
         catalogQueryCache.clear()
         movieDetailCache.clear()
         seriesDetailCache.clear()
+        streamAuthCache.clear()
         clearHttpCache()
+    }
+
+    /**
+     * Releases in-memory LRU caches in response to Android TV onTrimMemory / onLowMemory signals.
+     */
+    fun trimMemoryCaches(aggressive: Boolean = false) {
+        catalogQueryCache.clear()
+        if (aggressive) {
+            movieDetailCache.clear()
+            seriesDetailCache.clear()
+            streamAuthCache.clear()
+        }
     }
 
     suspend fun loadCachedCatalog(): CatalogResponse? = withContext(Dispatchers.IO) {
@@ -263,26 +282,28 @@ class MovieStreamRepository(
             }
         }
 
-        val res = api.getCatalog(
-            type = if (isHome) "home" else "search",
-            query = query?.takeIf { it.isNotBlank() },
-            genre = genre?.takeIf { it.isNotBlank() },
-            category = category?.takeIf { it.isNotBlank() },
-            vj = vj?.takeIf { it.isNotBlank() },
-            year = year,
-            page = page,
-            limit = limit
-        )
-        val body = res.body()
-        if (!res.isSuccessful || body == null) error(extractError(res))
-        catalogQueryCache.put(normalizedKey, body)
+        deduplicator.execute(normalizedKey) {
+            val res = api.getCatalog(
+                type = if (isHome) "home" else "search",
+                query = query?.takeIf { it.isNotBlank() },
+                genre = genre?.takeIf { it.isNotBlank() },
+                category = category?.takeIf { it.isNotBlank() },
+                vj = vj?.takeIf { it.isNotBlank() },
+                year = year,
+                page = page,
+                limit = limit
+            )
+            val body = res.body()
+            if (!res.isSuccessful || body == null) error(extractError(res))
+            catalogQueryCache.put(normalizedKey, body)
 
-        if (isHome) {
-            withContext(Dispatchers.IO) {
-                runCatching { localDb.saveCatalog(body) }
+            if (isHome) {
+                withContext(Dispatchers.IO) {
+                    runCatching { localDb.saveCatalog(body) }
+                }
             }
+            body
         }
-        body
     }
 
     suspend fun loadMoviesPage(
@@ -306,27 +327,29 @@ class MovieStreamRepository(
             }
         }
 
-        val res = api.getCatalog(
-            type = "movies",
-            genre = normalizedGenre,
-            category = normalizedCategory,
-            vj = normalizedVj,
-            year = year,
-            sort = normalizedSort,
-            page = page,
-            limit = limit
-        )
-        val body = res.body()
-        if (!res.isSuccessful || body == null) error(extractError(res))
-        catalogQueryCache.put(cacheKey, body)
+        deduplicator.execute(cacheKey) {
+            val res = api.getCatalog(
+                type = "movies",
+                genre = normalizedGenre,
+                category = normalizedCategory,
+                vj = normalizedVj,
+                year = year,
+                sort = normalizedSort,
+                page = page,
+                limit = limit
+            )
+            val body = res.body()
+            if (!res.isSuccessful || body == null) error(extractError(res))
+            catalogQueryCache.put(cacheKey, body)
 
-        if (normalizedGenre == null && normalizedCategory == null && normalizedVj == null && year == null && normalizedSort == null && body.movies.isNotEmpty()) {
-            val offset = (page - 1) * limit
-            withContext(Dispatchers.IO) {
-                runCatching { localDb.appendMovies(body.movies, offset) }
+            if (normalizedGenre == null && normalizedCategory == null && normalizedVj == null && year == null && normalizedSort == null && body.movies.isNotEmpty()) {
+                val offset = (page - 1) * limit
+                withContext(Dispatchers.IO) {
+                    runCatching { localDb.appendMovies(body.movies, offset) }
+                }
             }
+            body
         }
-        body
     }
 
     suspend fun loadSeriesPage(
@@ -348,33 +371,37 @@ class MovieStreamRepository(
             }
         }
 
-        val res = api.getCatalog(
-            type = "series",
-            genre = normalizedGenre,
-            vj = normalizedVj,
-            year = year,
-            sort = normalizedSort,
-            page = page,
-            limit = limit
-        )
-        val body = res.body()
-        if (!res.isSuccessful || body == null) error(extractError(res))
-        catalogQueryCache.put(cacheKey, body)
+        deduplicator.execute(cacheKey) {
+            val res = api.getCatalog(
+                type = "series",
+                genre = normalizedGenre,
+                vj = normalizedVj,
+                year = year,
+                sort = normalizedSort,
+                page = page,
+                limit = limit
+            )
+            val body = res.body()
+            if (!res.isSuccessful || body == null) error(extractError(res))
+            catalogQueryCache.put(cacheKey, body)
 
-        if (normalizedGenre == null && normalizedVj == null && year == null && normalizedSort == null && body.series.isNotEmpty()) {
-            val offset = (page - 1) * limit
-            withContext(Dispatchers.IO) {
-                runCatching { localDb.appendSeries(body.series, offset) }
+            if (normalizedGenre == null && normalizedVj == null && year == null && normalizedSort == null && body.series.isNotEmpty()) {
+                val offset = (page - 1) * limit
+                withContext(Dispatchers.IO) {
+                    runCatching { localDb.appendSeries(body.series, offset) }
+                }
             }
+            body
         }
-        body
     }
 
     suspend fun loadPlans(): Result<List<com.moviestream.app.data.model.SubscriptionPlanDto>> = runCatching {
-        val res = api.getCatalog(type = "plans")
-        val body = res.body()
-        if (!res.isSuccessful || body == null) error(extractError(res))
-        body.plans
+        deduplicator.execute("plans") {
+            val res = api.getCatalog(type = "plans")
+            val body = res.body()
+            if (!res.isSuccessful || body == null) error(extractError(res))
+            body.plans
+        }
     }
 
     suspend fun loadMovieDetail(slugOrId: String, forceRefresh: Boolean = false): Result<MovieDto> = runCatching {
@@ -384,21 +411,23 @@ class MovieStreamRepository(
             }
         }
 
-        val res = api.getMovieDetail(slug = slugOrId)
-        val movie = res.body()?.movie
-        if (res.isSuccessful && movie != null) {
-            movieDetailCache.put(slugOrId, movie)
-            movieDetailCache.put(movie.slug, movie)
-            withContext(Dispatchers.IO) {
-                runCatching { localDb.upsertMovie(movie) }
+        deduplicator.execute("movie:$slugOrId") {
+            val res = api.getMovieDetail(slug = slugOrId)
+            val movie = res.body()?.movie
+            if (res.isSuccessful && movie != null) {
+                movieDetailCache.put(slugOrId, movie)
+                movieDetailCache.put(movie.slug, movie)
+                withContext(Dispatchers.IO) {
+                    runCatching { localDb.upsertMovie(movie) }
+                }
+                return@execute movie
             }
-            return@runCatching movie
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { localDb.getMovieBySlugOrId(slugOrId) }.getOrNull()
+            }
+            if (cached != null) return@execute cached
+            error(res.body()?.error ?: extractError(res))
         }
-        val cached = withContext(Dispatchers.IO) {
-            runCatching { localDb.getMovieBySlugOrId(slugOrId) }.getOrNull()
-        }
-        if (cached != null) return@runCatching cached
-        error(res.body()?.error ?: extractError(res))
     }
 
     suspend fun loadSeriesDetail(slugOrId: String, forceRefresh: Boolean = false): Result<SeriesDto> = runCatching {
@@ -408,31 +437,35 @@ class MovieStreamRepository(
             }
         }
 
-        val res = api.getSeriesDetail(slug = slugOrId)
-        val show = res.body()?.series
-        if (res.isSuccessful && show != null) {
-            seriesDetailCache.put(slugOrId, show)
-            seriesDetailCache.put(show.slug, show)
-            withContext(Dispatchers.IO) {
-                runCatching { localDb.upsertSeries(show) }
+        deduplicator.execute("series:$slugOrId") {
+            val res = api.getSeriesDetail(slug = slugOrId)
+            val show = res.body()?.series
+            if (res.isSuccessful && show != null) {
+                seriesDetailCache.put(slugOrId, show)
+                seriesDetailCache.put(show.slug, show)
+                withContext(Dispatchers.IO) {
+                    runCatching { localDb.upsertSeries(show) }
+                }
+                return@execute show
             }
-            return@runCatching show
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { localDb.getSeriesBySlugOrId(slugOrId) }.getOrNull()
+            }
+            if (cached != null) return@execute cached
+            error(res.body()?.error ?: extractError(res))
         }
-        val cached = withContext(Dispatchers.IO) {
-            runCatching { localDb.getSeriesBySlugOrId(slugOrId) }.getOrNull()
-        }
-        if (cached != null) return@runCatching cached
-        error(res.body()?.error ?: extractError(res))
     }
 
     suspend fun loadAccount(): Result<AccountResponse> = runCatching {
-        val res = api.getAccount()
-        val body = res.body()
-        if (!res.isSuccessful || body == null) error(extractError(res))
-        withContext(Dispatchers.IO) {
-            runCatching { localDb.saveAccount(body) }
+        deduplicator.execute("account") {
+            val res = api.getAccount()
+            val body = res.body()
+            if (!res.isSuccessful || body == null) error(extractError(res))
+            withContext(Dispatchers.IO) {
+                runCatching { localDb.saveAccount(body) }
+            }
+            body
         }
-        body
     }
 
     suspend fun getViewingAccess(): Result<ViewingAccessStatusDto> = runCatching {
@@ -442,22 +475,43 @@ class MovieStreamRepository(
         body
     }
 
-    suspend fun authorizeStream(movieId: String? = null, episodeId: String? = null): Result<StreamResponse> =
+    suspend fun authorizeStream(
+        movieId: String? = null,
+        episodeId: String? = null,
+        forceRefresh: Boolean = false
+    ): Result<StreamResponse> =
         runCatching {
-            val res = api.authorizeStream(StreamRequest(movieId = movieId, episodeId = episodeId))
-            val body = res.body()
-            if (body != null) return@runCatching body
-            val rawError = runCatching { res.errorBody()?.string() }.getOrNull()
-            if (!rawError.isNullOrBlank()) {
-                val parsed = runCatching { gson.fromJson(rawError, StreamResponse::class.java) }.getOrNull()
-                if (parsed != null && (!parsed.reason.isNullOrBlank() || !parsed.message.isNullOrBlank())) {
-                    return@runCatching parsed
+            val streamKey = "stream:${movieId.orEmpty()}:${episodeId.orEmpty()}"
+            if (!forceRefresh) {
+                streamAuthCache.get(streamKey)?.let { cached ->
+                    return@runCatching cached
                 }
-                val map = runCatching { gson.fromJson(rawError, Map::class.java) }.getOrNull()
-                val err = map?.get("error") as? String ?: map?.get("message") as? String
-                if (!err.isNullOrBlank()) error(err)
             }
-            error("Stream request failed (HTTP ${res.code()})")
+
+            deduplicator.execute(streamKey) {
+                val res = api.authorizeStream(StreamRequest(movieId = movieId, episodeId = episodeId))
+                val body = res.body()
+                if (body != null) {
+                    // Cache only verified unlimited stream tickets for 45s to avoid duplicate playback URL calls
+                    val hasPlayableSource = !body.url.isNullOrBlank() || !body.embedUrl.isNullOrBlank()
+                    val isUnlimited = body.ok && hasPlayableSource && body.previewRemaining == null
+                    if (isUnlimited) {
+                        streamAuthCache.put(streamKey, body)
+                    }
+                    return@execute body
+                }
+                val rawError = runCatching { res.errorBody()?.string() }.getOrNull()
+                if (!rawError.isNullOrBlank()) {
+                    val parsed = runCatching { gson.fromJson(rawError, StreamResponse::class.java) }.getOrNull()
+                    if (parsed != null && (!parsed.reason.isNullOrBlank() || !parsed.message.isNullOrBlank())) {
+                        return@execute parsed
+                    }
+                    val map = runCatching { gson.fromJson(rawError, Map::class.java) }.getOrNull()
+                    val err = map?.get("error") as? String ?: map?.get("message") as? String
+                    if (!err.isNullOrBlank()) error(err)
+                }
+                error("Stream request failed (HTTP ${res.code()})")
+            }
         }
 
     suspend fun sendPreviewBeat(action: String): Result<PreviewBeatResponse> = runCatching {

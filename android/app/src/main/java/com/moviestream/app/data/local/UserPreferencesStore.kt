@@ -48,6 +48,55 @@ enum class DownloadLocationMode(
     }
 }
 
+enum class CatalogueCategory(
+    val apiValue: String,
+    val title: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    TRANSLATED(
+        apiValue = "translated",
+        title = "Translated Movies",
+        shortLabel = "Translated",
+        subtitle = "Luganda & VJ-translated movies and TV series"
+    ),
+    NON_TRANSLATED(
+        apiValue = "non_translated",
+        title = "Non-Translated Movies",
+        shortLabel = "Non-Translated",
+        subtitle = "Original-language international movies, TV series & Nollywood"
+    ),
+    ALL(
+        apiValue = "all",
+        title = "All Categories",
+        shortLabel = "All",
+        subtitle = "Browse all available movies, series & genres"
+    );
+
+    fun quickToggleTarget(): CatalogueCategory = when (this) {
+        TRANSLATED -> NON_TRANSLATED
+        NON_TRANSLATED -> TRANSLATED
+        ALL -> NON_TRANSLATED
+    }
+
+    companion object {
+        fun fromStored(value: String?): CatalogueCategory {
+            val clean = value?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull {
+                it.apiValue == clean || it.name.equals(clean, ignoreCase = true)
+            } ?: TRANSLATED
+        }
+
+        fun fromServerPreference(value: String?): CatalogueCategory? {
+            return when (value?.trim()?.lowercase()) {
+                "translated" -> TRANSLATED
+                "non_translated" -> NON_TRANSLATED
+                else -> null
+            }
+        }
+    }
+}
+
 data class UserPreferences(
     val wifiOnlyDownloads: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
@@ -55,7 +104,9 @@ data class UserPreferences(
     val downloadNotificationsEnabled: Boolean = true,
     val downloadLocationMode: DownloadLocationMode = DownloadLocationMode.DOWNLOADS_PUBLIC,
     val customDownloadFolderUri: String? = null,
-    val customDownloadFolderLabel: String? = null
+    val customDownloadFolderLabel: String? = null,
+    val selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
+    val hasSeenCategoryPrompt: Boolean = false
 ) {
     val activeDownloadLocationLabel: String
         get() = when (downloadLocationMode) {
@@ -95,7 +146,9 @@ class UserPreferencesStore(context: Context) {
                 downloadNotificationsEnabled = prefs[KEY_DOWNLOAD_NOTIFS] ?: true,
                 downloadLocationMode = effectiveMode,
                 customDownloadFolderUri = customUri,
-                customDownloadFolderLabel = customLabel
+                customDownloadFolderLabel = customLabel,
+                selectedCatalogue = CatalogueCategory.fromStored(prefs[KEY_SELECTED_CATALOGUE]),
+                hasSeenCategoryPrompt = prefs[KEY_SEEN_CATEGORY_PROMPT] ?: false
             )
         }
 
@@ -129,6 +182,17 @@ class UserPreferencesStore(context: Context) {
         }
     }
 
+    suspend fun setSelectedCatalogue(category: CatalogueCategory) {
+        dataStore.edit {
+            it[KEY_SELECTED_CATALOGUE] = category.apiValue
+            it[KEY_SEEN_CATEGORY_PROMPT] = true
+        }
+    }
+
+    suspend fun markCategoryPromptSeen() {
+        dataStore.edit { it[KEY_SEEN_CATEGORY_PROMPT] = true }
+    }
+
     companion object {
         private val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
         private val KEY_AUTOPLAY_NEXT = booleanPreferencesKey("autoplay_next_episode")
@@ -137,6 +201,8 @@ class UserPreferencesStore(context: Context) {
         private val KEY_DOWNLOAD_LOCATION_MODE = stringPreferencesKey("download_location_mode")
         private val KEY_CUSTOM_DOWNLOAD_URI = stringPreferencesKey("custom_download_folder_uri")
         private val KEY_CUSTOM_DOWNLOAD_LABEL = stringPreferencesKey("custom_download_folder_label")
+        private val KEY_SELECTED_CATALOGUE = stringPreferencesKey("selected_catalogue_category")
+        private val KEY_SEEN_CATEGORY_PROMPT = booleanPreferencesKey("seen_category_prompt")
 
         /**
          * Formats an Android Storage Access Framework tree URI (e.g. `primary:Movies/MyFilms` or

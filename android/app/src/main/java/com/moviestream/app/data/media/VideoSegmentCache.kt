@@ -16,6 +16,7 @@ import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.moviestream.app.ui.tv.isLowRamOrTvDevice
 import okhttp3.OkHttpClient
 import java.io.File
 
@@ -24,11 +25,18 @@ import java.io.File
  * Kept Android-framework-free so it can be verified directly in JVM unit tests.
  */
 object VideoSegmentCachePolicy {
-    /** 150 MB bounded LRU disk cache for video segments (HLS chunks & MP4 byte ranges). */
+    /** 150 MB bounded LRU disk cache for standard mobile devices (HLS/DASH chunks & MP4 byte ranges). */
     const val MAX_CACHE_BYTES: Long = 150L * 1024L * 1024L
 
-    /** 5 MB cache fragment size balances progressive MP4 Range seeking with HLS segment files. */
+    /** 75 MB bounded LRU disk cache for memory/storage-constrained Android TV devices. */
+    const val TV_LOW_RAM_MAX_CACHE_BYTES: Long = 75L * 1024L * 1024L
+
+    /** 5 MB cache fragment size balances progressive MP4 Range seeking with HLS/DASH segment files. */
     const val CACHE_FRAGMENT_SIZE_BYTES: Long = 5L * 1024L * 1024L
+
+    fun maxCacheBytes(isLowRamOrTv: Boolean): Long {
+        return if (isLowRamOrTv) TV_LOW_RAM_MAX_CACHE_BYTES else MAX_CACHE_BYTES
+    }
 
     private val VOLATILE_QUERY_PARAMS = setOf(
         "token",
@@ -112,7 +120,8 @@ class VideoSegmentCache(context: Context) {
                 val cacheDir = File(appContext.cacheDir, CACHE_DIR_NAME).apply {
                     if (!exists()) mkdirs()
                 }
-                val evictor = LeastRecentlyUsedCacheEvictor(VideoSegmentCachePolicy.MAX_CACHE_BYTES)
+                val maxBytes = VideoSegmentCachePolicy.maxCacheBytes(isLowRamOrTvDevice(appContext))
+                val evictor = LeastRecentlyUsedCacheEvictor(maxBytes)
                 val databaseProvider = StandaloneDatabaseProvider(appContext)
                 SimpleCache(cacheDir, evictor, databaseProvider).also {
                     simpleCacheInstance = it

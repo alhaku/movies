@@ -330,6 +330,12 @@ export const MobileAccountBodySchema = z
         action: z.literal("dismiss-promo-popup"),
       })
       .strict(),
+    z
+      .object({
+        action: z.literal("set-content-preference"),
+        contentPreference: z.enum(["translated", "non_translated"]),
+      })
+      .strict(),
   ])
   .refine((d) => d.action !== "save-progress" || Boolean(d.movieId || d.episodeId), {
     message: "movieId or episodeId is required",
@@ -416,7 +422,7 @@ export const MobileReferralsBodySchema = z.discriminatedUnion("action", [
 export const MobileMediaTargetSchema = z
   .object({
     movieId: StrictSlugOrIdSchema.optional(),
-    episodeId: StrictUuidSchema.optional(),
+    episodeId: StrictSlugOrIdSchema.optional(),
   })
   .strict()
   .refine((d) => Boolean(d.movieId || d.episodeId), {
@@ -468,6 +474,7 @@ export const MobileCatalogQuerySchema = z
     sort: z
       .enum(["", "category", "newest", "latest", "rating", "popular", "title"])
       .default(""),
+    catalogue: z.enum(["", "translated", "non_translated", "all"]).default(""),
     page: z.coerce.number().int().min(1).max(5000).default(1),
     limit: z.coerce.number().int().min(1).max(120).optional(),
   })

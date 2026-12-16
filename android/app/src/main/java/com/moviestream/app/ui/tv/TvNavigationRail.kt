@@ -44,8 +44,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
@@ -83,6 +85,9 @@ enum class TvNavDestination(
     Profile(Routes.PROFILE, "Profile", Icons.Filled.Person, Icons.Outlined.Person)
 }
 
+private val TvRailItemShape = RoundedCornerShape(12.dp)
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvNavigationRail(
     currentRoute: String?,
@@ -100,6 +105,7 @@ fun TvNavigationRail(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .focusRestorer()
                 .padding(horizontal = 14.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -150,7 +156,6 @@ private fun TvNavRailItem(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
 
     val bgColor by animateColorAsState(
         targetValue = when {
@@ -158,7 +163,7 @@ private fun TvNavRailItem(
             selected -> MsRed.copy(alpha = 0.18f)
             else -> Color.Transparent
         },
-        animationSpec = tween(140),
+        animationSpec = tween(100),
         label = "tvRailBg"
     )
     val contentColor by animateColorAsState(
@@ -167,7 +172,7 @@ private fun TvNavRailItem(
             selected -> MsRed
             else -> MsTextSecondary
         },
-        animationSpec = tween(140),
+        animationSpec = tween(100),
         label = "tvRailFg"
     )
 
@@ -175,7 +180,7 @@ private fun TvNavRailItem(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(TvRailItemShape)
             .background(bgColor)
             .border(
                 width = if (isFocused) 2.dp else if (selected) 1.dp else 0.dp,
@@ -184,7 +189,7 @@ private fun TvNavRailItem(
                     selected -> MsRed.copy(alpha = 0.55f)
                     else -> Color.Transparent
                 },
-                shape = shape
+                shape = TvRailItemShape
             )
             .focusable(interactionSource = interactionSource)
             .onPreviewKeyEvent { event ->

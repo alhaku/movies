@@ -15,39 +15,73 @@ import com.moviestream.app.data.model.LocalDownloadItem
  */
 class TokenStore(context: Context) {
 
-    private val gson = Gson()
+    private val appContext: Context = context.applicationContext
+    private val gson by lazy { Gson() }
 
-    private val prefs: SharedPreferences = runCatching {
-        val masterKey = MasterKey.Builder(context.applicationContext)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context.applicationContext,
-            "moviestream_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }.getOrElse {
-        context.applicationContext.getSharedPreferences("moviestream_fallback_prefs", Context.MODE_PRIVATE)
+    /**
+     * Lazily initialized so Keystore / EncryptedSharedPreferences setup never blocks
+     * MainActivity.onCreate() on low-end Android TV devices. Warmed up on Dispatchers.IO
+     * during bootstrap.
+     */
+    private val prefs: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        runCatching {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                appContext,
+                "moviestream_secure_prefs",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.getOrElse {
+            appContext.getSharedPreferences("moviestream_fallback_prefs", Context.MODE_PRIVATE)
+        }
     }
 
     @Volatile
-    private var cachedAccessToken: String? = prefs.getString(KEY_ACCESS_TOKEN, null)
+    private var tokensHydrated = false
 
     @Volatile
-    private var cachedRefreshToken: String? = prefs.getString(KEY_REFRESH_TOKEN, null)
+    private var cachedAccessToken: String? = null
+
+    @Volatile
+    private var cachedRefreshToken: String? = null
+
+    private fun ensureTokensHydrated() {
+        if (tokensHydrated) return
+        synchronized(this) {
+            if (tokensHydrated) return
+            cachedAccessToken = prefs.getString(KEY_ACCESS_TOKEN, null)
+            cachedRefreshToken = prefs.getString(KEY_REFRESH_TOKEN, null)
+            tokensHydrated = true
+        }
+    }
+
+    /** Call from Dispatchers.IO during startup to hydrate tokens without blocking UI thread. */
+    fun warmUp() {
+        ensureTokensHydrated()
+    }
 
     var accessToken: String?
-        get() = cachedAccessToken
+        get() {
+            ensureTokensHydrated()
+            return cachedAccessToken
+        }
         set(value) {
+            ensureTokensHydrated()
             cachedAccessToken = value
             prefs.edit().putString(KEY_ACCESS_TOKEN, value).apply()
         }
 
     var refreshToken: String?
-        get() = cachedRefreshToken
+        get() {
+            ensureTokensHydrated()
+            return cachedRefreshToken
+        }
         set(value) {
+            ensureTokensHydrated()
             cachedRefreshToken = value
             prefs.edit().putString(KEY_REFRESH_TOKEN, value).apply()
         }
@@ -55,6 +89,7 @@ class TokenStore(context: Context) {
     fun saveSession(access: String, refresh: String) {
         cachedAccessToken = access
         cachedRefreshToken = refresh
+        tokensHydrated = true
         prefs.edit()
             .putString(KEY_ACCESS_TOKEN, access)
             .putString(KEY_REFRESH_TOKEN, refresh)
@@ -64,6 +99,7 @@ class TokenStore(context: Context) {
     fun clearSession() {
         cachedAccessToken = null
         cachedRefreshToken = null
+        tokensHydrated = true
         prefs.edit()
             .remove(KEY_ACCESS_TOKEN)
             .remove(KEY_REFRESH_TOKEN)

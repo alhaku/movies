@@ -266,6 +266,7 @@ fun BunnyStreamWebPlayer(
     onBack: () -> Unit,
     onProgressSave: (positionSeconds: Int, durationSeconds: Int) -> Unit,
     onPreviewBeat: suspend (action: String) -> Pair<Int, Boolean>?,
+    onPreviewPauseAsync: (() -> Unit)? = null,
     onPreviewLimitReached: () -> Unit,
     onPlayNextEpisode: ((episodeId: String, title: String) -> Unit)? = null
 ) {
@@ -472,7 +473,11 @@ fun BunnyStreamWebPlayer(
                     wv?.onPause()
                     persistProgressIfNeeded(force = true)
                     if (remainingSec != null && previewStartedOnServer) {
-                        scope.launch { onPreviewBeat("pause") }
+                        if (onPreviewPauseAsync != null) {
+                            onPreviewPauseAsync()
+                        } else {
+                            scope.launch { onPreviewBeat("pause") }
+                        }
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
@@ -492,19 +497,24 @@ fun BunnyStreamWebPlayer(
         }
     }
 
-    // Clean teardown on dispose
+    // Clean teardown on dispose (detach WebView from ViewGroup before destroy to avoid TV memory leaks)
     DisposableEffect(Unit) {
         onDispose {
             persistProgressIfNeeded(force = true)
             if (remainingSec != null && previewStartedOnServer) {
-                scope.launch { onPreviewBeat("pause") }
+                if (onPreviewPauseAsync != null) {
+                    onPreviewPauseAsync()
+                } else {
+                    scope.launch { onPreviewBeat("pause") }
+                }
             }
             exitCustomFullscreen()
             webViewRef?.let { wv ->
                 wv.removeJavascriptInterface("MovieRoomBunnyBridge")
                 wv.onPause()
-                wv.loadUrl("about:blank")
                 wv.stopLoading()
+                wv.loadUrl("about:blank")
+                (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.destroy()
             }
             webViewRef = null
@@ -711,6 +721,8 @@ fun BunnyStreamWebPlayer(
                                 }
                             }
 
+                            val initialKey = "$embedUrl#$reloadNonce"
+                            tag = initialKey
                             loadDataWithBaseURL(
                                 "https://player.mediadelivery.net/",
                                 buildBunnyPlayerWrapperHtml(embedUrl),

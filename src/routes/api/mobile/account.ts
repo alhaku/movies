@@ -21,6 +21,8 @@ import {
   checkRateLimit,
   getClientIpAddress,
 } from "@/lib/rate-limit.server";
+import { parseContentPreference } from "@/lib/content-preference";
+import { setUserContentPreference } from "@/lib/content-preference.server";
 import { MobileAccountBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
 export const Route = createFileRoute("/api/mobile/account")({
@@ -196,6 +198,9 @@ export const Route = createFileRoute("/api/mobile/account")({
               avatar_url: profileRes.data?.avatar_url
                 ? resolveMobileAssetUrl(profileRes.data.avatar_url, request)
                 : null,
+              content_preference: parseContentPreference(
+                (profileRes.data as { content_preference?: unknown } | null)?.content_preference,
+              ),
             },
             subscription: {
               hasUnlimitedAccess: verification.hasUnlimitedAccess,
@@ -348,6 +353,21 @@ export const Route = createFileRoute("/api/mobile/account")({
         if (body.action === "dismiss-promo-popup") {
           await dismissPromoPopupServer(authUser.userId).catch(() => {});
           return mobileJson({ ok: true }, 200, request);
+        }
+
+        if (body.action === "set-content-preference") {
+          try {
+            const saved = await setUserContentPreference(authUser.userId, body.contentPreference);
+            return mobileJson(
+              { ok: true, contentPreference: saved.preference, updatedAt: saved.updatedAt },
+              200,
+              request,
+            );
+          } catch (err) {
+            const msg =
+              err instanceof Error ? err.message : "Could not save catalogue preference.";
+            return mobileJson({ ok: false, error: msg }, 400, request);
+          }
         }
 
         return mobileJson({ error: "Unsupported account action" }, 400, request);

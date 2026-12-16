@@ -1,7 +1,6 @@
 package com.moviestream.app.ui.tv
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -35,30 +36,38 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.moviestream.app.data.model.MovieDto
 import com.moviestream.app.data.model.SeriesDto
 import com.moviestream.app.data.model.WatchHistoryEntryDto
 import com.moviestream.app.ui.components.MoviePosterCard
+import com.moviestream.app.ui.components.PosterSkeletonRow
 import com.moviestream.app.ui.theme.MsBgPrimary
 import com.moviestream.app.ui.theme.MsBgSecondary
 import com.moviestream.app.ui.theme.MsBorder
@@ -68,8 +77,25 @@ import com.moviestream.app.ui.theme.MsRed
 import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.ImageSizingPolicy
 import java.util.Locale
 
+private val TvHeroHorizontalScrim = Brush.horizontalGradient(
+    0f to MsBgPrimary.copy(alpha = 0.96f),
+    0.55f to MsBgPrimary.copy(alpha = 0.72f),
+    1f to Color.Transparent
+)
+private val TvHeroVerticalScrim = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.68f to MsBgPrimary.copy(alpha = 0.55f),
+    1f to MsBgPrimary
+)
+private val TvContinueCardShape = RoundedCornerShape(14.dp)
+private val TvContinueThumbShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+private val TvContinuePlayBadgeShape = RoundedCornerShape(22.dp)
+private val TvFeaturedBadgeShape = RoundedCornerShape(6.dp)
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvHomeScreen(
     viewModel: AppViewModel,
@@ -84,12 +110,15 @@ fun TvHomeScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val heroFocusRequester = remember { FocusRequester() }
+    val retryFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    var initialHeroFocusGranted by rememberSaveable { mutableStateOf(false) }
 
     val featuredPool = remember(state.catalog.movies) {
         val explicit = state.catalog.movies.filter { it.isFeatured }
         (if (explicit.isNotEmpty()) explicit else state.catalog.movies).take(8)
     }
-    var heroIndex by remember(featuredPool.size) { mutableIntStateOf(0) }
+    var heroIndex by rememberSaveable(featuredPool.size) { mutableIntStateOf(0) }
     val heroMovie = featuredPool.getOrNull(heroIndex.coerceIn(0, (featuredPool.size - 1).coerceAtLeast(0)))
 
     val trendingMovies = remember(state.catalog.movies) {
@@ -98,8 +127,17 @@ fun TvHomeScreen(
     val popularMovies = remember(state.catalog.movies) {
         state.catalog.movies.sortedByDescending { it.rating }.take(18)
     }
-    val latestMovies = remember(state.catalog.movies) {
-        state.catalog.movies.take(18)
+    val latestMovies = remember(state.catalog.movies, state.browseMovies, state.selectedMovieGenre, state.selectedMovieCategory, state.selectedMovieVj, state.selectedMovieYear, state.selectedMovieSort) {
+        val unfiltered = state.selectedMovieGenre == null &&
+            state.selectedMovieCategory == null &&
+            state.selectedMovieVj == null &&
+            state.selectedMovieYear == null &&
+            state.selectedMovieSort == "latest"
+        if (unfiltered && state.browseMovies.size > state.catalog.movies.size) {
+            state.browseMovies
+        } else {
+            state.catalog.movies
+        }
     }
     val recommendedMovies = remember(state.catalog.movies, state.watchlistIds) {
         state.catalog.movies.sortedByDescending { m ->
@@ -112,38 +150,96 @@ fun TvHomeScreen(
         else state.catalog.movies.filter { it.id in state.watchlistIds }
     }
 
-    LaunchedEffect(heroMovie?.id) {
-        if (heroMovie != null) {
+    // Request focus on the Hero Watch Now button ONLY on initial arrival — never hijack focus
+    // back to the top when returning from a movie detail screen or cycling hero items.
+    LaunchedEffect(heroMovie != null, initialHeroFocusGranted) {
+        if (heroMovie != null && !initialHeroFocusGranted) {
+            initialHeroFocusGranted = true
             runCatching { heroFocusRequester.requestFocus() }
         }
     }
 
-    if (state.isLoadingCatalog && state.catalog.movies.isEmpty()) {
+    if (state.catalog.movies.isEmpty() && !state.catalogError.isNullOrBlank()) {
+        LaunchedEffect(state.catalogError) {
+            runCatching { retryFocusRequester.requestFocus() }
+        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
                 .background(MsBgPrimary)
+                .padding(40.dp)
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = MsRed)
-                Spacer(Modifier.height(14.dp))
-                Text("Loading MovieStream catalog…", color = MsTextSecondary)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Unable to load MovieStream catalogue",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MsTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = state.catalogError ?: "Please check your internet connection and try again.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MsTextSecondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                TvPrimaryButton(
+                    onClick = { viewModel.refreshCatalog(forceRefresh = true) },
+                    modifier = Modifier.focusRequester(retryFocusRequester)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = MsTextPrimary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Retry", color = MsTextPrimary, fontWeight = FontWeight.Bold)
+                }
             }
         }
         return
     }
 
+    if (state.isLoadingCatalog && state.catalog.movies.isEmpty()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MsBgPrimary)
+                .padding(top = 36.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .padding(horizontal = 32.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MsBgSecondary)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = MsRed, strokeWidth = 3.dp)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Loading MovieStream catalogue…", color = MsTextSecondary)
+                }
+            }
+            PosterSkeletonRow(modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        return
+    }
+
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(26.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(MsBgPrimary)
+            .focusRestorer()
     ) {
-        // 1. Cinematic Featured Hero
+        // 1. Essential: Cinematic Featured Hero
         if (heroMovie != null) {
-            item(key = "tv_hero") {
+            item(key = "tv_hero", contentType = "hero") {
                 TvHeroBanner(
                     movie = heroMovie,
                     inList = heroMovie.id in state.watchlistIds,
@@ -152,7 +248,7 @@ fun TvHomeScreen(
                     playFocusRequester = heroFocusRequester,
                     onPlay = { onWatchMovie(heroMovie) },
                     onDetails = { onMovieClick(heroMovie) },
-                    onToggleList = { viewModel.toggleWatchlist(heroMovie.id) },
+                    onToggleList = { viewModel.toggleWatchlist(heroMovie.id, heroMovie.title) },
                     onPrev = {
                         if (featuredPool.isNotEmpty()) {
                             heroIndex = if (heroIndex <= 0) featuredPool.lastIndex else heroIndex - 1
@@ -167,9 +263,9 @@ fun TvHomeScreen(
             }
         }
 
-        // 2. Continue Watching
+        // 2. Essential: Continue Watching
         if (state.account.watchHistory.isNotEmpty()) {
-            item(key = "tv_continue") {
+            item(key = "tv_continue", contentType = "continue") {
                 TvContinueWatchingRow(
                     items = state.account.watchHistory,
                     onResume = onResumeHistory
@@ -179,7 +275,7 @@ fun TvHomeScreen(
 
         // 3. Genre Categories Strip
         if (state.catalog.genres.isNotEmpty()) {
-            item(key = "tv_genres_strip") {
+            item(key = "tv_genres_strip", contentType = "genres") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         text = "Browse by Genre",
@@ -190,9 +286,10 @@ fun TvHomeScreen(
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 32.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.focusRestorer()
                     ) {
-                        items(state.catalog.genres, key = { "tvg_${it.slug}" }) { g ->
+                        items(state.catalog.genres, key = { "tvg_${it.slug}" }, contentType = { "chip" }) { g ->
                             TvFilterChip(
                                 label = if (g.count > 0) "${g.name} (${g.count})" else g.name,
                                 selected = false,
@@ -206,7 +303,7 @@ fun TvHomeScreen(
 
         // 4. Trending Movies
         if (trendingMovies.isNotEmpty()) {
-            item(key = "tv_trending") {
+            item(key = "tv_trending", contentType = "movie_carousel") {
                 TvMovieCarouselRow(
                     title = "Trending Movies",
                     movies = trendingMovies,
@@ -218,7 +315,7 @@ fun TvHomeScreen(
 
         // 5. Popular Movies
         if (popularMovies.isNotEmpty()) {
-            item(key = "tv_popular") {
+            item(key = "tv_popular", contentType = "movie_carousel") {
                 TvMovieCarouselRow(
                     title = "Popular Movies",
                     movies = popularMovies,
@@ -228,33 +325,43 @@ fun TvHomeScreen(
             }
         }
 
-        // 6. Latest Movies
+        // 6. Latest Movies (with horizontal lazy pagination when user navigates toward the end)
         if (latestMovies.isNotEmpty()) {
-            item(key = "tv_latest") {
+            item(key = "tv_latest", contentType = "movie_carousel") {
                 TvMovieCarouselRow(
                     title = "Latest Movies",
                     movies = latestMovies,
                     onSeeAll = onSeeAllMovies,
-                    onMovieClick = onMovieClick
+                    onMovieClick = onMovieClick,
+                    hasMore = state.hasMoreMovies,
+                    isLoadingMore = state.isLoadingMoreMovies,
+                    onLoadMore = { viewModel.loadMoreMovies() }
                 )
             }
         }
 
-        // 7. TV Series
+        // 7. TV Series (with horizontal lazy pagination)
         if (state.catalog.series.isNotEmpty()) {
-            item(key = "tv_series_row") {
+            item(key = "tv_series_row", contentType = "series_carousel") {
                 TvSeriesCarouselRow(
                     title = "TV Series",
-                    series = state.catalog.series.take(18),
+                    series = if (state.selectedSeriesGenre == null && state.browseSeries.size > state.catalog.series.size) {
+                        state.browseSeries
+                    } else {
+                        state.catalog.series
+                    },
                     onSeeAll = onSeeAllSeries,
-                    onSeriesClick = onSeriesClick
+                    onSeriesClick = onSeriesClick,
+                    hasMore = state.hasMoreSeries,
+                    isLoadingMore = state.isLoadingMoreSeries,
+                    onLoadMore = { viewModel.loadMoreSeries() }
                 )
             }
         }
 
-        // 8. Recommended Movies
+        // 8. Secondary: Recommended Movies (lazily composed only when scrolled into view)
         if (recommendedMovies.isNotEmpty()) {
-            item(key = "tv_recommended") {
+            item(key = "tv_recommended", contentType = "movie_carousel") {
                 TvMovieCarouselRow(
                     title = "Recommended for You",
                     movies = recommendedMovies,
@@ -264,9 +371,9 @@ fun TvHomeScreen(
             }
         }
 
-        // 9. My List
+        // 9. Secondary: My List
         if (myListMovies.isNotEmpty()) {
-            item(key = "tv_mylist") {
+            item(key = "tv_mylist", contentType = "movie_carousel") {
                 TvMovieCarouselRow(
                     title = "My List",
                     movies = myListMovies,
@@ -276,8 +383,12 @@ fun TvHomeScreen(
             }
         }
 
-        // 10. Genre Carousels from Backend
-        items(state.catalog.genreSections.take(6), key = { "tv_gs_${it.slug}" }) { section ->
+        // 10. Secondary: Genre Carousels from Backend (lazily composed by LazyColumn)
+        items(
+            items = state.catalog.genreSections.take(6),
+            key = { "tv_gs_${it.slug}" },
+            contentType = { "movie_carousel" }
+        ) { section ->
             if (section.movies.isNotEmpty()) {
                 TvMovieCarouselRow(
                     title = section.name,
@@ -305,6 +416,18 @@ private fun TvHeroBanner(
 ) {
     val context = LocalContext.current
     val backdrop = movie.backdropUrl.ifBlank { movie.posterUrl }
+    val (backdropW, backdropH) = remember { ImageSizingPolicy.backdropTargetPx(isTvMode = true) }
+    val heroImageRequest = remember(backdrop, backdropW, backdropH) {
+        ImageRequest.Builder(context)
+            .data(backdrop)
+            .size(backdropW, backdropH)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
 
     Box(
         modifier = Modifier
@@ -313,12 +436,7 @@ private fun TvHeroBanner(
             .background(MsBgSecondary)
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(backdrop)
-                .crossfade(true)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .build(),
+            model = heroImageRequest,
             contentDescription = movie.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -328,24 +446,12 @@ private fun TvHeroBanner(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to MsBgPrimary.copy(alpha = 0.96f),
-                        0.55f to MsBgPrimary.copy(alpha = 0.72f),
-                        1f to Color.Transparent
-                    )
-                )
+                .background(TvHeroHorizontalScrim)
         )
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.68f to MsBgPrimary.copy(alpha = 0.55f),
-                        1f to MsBgPrimary
-                    )
-                )
+                .background(TvHeroVerticalScrim)
         )
 
         Column(
@@ -361,7 +467,7 @@ private fun TvHeroBanner(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(TvFeaturedBadgeShape)
                         .background(MsRed)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
@@ -374,11 +480,12 @@ private fun TvHeroBanner(
                     )
                 }
                 if (movie.rating > 0.0) {
+                    val formattedRating = remember(movie.rating) { String.format(Locale.US, "%.1f", movie.rating) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Star, contentDescription = null, tint = MsGold, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))
                         Text(
-                            text = String.format(Locale.US, "%.1f", movie.rating),
+                            text = formattedRating,
                             style = MaterialTheme.typography.labelLarge,
                             color = MsTextPrimary,
                             fontWeight = FontWeight.Bold
@@ -477,12 +584,15 @@ private fun TvHeroBanner(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvContinueWatchingRow(
     items: List<WatchHistoryEntryDto>,
     onResume: (WatchHistoryEntryDto) -> Unit
 ) {
     val context = LocalContext.current
+    val (thumbW, thumbH) = remember { ImageSizingPolicy.episodeThumbTargetPx(isTvMode = true) }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             text = "Continue Watching",
@@ -493,35 +603,45 @@ private fun TvContinueWatchingRow(
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 32.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.focusRestorer()
         ) {
-            items(items, key = { "tvc_${it.id}_${it.movieId}_${it.episodeId}" }) { entry ->
+            items(items, key = { "tvc_${it.id}_${it.movieId}_${it.episodeId}" }, contentType = { "continue_card" }) { entry ->
                 val progress = if (entry.durationSeconds > 0) {
                     (entry.progressSeconds.toFloat() / entry.durationSeconds.toFloat()).coerceIn(0f, 1f)
                 } else 0.15f
+                val thumbUrl = entry.backdropUrl.ifBlank { entry.posterUrl }
+                val thumbRequest = remember(thumbUrl, thumbW, thumbH) {
+                    ImageRequest.Builder(context)
+                        .data(thumbUrl)
+                        .size(thumbW, thumbH)
+                        .precision(Precision.INEXACT)
+                        .allowRgb565(true)
+                        .crossfade(false)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                }
                 Column(
                     modifier = Modifier
                         .width(248.dp)
                         .tvFocusable(
                             onClick = { onResume(entry) },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = TvContinueCardShape,
                             focusedScale = 1.05f,
                             focusedBorderColor = MsRed,
                             unfocusedBorderColor = MsBorder
                         )
-                        .background(MsCardBg, RoundedCornerShape(14.dp))
+                        .background(MsCardBg, TvContinueCardShape)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                            .clip(TvContinueThumbShape)
                     ) {
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(entry.backdropUrl.ifBlank { entry.posterUrl })
-                                .crossfade(true)
-                                .build(),
+                            model = thumbRequest,
                             contentDescription = entry.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -531,7 +651,7 @@ private fun TvContinueWatchingRow(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(44.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .clip(TvContinuePlayBadgeShape)
                                 .background(MsRed.copy(alpha = 0.9f))
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", tint = MsTextPrimary)
@@ -571,13 +691,33 @@ private fun TvContinueWatchingRow(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvMovieCarouselRow(
     title: String,
     movies: List<MovieDto>,
     onSeeAll: (() -> Unit)?,
-    onMovieClick: (MovieDto) -> Unit
+    onMovieClick: (MovieDto) -> Unit,
+    hasMore: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMore: (() -> Unit)? = null
 ) {
+    val rowState = rememberLazyListState()
+    if (onLoadMore != null) {
+        val shouldLoadMore by remember {
+            derivedStateOf {
+                val total = rowState.layoutInfo.totalItemsCount
+                val lastVisible = rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                total > 0 && lastVisible >= total - 4
+            }
+        }
+        LaunchedEffect(shouldLoadMore, hasMore, isLoadingMore) {
+            if (shouldLoadMore && hasMore && !isLoadingMore) {
+                onLoadMore()
+            }
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -597,10 +737,12 @@ private fun TvMovieCarouselRow(
             }
         }
         LazyRow(
+            state = rowState,
             contentPadding = PaddingValues(horizontal = 32.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.focusRestorer()
         ) {
-            items(movies, key = { "${title}_${it.id}" }) { movie ->
+            items(movies, key = { "${title}_${it.id}" }, contentType = { "poster" }) { movie ->
                 MoviePosterCard(
                     title = movie.title,
                     posterUrl = movie.posterUrl,
@@ -610,17 +752,49 @@ private fun TvMovieCarouselRow(
                     onClick = { onMovieClick(movie) }
                 )
             }
+            if (isLoadingMore) {
+                item(key = "${title}_loading", contentType = "loader") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(234.dp)
+                    ) {
+                        CircularProgressIndicator(color = MsRed, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                    }
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvSeriesCarouselRow(
     title: String,
     series: List<SeriesDto>,
     onSeeAll: (() -> Unit)?,
-    onSeriesClick: (SeriesDto) -> Unit
+    onSeriesClick: (SeriesDto) -> Unit,
+    hasMore: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMore: (() -> Unit)? = null
 ) {
+    val rowState = rememberLazyListState()
+    if (onLoadMore != null) {
+        val shouldLoadMore by remember {
+            derivedStateOf {
+                val total = rowState.layoutInfo.totalItemsCount
+                val lastVisible = rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                total > 0 && lastVisible >= total - 4
+            }
+        }
+        LaunchedEffect(shouldLoadMore, hasMore, isLoadingMore) {
+            if (shouldLoadMore && hasMore && !isLoadingMore) {
+                onLoadMore()
+            }
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -640,10 +814,12 @@ private fun TvSeriesCarouselRow(
             }
         }
         LazyRow(
+            state = rowState,
             contentPadding = PaddingValues(horizontal = 32.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.focusRestorer()
         ) {
-            items(series, key = { "tvs_${it.id}" }) { show ->
+            items(series, key = { "tvs_${it.id}" }, contentType = { "poster" }) { show ->
                 val epCount = if (show.episodeCount > 0) show.episodeCount else show.episodes.size
                 MoviePosterCard(
                     title = show.title,
@@ -653,6 +829,18 @@ private fun TvSeriesCarouselRow(
                     width = 156.dp,
                     onClick = { onSeriesClick(show) }
                 )
+            }
+            if (isLoadingMore) {
+                item(key = "${title}_loading", contentType = "loader") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(234.dp)
+                    ) {
+                        CircularProgressIndicator(color = MsRed, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                    }
+                }
             }
         }
     }

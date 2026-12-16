@@ -45,8 +45,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -63,6 +65,9 @@ import com.moviestream.app.ui.theme.MsTextPrimary
 import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.viewmodel.AppViewModel
 
+private val TvKeyShape = RoundedCornerShape(8.dp)
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvMoviesBrowseScreen(
     viewModel: AppViewModel,
@@ -103,15 +108,18 @@ fun TvMoviesBrowseScreen(
         Spacer(Modifier.height(14.dp))
 
         if (state.catalog.genres.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                item(key = "tv_m_all") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.focusRestorer()
+            ) {
+                item(key = "tv_m_all", contentType = "chip") {
                     TvFilterChip(
                         label = "All Genres",
                         selected = state.selectedMovieGenre == null,
                         onClick = { viewModel.selectMovieGenre(null) }
                     )
                 }
-                items(state.catalog.genres, key = { "tv_mg_${it.slug}" }) { g ->
+                items(state.catalog.genres, key = { "tv_mg_${it.slug}" }, contentType = { "chip" }) { g ->
                     TvFilterChip(
                         label = g.name,
                         selected = state.selectedMovieGenre.equals(g.slug, ignoreCase = true),
@@ -136,9 +144,11 @@ fun TvMoviesBrowseScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRestorer()
             ) {
-                items(state.browseMovies, key = { "tvm_${it.id}" }) { movie ->
+                items(state.browseMovies, key = { "tvm_${it.id}" }, contentType = { "poster" }) { movie ->
                     MoviePosterCard(
                         title = movie.title,
                         posterUrl = movie.posterUrl,
@@ -149,7 +159,7 @@ fun TvMoviesBrowseScreen(
                     )
                 }
                 if (state.isLoadingMoreMovies) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "loader") {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(18.dp)) {
                             CircularProgressIndicator(color = MsRed)
                         }
@@ -160,6 +170,7 @@ fun TvMoviesBrowseScreen(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvSeriesBrowseScreen(
     viewModel: AppViewModel,
@@ -190,15 +201,18 @@ fun TvSeriesBrowseScreen(
         Spacer(Modifier.height(14.dp))
 
         if (state.catalog.genres.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                item(key = "tv_s_all") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.focusRestorer()
+            ) {
+                item(key = "tv_s_all", contentType = "chip") {
                     TvFilterChip(
                         label = "All Genres",
                         selected = state.selectedSeriesGenre == null,
                         onClick = { viewModel.selectSeriesGenre(null) }
                     )
                 }
-                items(state.catalog.genres, key = { "tv_sg_${it.slug}" }) { g ->
+                items(state.catalog.genres, key = { "tv_sg_${it.slug}" }, contentType = { "chip" }) { g ->
                     TvFilterChip(
                         label = g.name,
                         selected = state.selectedSeriesGenre.equals(g.name, ignoreCase = true) ||
@@ -213,24 +227,39 @@ fun TvSeriesBrowseScreen(
             Spacer(Modifier.height(14.dp))
         }
 
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Adaptive(minSize = 152.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(state.browseSeries, key = { "tvs_${it.id}" }) { show ->
-                val epCount = if (show.episodeCount > 0) show.episodeCount else show.episodes.size
-                MoviePosterCard(
-                    title = show.title,
-                    posterUrl = show.posterUrl,
-                    rating = show.rating,
-                    badge = show.vjName.ifBlank { if (epCount > 0) "$epCount EP" else null },
-                    width = null,
-                    onClick = { onSeriesClick(show) }
-                )
+        if (state.browseSeries.isEmpty() && (state.isLoadingMoreSeries || state.isLoadingCatalog)) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                CircularProgressIndicator(color = MsRed)
+            }
+        } else {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = 152.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRestorer()
+            ) {
+                items(state.browseSeries, key = { "tvs_${it.id}" }, contentType = { "poster" }) { show ->
+                    val epCount = if (show.episodeCount > 0) show.episodeCount else show.episodes.size
+                    MoviePosterCard(
+                        title = show.title,
+                        posterUrl = show.posterUrl,
+                        rating = show.rating,
+                        badge = show.vjName.ifBlank { if (epCount > 0) "$epCount EP" else null },
+                        width = null,
+                        onClick = { onSeriesClick(show) }
+                    )
+                }
+                if (state.isLoadingMoreSeries) {
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "loader") {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(18.dp)) {
+                            CircularProgressIndicator(color = MsRed)
+                        }
+                    }
+                }
             }
         }
     }
@@ -280,7 +309,7 @@ fun TvMyListScreen(
                 contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(savedMovies, key = { "tvml_${it.id}" }) { movie ->
+                items(savedMovies, key = { "tvml_${it.id}" }, contentType = { "poster" }) { movie ->
                     MoviePosterCard(
                         title = movie.title,
                         posterUrl = movie.posterUrl,
@@ -461,7 +490,7 @@ fun TvSearchScreen(
                     contentPadding = PaddingValues(bottom = 32.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(state.searchMovies, key = { "tvr_m_${it.id}" }) { movie ->
+                    items(state.searchMovies, key = { "tvr_m_${it.id}" }, contentType = { "poster" }) { movie ->
                         MoviePosterCard(
                             title = movie.title,
                             posterUrl = movie.posterUrl,
@@ -471,7 +500,7 @@ fun TvSearchScreen(
                             onClick = { onMovieClick(movie) }
                         )
                     }
-                    items(state.searchSeries, key = { "tvr_s_${it.id}" }) { show ->
+                    items(state.searchSeries, key = { "tvr_s_${it.id}" }, contentType = { "poster" }) { show ->
                         MoviePosterCard(
                             title = show.title,
                             posterUrl = show.posterUrl,
@@ -499,12 +528,12 @@ private fun TvKeyButton(
             .height(40.dp)
             .tvFocusable(
                 onClick = onClick,
-                shape = RoundedCornerShape(8.dp),
+                shape = TvKeyShape,
                 focusedScale = 1.08f,
                 focusedBorderColor = MsTextPrimary,
                 unfocusedBorderColor = MsBorder
             )
-            .background(MsCardBg, RoundedCornerShape(8.dp))
+            .background(MsCardBg, TvKeyShape)
     ) {
         content()
     }

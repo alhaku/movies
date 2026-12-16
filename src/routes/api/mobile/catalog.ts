@@ -106,6 +106,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         const vjFilter = qp.vj.toLowerCase();
         const yearFilter = parseOptionalYear(qp.year || null);
         const sort = qp.sort;
+        const catalogue = qp.catalogue;
         const page = qp.page;
         const limit = qp.limit ?? (type === "home" ? 40 : 24);
 
@@ -169,6 +170,12 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           if (HIDE_ALL_PUBLIC_CATALOG) {
             return mobileJson({ error: "Movie not found" }, 404, request);
           }
+          if (slug.startsWith("axis_m_")) {
+            const { loadAxisMobileMovieDetail } = await import("@/lib/mobile-axis-catalog.server");
+            const axisMovie = await loadAxisMobileMovieDetail(slug, request);
+            if (!axisMovie) return mobileJson({ error: "Movie not found" }, 404, request);
+            return buildCachedCatalogResponse({ movie: axisMovie }, request, 60, 180, 600);
+          }
           const row = await catalogCache.getOrLoad(
             `mobile:movie:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
             async () => {
@@ -223,6 +230,12 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         if (type === "series-detail" && slug) {
           if (HIDE_ALL_PUBLIC_CATALOG) {
             return mobileJson({ error: "Series not found" }, 404, request);
+          }
+          if (slug.startsWith("axis_s_")) {
+            const { loadAxisMobileSeriesDetail } = await import("@/lib/mobile-axis-catalog.server");
+            const axisSeries = await loadAxisMobileSeriesDetail(slug, request);
+            if (!axisSeries) return mobileJson({ error: "Series not found" }, 404, request);
+            return buildCachedCatalogResponse({ series: axisSeries }, request, 60, 180, 600);
           }
           const row = await catalogCache.getOrLoad(
             `mobile:series:${CATALOG_PROVIDER_CACHE_SCOPE}:${slug}`,
@@ -282,10 +295,70 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           return buildCachedCatalogResponse({ plans }, request, 120, 300, 900);
         }
 
+        if (catalogue === "non_translated") {
+          if (HIDE_ALL_PUBLIC_CATALOG) {
+            return buildCachedCatalogResponse(
+              {
+                movies: [],
+                series: [],
+                genres: [],
+                categories: [],
+                vjs: [],
+                years: [],
+                genreSections: [],
+                plans: [],
+                totalMovies: 0,
+                totalSeries: 0,
+                page,
+                limit,
+                hasMoreMovies: false,
+                hasMoreSeries: false,
+              },
+              request,
+              30,
+              60,
+              120,
+            );
+          }
+          const axisPayload = await catalogCache.getOrLoad(
+            `mobile:axis:resp:v1:${assetOrigin}:${JSON.stringify([type, q, genreSlug, yearFilter, sort, page, limit])}`,
+            async () => {
+              const [{ loadAxisMobileCatalog }, { supabaseAdmin }] = await Promise.all([
+                import("@/lib/mobile-axis-catalog.server"),
+                import("@/integrations/supabase/client.server"),
+              ]);
+              const plansRes =
+                type === "home" && page === 1
+                  ? await supabaseAdmin
+                      .from("subscription_plans")
+                      .select("*")
+                      .eq("active", true)
+                      .order("sort_order")
+                  : { data: [] };
+              return loadAxisMobileCatalog({
+                type,
+                q,
+                genreSlug,
+                yearFilter,
+                sort,
+                page,
+                limit,
+                plans: plansRes.data ?? [],
+                request,
+              });
+            },
+            { ttlMs: 45_000, staleTtlMs: 240_000 },
+          );
+          const maxAge = type === "search" ? 30 : 45;
+          const sMaxAge = type === "search" ? 90 : 180;
+          return buildCachedCatalogResponse(axisPayload, request, maxAge, sMaxAge, 300);
+        }
+
         // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN origin
         const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
         const responseCacheKey = `mobile:resp:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
           type,
+          catalogue,
           q,
           genreSlug,
           categorySlug,

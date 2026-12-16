@@ -100,6 +100,63 @@ export const Route = createFileRoute("/api/mobile/stream")({
         const accessPromise = verifyActiveSubscription(supabaseAdmin, authUser.userId);
         const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
 
+        // Non-Translated (Original-Language) title playback with full entitlement & preview checks
+        if (
+          (body.movieId && body.movieId.startsWith("axis_m_")) ||
+          (body.episodeId && body.episodeId.startsWith("axis_e_"))
+        ) {
+          const [verification, rawPreviewRemaining] = await Promise.all([
+            accessPromise,
+            previewPromise,
+          ]);
+          const premium = verification.hasUnlimitedAccess;
+          const previewRemaining = premium ? null : rawPreviewRemaining;
+          if (!premium && (previewRemaining ?? 0) <= 0) {
+            const isPromoExpired = verification.reason === "promo-expired";
+            return mobileJson(
+              {
+                ok: false,
+                reason: isPromoExpired ? "promo-expired" : "preview-ended",
+                previewRemaining: 0,
+                message: isPromoExpired
+                  ? "Your promotional access has expired. Subscribe to continue watching."
+                  : "Your 2-minute free preview has ended. Subscribe for unlimited streaming.",
+              },
+              402,
+              request,
+            );
+          }
+          const { resolveAxisMobileStream } = await import("@/lib/mobile-axis-catalog.server");
+          const resolved = await resolveAxisMobileStream({
+            movieId: body.movieId ?? null,
+            episodeId: body.episodeId ?? null,
+            premium,
+          });
+          if (!resolved.ok || !resolved.url) {
+            return mobileJson(
+              {
+                ok: false,
+                reason: "stream-unavailable",
+                message: resolved.message ?? "Stream is temporarily unavailable.",
+              },
+              404,
+              request,
+            );
+          }
+          return mobileJson(
+            {
+              ok: true,
+              url: resolved.url,
+              fallbackUrl: resolved.fallbackUrl ?? null,
+              previewRemaining,
+              resumePosition: 0,
+              provider: "moviestream",
+            },
+            200,
+            request,
+          );
+        }
+
         // Resolve movie UUID defensively even if a client passes a slug, and check published status
         let resolvedMovieId = body.movieId ?? null;
         let movieRowFallback: {

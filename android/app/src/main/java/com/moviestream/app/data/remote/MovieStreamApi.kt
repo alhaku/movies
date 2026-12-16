@@ -52,6 +52,7 @@ interface MovieStreamApi {
         @Query("vj") vj: String? = null,
         @Query("year") year: Int? = null,
         @Query("sort") sort: String? = null,
+        @Query("catalogue") catalogue: String? = null,
         @Query("page") page: Int? = null,
         @Query("limit") limit: Int? = null
     ): Response<CatalogResponse>

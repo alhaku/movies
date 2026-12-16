@@ -106,6 +106,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -124,11 +125,15 @@ import com.moviestream.app.ui.theme.MsTextSecondary
 import com.moviestream.app.ui.tv.LocalIsTvMode
 import com.moviestream.app.ui.tv.TvRemoteAction
 import com.moviestream.app.ui.tv.TvRemoteKeyMapper
+import com.moviestream.app.ui.tv.isLowRamOrTvDevice
 import com.moviestream.app.ui.tv.tvFocusable
 import com.moviestream.app.ui.viewmodel.AppViewModel
+import com.moviestream.app.util.PlaybackBufferProfile
 import com.moviestream.app.util.Validators
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -189,7 +194,9 @@ fun VideoPlayerScreen(
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val uiState by viewModel.uiState.collectAsState()
+    val autoPlayNextEpisode by remember(viewModel) {
+        viewModel.uiState.map { it.autoPlayNextEpisode }.distinctUntilChanged()
+    }.collectAsState(initial = true)
 
     var isLoading by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -229,21 +236,29 @@ fun VideoPlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
 
     val exoPlayer = remember(context) {
-        // Application-scoped SimpleCache + OkHttp DataSource caches HLS & MP4 video segments
-        // locally (150 MB LRU cap) to speed up startup and reduce rebuffering, while bypassing
-        // the temporary cache for already-downloaded offline files.
+        // Application-scoped SimpleCache + OkHttp DataSource caches HLS, DASH & MP4 segments
+        // locally (75 MB TV / 150 MB mobile LRU cap) to speed up startup and reduce rebuffering,
+        // while bypassing the cache for already-downloaded offline files.
+        val lowRamOrTv = isLowRamOrTvDevice(context)
+        val bufferCfg = PlaybackBufferProfile.forDevice(lowRamOrTv)
         val dataSourceFactory = viewModel.videoSegmentCache.createDataSourceFactory(
             mediaOkHttpClient = viewModel.mediaOkHttpClient,
             userAgent = ApiClient.USER_AGENT
         )
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                /* minBufferMs = */ bufferCfg.minBufferMs,
+                /* maxBufferMs = */ bufferCfg.maxBufferMs,
+                /* bufferForPlaybackMs = */ bufferCfg.bufferForPlaybackMs,
+                /* bufferForPlaybackAfterRebufferMs = */ bufferCfg.bufferForPlaybackAfterRebufferMs
             )
+            .setBackBuffer(bufferCfg.backBufferDurationMs, /* retainBackBufferFromKeyframe = */ false)
+            .setTargetBufferBytes(bufferCfg.targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val audioAttributes = AudioAttributes.Builder()
@@ -251,7 +266,7 @@ fun VideoPlayerScreen(
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
@@ -322,7 +337,8 @@ fun VideoPlayerScreen(
 
         val res = viewModel.repository.authorizeStream(
             movieId = if (!isEpisode) contentId else null,
-            episodeId = if (isEpisode) contentId else null
+            episodeId = if (isEpisode) contentId else null,
+            forceRefresh = retryNonce > 0
         )
 
         res.onSuccess { auth ->
@@ -398,8 +414,9 @@ fun VideoPlayerScreen(
         streamError = null
 
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
-        if (url.contains(".m3u8", ignoreCase = true)) {
-            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        when {
+            url.contains(".m3u8", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            url.contains(".mpd", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
         if (!subtitleUrl.isNullOrBlank()) {
             val mime = if (subtitleUrl!!.endsWith(".srt", ignoreCase = true)) {
@@ -435,18 +452,16 @@ fun VideoPlayerScreen(
                 }
                 val posSec = (exoPlayer.currentPosition / 1000L).toInt()
                 val durSec = (exoPlayer.duration.coerceAtLeast(0L) / 1000L).toInt()
-                scope.launch {
-                    if (previewRemaining != null && previewStartedOnServer) {
-                        viewModel.repository.sendPreviewBeat("pause")
-                    }
-                    if (posSec > 3) {
-                        viewModel.repository.saveProgress(
-                            movieId = if (!isEpisode) contentId else null,
-                            episodeId = if (isEpisode) contentId else null,
-                            progressSeconds = posSec,
-                            durationSeconds = durSec
-                        )
-                    }
+                if (previewRemaining != null && previewStartedOnServer) {
+                    viewModel.sendPreviewBeatAsync("pause")
+                }
+                if (posSec > 3) {
+                    viewModel.savePlaybackProgressAsync(
+                        movieId = if (!isEpisode) contentId else null,
+                        episodeId = if (isEpisode) contentId else null,
+                        progressSeconds = posSec,
+                        durationSeconds = durSec
+                    )
                 }
             }
         }
@@ -474,7 +489,7 @@ fun VideoPlayerScreen(
                     extractTracks(exoPlayer.currentTracks)
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (
-                        uiState.autoPlayNextEpisode &&
+                        autoPlayNextEpisode &&
                         !nextEpisodeId.isNullOrBlank() &&
                         onPlayNextEpisode != null &&
                         !showSubscriptionModal
@@ -543,19 +558,16 @@ fun VideoPlayerScreen(
         onDispose {
             val posSec = (exoPlayer.currentPosition / 1000L).toInt()
             val durSec = (exoPlayer.duration.coerceAtLeast(0L) / 1000L).toInt()
-            scope.launch {
-                if (previewRemaining != null && previewStartedOnServer) {
-                    viewModel.repository.sendPreviewBeat("pause")
-                }
-                if (posSec > 3) {
-                    viewModel.repository.saveProgress(
-                        movieId = if (!isEpisode) contentId else null,
-                        episodeId = if (isEpisode) contentId else null,
-                        progressSeconds = posSec,
-                        durationSeconds = durSec
-                    )
-                    viewModel.refreshAccount()
-                }
+            if (previewRemaining != null && previewStartedOnServer) {
+                viewModel.sendPreviewBeatAsync("pause")
+            }
+            if (posSec > 3) {
+                viewModel.savePlaybackProgressAsync(
+                    movieId = if (!isEpisode) contentId else null,
+                    episodeId = if (isEpisode) contentId else null,
+                    progressSeconds = posSec,
+                    durationSeconds = durSec
+                )
             }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
@@ -583,13 +595,26 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 1-second UI progress ticker + 120s free-preview countdown + 10s server heartbeat & 15s progress sync
-    var tickCounter by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isPlaying, showSubscriptionModal) {
-        while (isPlaying && !showSubscriptionModal) {
-            delay(1000)
+    // Immediately sync scrub bar timestamps whenever controls appear
+    LaunchedEffect(controlsVisible) {
+        if (controlsVisible) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
+        }
+    }
+
+    // 1-second UI progress ticker + 120s free-preview countdown + 10s server heartbeat & 15s progress sync.
+    // Avoids recomposing the entire player composable every second when controls are hidden.
+    LaunchedEffect(isPlaying, showSubscriptionModal) {
+        var tickCounter = 0
+        while (isPlaying && !showSubscriptionModal) {
+            delay(1000)
+            val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val durMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (controlsVisible) {
+                currentPosMs = posMs
+                durationMs = durMs
+            }
             tickCounter++
 
             val remaining = previewRemaining
@@ -599,7 +624,7 @@ fun VideoPlayerScreen(
                 if (next <= 0) {
                     exoPlayer.pause()
                     showSubscriptionModal = true
-                    viewModel.repository.sendPreviewBeat("pause")
+                    viewModel.sendPreviewBeatAsync("pause")
                     break
                 }
                 if (tickCounter % 10 == 0) {
@@ -617,18 +642,18 @@ fun VideoPlayerScreen(
                 }
             }
 
-            if (tickCounter % 15 == 0 && currentPosMs > 3000L) {
+            if (tickCounter % 15 == 0 && posMs > 3000L) {
                 viewModel.repository.saveProgress(
                     movieId = if (!isEpisode) contentId else null,
                     episodeId = if (isEpisode) contentId else null,
-                    progressSeconds = (currentPosMs / 1000L).toInt(),
-                    durationSeconds = (durationMs / 1000L).toInt()
+                    progressSeconds = (posMs / 1000L).toInt(),
+                    durationSeconds = (durMs / 1000L).toInt()
                 )
             }
         }
     }
 
-    // Render official Bunny Stream Media Player when backend authorizes a Bunny Stream title
+    // Render embedded MovieStream Player when backend provides an embed URL
     val activeBunnyEmbed = bunnyEmbedUrl
     if (!activeBunnyEmbed.isNullOrBlank()) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -640,23 +665,23 @@ fun VideoPlayerScreen(
                 isLocked = showSubscriptionModal,
                 nextEpisodeId = nextEpisodeId,
                 nextEpisodeTitle = nextEpisodeTitle,
-                autoPlayNextEpisode = uiState.autoPlayNextEpisode,
+                autoPlayNextEpisode = autoPlayNextEpisode,
                 onBack = onBack,
                 onProgressSave = { posSec, durSec ->
-                    scope.launch {
-                        viewModel.repository.saveProgress(
-                            movieId = if (!isEpisode) contentId else null,
-                            episodeId = if (isEpisode) contentId else null,
-                            progressSeconds = posSec,
-                            durationSeconds = durSec
-                        )
-                        viewModel.refreshAccount()
-                    }
+                    viewModel.savePlaybackProgressAsync(
+                        movieId = if (!isEpisode) contentId else null,
+                        episodeId = if (isEpisode) contentId else null,
+                        progressSeconds = posSec,
+                        durationSeconds = durSec
+                    )
                 },
                 onPreviewBeat = { action ->
                     viewModel.repository.sendPreviewBeat(action).getOrNull()?.let { beat ->
                         beat.remaining to beat.unlimited
                     }
+                },
+                onPreviewPauseAsync = {
+                    viewModel.sendPreviewBeatAsync("pause")
                 },
                 onPreviewLimitReached = {
                     previewRemaining = 0
@@ -787,6 +812,9 @@ fun VideoPlayerScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                     }
+                },
+                onRelease = { playerView ->
+                    playerView.player = null
                 },
                 modifier = Modifier.fillMaxSize()
             )

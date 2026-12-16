@@ -20,11 +20,12 @@ import com.moviestream.app.ui.viewmodel.AppViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        val isTv = isAndroidTvDevice(this)
         val splashScreen = installSplashScreen()
         splashScreen.setOnExitAnimationListener { splashScreenViewProvider ->
             val splashView = splashScreenViewProvider.view
             ObjectAnimator.ofFloat(splashView, View.ALPHA, 1f, 0f).apply {
-                duration = 220L
+                duration = if (isTv) 100L else 150L
                 interpolator = AccelerateInterpolator()
                 doOnEnd { splashScreenViewProvider.remove() }
                 start()
@@ -32,7 +33,6 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
 
-        val isTv = isAndroidTvDevice(this)
         if (isTv) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
