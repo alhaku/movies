@@ -18,6 +18,7 @@ import {
 import { quickSearchQuery, type QuickSearchItem, type QuickSearchShortcut } from "@/lib/catalog";
 import { buildImageCandidateUrls, buildPosterFallbackUrl } from "@/lib/cdn";
 import { fetchAxisSearchFn, type AxisSubject } from "@/lib/yocinema-axis.functions";
+import { normalizeSearchCacheKey, readAxisSnapshot, writeAxisSnapshot } from "@/lib/axis-client-cache";
 import { extractAxisYear } from "@/components/ms/AxisCatalog";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
@@ -121,9 +122,9 @@ export function GlobalSearchBar() {
       setDebouncedQuery("");
       return;
     }
-    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), isNonTranslated ? 220 : 120);
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 300);
     return () => window.clearTimeout(timer);
-  }, [query, isNonTranslated]);
+  }, [query]);
 
   // Close dropdown on outside click or Escape
   useEffect(() => {
@@ -182,13 +183,40 @@ export function GlobalSearchBar() {
   });
 
   // YOCINEMA quick search (ONLY for non_translated preference — covers international & Nigerian titles)
+  const normalizedAxisQuery = normalizeSearchCacheKey(debouncedQuery);
+  const cachedQuickSearch = useMemo(
+    () =>
+      isNonTranslated && normalizedAxisQuery.length >= 1
+        ? readAxisSnapshot<Awaited<ReturnType<typeof fetchAxisSearch>>>(
+            `quick:${normalizedAxisQuery}`,
+            1000 * 60 * 15,
+          )
+        : null,
+    [isNonTranslated, normalizedAxisQuery],
+  );
+
   const axisQuery = useQuery({
-    queryKey: ["axis-search", "quick", debouncedQuery],
-    enabled: isNonTranslated && debouncedQuery.length >= 1,
-    staleTime: 1000 * 60 * 3,
+    queryKey: ["axis-search", "quick", normalizedAxisQuery],
+    enabled: isNonTranslated && normalizedAxisQuery.length >= 1,
+    staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
+    initialData: cachedQuickSearch?.data,
+    initialDataUpdatedAt: cachedQuickSearch?.updatedAt,
     placeholderData: keepPreviousData,
-    queryFn: () => fetchAxisSearch({ data: { q: debouncedQuery, limit: 10, feedMode: "any" } }),
+    queryFn: async ({ signal }) => {
+      if (signal.aborted) {
+        throw new DOMException("Search cancelled", "AbortError");
+      }
+      const res = await fetchAxisSearch({ data: { q: debouncedQuery, limit: 10, feedMode: "any" } });
+      if (signal.aborted) {
+        throw new DOMException("Search cancelled", "AbortError");
+      }
+      if (res.ok) {
+        writeAxisSnapshot(`quick:${normalizedAxisQuery}`, res);
+      }
+      return res;
+    },
   });
 
   const isFetching = isNonTranslated ? axisQuery.isFetching : translatedQuery.isFetching;

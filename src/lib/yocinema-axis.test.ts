@@ -651,6 +651,79 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
     }
   });
+
+  it("normalizes search cache keys, deduplicates concurrent identical requests, and reports performance telemetry", async () => {
+    const {
+      clearAxisCaches,
+      getAxisTelemetrySnapshot,
+      searchAxis,
+    } = await import("./yocinema-axis.server");
+    const { normalizeSearchCacheKey } = await import("./axis-client-cache");
+
+    expect(normalizeSearchCacheKey("  The   Avengers  ")).toBe("the avengers");
+
+    const origFetch = globalThis.fetch;
+    const origKey = process.env["YOCINEMA_AXIS_API_KEY"];
+    process.env["YOCINEMA_AXIS_API_KEY"] = "axis-perf-key";
+
+    let fetchCount = 0;
+    let seenKeepAlive = false;
+    try {
+      clearAxisCaches();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        fetchCount++;
+        const hdrs = init?.headers as Record<string, string> | undefined;
+        if (hdrs?.["Connection"]?.toLowerCase() === "keep-alive") {
+          seenKeepAlive = true;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(
+          JSON.stringify({
+            query: "Avengers",
+            total: 1,
+            results: [
+              {
+                title: "The Avengers",
+                subjectId: "av-1",
+                subjectType: 1,
+                type: "movie",
+                detailPath: "the-avengers-1",
+                countryName: "United States",
+                hasResource: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch;
+
+      // Fire 3 concurrent searches with different casing/spacing -> should deduplicate into 1 upstream request
+      const [r1, r2, r3] = await Promise.all([
+        searchAxis({ q: "Avengers", limit: 20, feedMode: "any" }),
+        searchAxis({ q: "  avengers  ", limit: 20, feedMode: "any" }),
+        searchAxis({ q: "AVENGERS", limit: 20, feedMode: "any" }),
+      ]);
+
+      expect(fetchCount).toBe(1);
+      expect(seenKeepAlive).toBe(true);
+      expect(r1.results).toHaveLength(1);
+      expect(r2.results).toHaveLength(1);
+      expect(r3.results).toHaveLength(1);
+
+      // Subsequent lookup hits L1 cache with zero extra upstream calls
+      const r4 = await searchAxis({ q: "avengers", limit: 20, feedMode: "any" });
+      expect(fetchCount).toBe(1);
+      expect(r4.results).toHaveLength(1);
+
+      const telemetry = getAxisTelemetrySnapshot();
+      expect(telemetry.totalRequests).toBeGreaterThanOrEqual(1);
+      expect(telemetry.avgLatencyMs).not.toBeNull();
+      expect(telemetry.cacheHitRate).toBeGreaterThan(0);
+      expect(telemetry.dedupedRequests).toBeGreaterThanOrEqual(2);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
+      else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
+    }
+  });
 });
-
-

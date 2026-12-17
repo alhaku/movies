@@ -1,14 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Loader2, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { MovieBrowser, type BrowseFilters } from "@/components/ms/MovieBrowser";
 import { PageHeader } from "@/components/ms/PageHeader";
 import { AxisSubjectGrid } from "@/components/ms/AxisCatalog";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAxisSearchFn, fetchAxisTrendingFn } from "@/lib/yocinema-axis.functions";
+import {
+  normalizeSearchCacheKey,
+  readAxisSnapshot,
+  writeAxisSnapshot,
+} from "@/lib/axis-client-cache";
 import { clean, parseBrowseSearch } from "@/lib/search-params";
 
 export const Route = createFileRoute("/search")({
@@ -47,22 +52,66 @@ function NonTranslatedSearchView({
     setInput(initialQuery);
   }, [initialQuery]);
 
+  // 300ms live search debounce while typing; cancels obsolete queries automatically
+  useEffect(() => {
+    const next = input.trim();
+    const current = initialQuery.trim();
+    if (next === current) return;
+    const timer = window.setTimeout(() => {
+      onQueryChange(next);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [input, initialQuery, onQueryChange]);
+
   const trimmed = initialQuery.trim();
+  const normalizedQ = normalizeSearchCacheKey(trimmed);
+
+  const searchSnapshot = useMemo(
+    () =>
+      normalizedQ
+        ? readAxisSnapshot<Awaited<ReturnType<typeof fetchSearch>>>(
+            `search:any:${normalizedQ}`,
+            1000 * 60 * 30,
+          )
+        : null,
+    [normalizedQ],
+  );
+  const trendingSnapshot = useMemo(
+    () => readAxisSnapshot<Awaited<ReturnType<typeof fetchTrending>>>("trending:any"),
+    [],
+  );
 
   const searchQuery = useQuery({
-    queryKey: ["axis-search", "page", trimmed],
-    enabled: trimmed.length >= 1,
+    queryKey: ["axis-search", "page", normalizedQ],
+    enabled: normalizedQ.length >= 1,
     staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchSearch({ data: { q: trimmed, limit: 40, feedMode: "any" } }),
+    initialData: searchSnapshot?.data,
+    initialDataUpdatedAt: searchSnapshot?.updatedAt,
+    placeholderData: keepPreviousData,
+    queryFn: async ({ signal }) => {
+      if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+      const res = await fetchSearch({ data: { q: trimmed, limit: 40, feedMode: "any" } });
+      if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+      if (res.ok) writeAxisSnapshot(`search:any:${normalizedQ}`, res);
+      return res;
+    },
   });
 
   const trendingQuery = useQuery({
     queryKey: ["axis-trending", "search-empty"],
-    enabled: trimmed.length === 0,
+    enabled: normalizedQ.length === 0,
     staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchTrending({ data: { limit: 24, feedMode: "any" } }),
+    initialData: trendingSnapshot?.data,
+    initialDataUpdatedAt: trendingSnapshot?.updatedAt,
+    queryFn: async () => {
+      const res = await fetchTrending({ data: { limit: 24, feedMode: "any" } });
+      if (res.ok && res.items.length > 0) writeAxisSnapshot("trending:any", res);
+      return res;
+    },
   });
 
   const rawItems = trimmed
@@ -160,10 +209,7 @@ function NonTranslatedSearchView({
         )}
 
         {isLoading ? (
-          <div className="flex min-h-[35vh] items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="size-5 animate-spin text-primary" />
-            <span>{trimmed ? "Searching…" : "Loading trending titles…"}</span>
-          </div>
+          <AxisSubjectGrid items={[]} loading />
         ) : filteredItems.length === 0 ? (
           <div className="rounded-xl border border-border bg-surface/60 px-6 py-12 text-center">
             <p className="text-base font-medium text-foreground">No matching titles found</p>

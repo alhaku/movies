@@ -1,6 +1,6 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Flame,
@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { PageBackButton } from "@/components/ms/PageHeader";
 import {
   AxisHeroCarousel,
+  AxisHomeSkeleton,
   AxisSubjectGrid,
   AxisSubjectRail,
 } from "@/components/ms/AxisCatalog";
@@ -25,6 +26,11 @@ import {
   fetchAxisSuggestFn,
   fetchAxisTrendingFn,
 } from "@/lib/yocinema-axis.functions";
+import {
+  normalizeSearchCacheKey,
+  readAxisSnapshot,
+  writeAxisSnapshot,
+} from "@/lib/axis-client-cache";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
@@ -131,16 +137,40 @@ function OriginalsPage() {
     setInputValue(search.q ?? "");
   }, [search.q]);
 
-  // Debounce autocomplete suggestions by 250ms per API guidelines
+  // Debounce autocomplete suggestions by 300ms to prevent redundant search API calls
   useEffect(() => {
     const trimmed = inputValue.trim();
     if (trimmed.length < 2) {
       setDebouncedSuggest("");
       return;
     }
-    const t = window.setTimeout(() => setDebouncedSuggest(trimmed), 250);
+    const t = window.setTimeout(() => setDebouncedSuggest(trimmed), 300);
     return () => window.clearTimeout(t);
   }, [inputValue]);
+
+  const homeSnapshot = useMemo(
+    () => readAxisSnapshot<Awaited<ReturnType<typeof fetchHome>>>("home:non-translated"),
+    [],
+  );
+  const filtersSnapshot = useMemo(
+    () => readAxisSnapshot<Awaited<ReturnType<typeof fetchFilters>>>("filters:v1"),
+    [],
+  );
+  const trendingSnapshot = useMemo(
+    () => readAxisSnapshot<Awaited<ReturnType<typeof fetchTrending>>>("trending:non-translated"),
+    [],
+  );
+  const normalizedSearchQ = normalizeSearchCacheKey(search.q ?? "");
+  const searchSnapshot = useMemo(
+    () =>
+      normalizedSearchQ
+        ? readAxisSnapshot<Awaited<ReturnType<typeof fetchSearch>>>(
+            `search:non-translated:${normalizedSearchQ}`,
+            1000 * 60 * 30,
+          )
+        : null,
+    [normalizedSearchQ],
+  );
 
   const homeQuery = useQuery({
     queryKey: ["axis-home"],
@@ -148,7 +178,15 @@ function OriginalsPage() {
     staleTime: 1000 * 60 * 5,
     gcTime: 1000 * 60 * 30,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchHome(),
+    initialData: homeSnapshot?.data,
+    initialDataUpdatedAt: homeSnapshot?.updatedAt,
+    queryFn: async () => {
+      const res = await fetchHome();
+      if (res.ok && (res.data.banners.length > 0 || res.data.sections.length > 0)) {
+        writeAxisSnapshot("home:non-translated", res);
+      }
+      return res;
+    },
   });
 
   const filtersQuery = useQuery({
@@ -157,24 +195,49 @@ function OriginalsPage() {
     staleTime: 1000 * 60 * 30,
     gcTime: 1000 * 60 * 60,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchFilters(),
+    initialData: filtersSnapshot?.data,
+    initialDataUpdatedAt: filtersSnapshot?.updatedAt,
+    queryFn: async () => {
+      const res = await fetchFilters();
+      if (res.ok) {
+        writeAxisSnapshot("filters:v1", res);
+      }
+      return res;
+    },
   });
 
+  const normalizedSuggestQ = normalizeSearchCacheKey(debouncedSuggest);
   const suggestQuery = useQuery({
-    queryKey: ["axis-suggest", debouncedSuggest],
-    enabled: debouncedSuggest.length >= 2 && suggestOpen,
+    queryKey: ["axis-suggest", normalizedSuggestQ],
+    enabled: normalizedSuggestQ.length >= 2 && suggestOpen,
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchSuggest({ data: { q: debouncedSuggest, limit: 8 } }),
+    queryFn: async ({ signal }) => {
+      if (signal.aborted) throw new DOMException("Suggest cancelled", "AbortError");
+      const res = await fetchSuggest({ data: { q: debouncedSuggest, limit: 8 } });
+      if (signal.aborted) throw new DOMException("Suggest cancelled", "AbortError");
+      return res;
+    },
   });
 
   const searchQuery = useQuery({
-    queryKey: ["axis-search", search.q ?? ""],
-    enabled: Boolean(search.q),
+    queryKey: ["axis-search", "non-translated", normalizedSearchQ],
+    enabled: Boolean(normalizedSearchQ),
     staleTime: 1000 * 60 * 5,
     gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "non-translated" } }),
+    initialData: searchSnapshot?.data,
+    initialDataUpdatedAt: searchSnapshot?.updatedAt,
+    placeholderData: keepPreviousData,
+    queryFn: async ({ signal }) => {
+      if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+      const res = await fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "non-translated" } });
+      if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+      if (res.ok) {
+        writeAxisSnapshot(`search:non-translated:${normalizedSearchQ}`, res);
+      }
+      return res;
+    },
   });
 
   const trendingQuery = useQuery({
@@ -183,7 +246,15 @@ function OriginalsPage() {
     staleTime: 1000 * 60 * 5,
     gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchTrending({ data: { limit: 30, feedMode: "non-translated" } }),
+    initialData: trendingSnapshot?.data,
+    initialDataUpdatedAt: trendingSnapshot?.updatedAt,
+    queryFn: async () => {
+      const res = await fetchTrending({ data: { limit: 30, feedMode: "non-translated" } });
+      if (res.ok && res.items.length > 0) {
+        writeAxisSnapshot("trending:non-translated", res);
+      }
+      return res;
+    },
   });
 
   const browseQuery = useInfiniteQuery({
@@ -254,29 +325,35 @@ function OriginalsPage() {
     return () => observer.disconnect();
   }, [isBrowseMode, search.q, hasNextPage, isFetchingNextPage, fetchNextPage, loadedPageCount]);
 
-  const updateSearch = (patch: Partial<OriginalsSearch>, replace = true) => {
-    const merged: OriginalsSearch = { ...search, ...patch };
-    const cleanObj: OriginalsSearch = {};
-    for (const [k, v] of Object.entries(merged)) {
-      if (v !== undefined && v !== "" && v !== null) {
-        (cleanObj as Record<string, unknown>)[k] = v;
+  const updateSearch = useCallback(
+    (patch: Partial<OriginalsSearch>, replace = true) => {
+      const merged: OriginalsSearch = { ...search, ...patch };
+      const cleanObj: OriginalsSearch = {};
+      for (const [k, v] of Object.entries(merged)) {
+        if (v !== undefined && v !== "" && v !== null) {
+          (cleanObj as Record<string, unknown>)[k] = v;
+        }
       }
-    }
-    void navigate({ search: cleanObj, replace });
-  };
+      void navigate({ search: cleanObj, replace });
+    },
+    [navigate, search],
+  );
 
-  const submitSearch = (term: string) => {
-    const cleanTerm = term.trim();
-    setSuggestOpen(false);
-    if (!cleanTerm) {
-      updateSearch({ q: undefined });
-      return;
-    }
-    void navigate({
-      search: { view: "browse", q: cleanTerm },
-      replace: false,
-    });
-  };
+  const submitSearch = useCallback(
+    (term: string) => {
+      const cleanTerm = term.trim();
+      setSuggestOpen(false);
+      if (!cleanTerm) {
+        updateSearch({ q: undefined });
+        return;
+      }
+      void navigate({
+        search: { view: "browse", q: cleanTerm },
+        replace: false,
+      });
+    },
+    [navigate, updateSearch],
+  );
 
   // =========================================================================
   // HOME VIEW (Banners + Category Chips + Curated Rails)
@@ -287,11 +364,8 @@ function OriginalsPage() {
 
     return (
       <div className="pb-14">
-        {homeQuery.isLoading ? (
-          <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 pt-20">
-            <Loader2 className="size-8 animate-spin text-primary" />
-            <p className="text-sm text-muted-foreground">Loading non-translated movies &amp; TV…</p>
-          </div>
+        {homeQuery.isLoading && !home ? (
+          <AxisHomeSkeleton />
         ) : !home ? (
           <div className="mx-auto flex min-h-[65vh] max-w-md flex-col items-center justify-center px-6 pt-20 text-center">
             <h1 className="font-display text-3xl text-foreground">Couldn&apos;t load Non-Translated</h1>

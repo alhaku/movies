@@ -364,3 +364,43 @@ export const AxisSubjectGrid = memo(function AxisSubjectGrid({
     </div>
   );
 });
+
+export const AxisHomeSkeleton = memo(function AxisHomeSkeleton() {
+  return (
+    <div className="pb-14" aria-busy="true" aria-label="Loading catalogue">
+      <section className="relative min-h-[62vh] w-full overflow-hidden bg-surface/60 sm:min-h-[70vh] lg:min-h-[76vh]">
+        <div className="absolute inset-0 shimmer opacity-40" />
+        <div className="relative z-10 mx-auto flex min-h-[62vh] max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:min-h-[70vh] md:px-8 lg:min-h-[76vh] lg:pb-16">
+          <div className="max-w-2xl space-y-4">
+            <div className="h-5 w-44 rounded bg-muted/80 shimmer" />
+            <div className="h-12 w-3/4 rounded-lg bg-muted/80 shimmer sm:h-14" />
+            <div className="flex gap-2">
+              <div className="h-6 w-20 rounded bg-muted/70 shimmer" />
+              <div className="h-6 w-24 rounded bg-muted/70 shimmer" />
+              <div className="h-6 w-16 rounded bg-muted/70 shimmer" />
+            </div>
+            <div className="h-14 w-full max-w-xl rounded bg-muted/60 shimmer" />
+            <div className="flex gap-3 pt-1">
+              <div className="h-11 w-36 rounded-lg bg-muted/80 shimmer" />
+              <div className="h-11 w-32 rounded-lg bg-muted/60 shimmer" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div className="relative z-10 mt-6 space-y-8 sm:-mt-6 md:space-y-10">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 md:px-8">
+          <div className="flex flex-wrap gap-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="h-8 w-24 rounded-md bg-muted/70 shimmer" />
+            ))}
+          </div>
+          <div className="h-9 w-full rounded-lg bg-muted/70 shimmer sm:w-72" />
+        </div>
+
+        <AxisSubjectRail title="Trending Now" items={[]} loading priority />
+        <AxisSubjectRail title="Popular Movies & Series" items={[]} loading />
+      </div>
+    </div>
+  );
+});

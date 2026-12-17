@@ -367,16 +367,14 @@ export const fetchAxisTitleDetailsFn = createServerFn({ method: "POST" })
           import("./yocinema-axis.server"),
           import("./unpublished-movies.server"),
         ]);
-        const unpublished = await getUnpublishedMoviesSnapshot();
-        if (isAxisTitleUnpublished(data.detailPath, unpublished)) {
-          return {
-            ok: false,
-            error: "This title is not currently available.",
-            status: 404,
-          };
-        }
-        const details = await axis.getAxisDetails(data.detailPath);
-        if (isAxisTitleUnpublished(details.detailPath, unpublished)) {
+        const [unpublished, details] = await Promise.all([
+          getUnpublishedMoviesSnapshot(),
+          axis.getAxisDetails(data.detailPath),
+        ]);
+        if (
+          isAxisTitleUnpublished(data.detailPath, unpublished) ||
+          isAxisTitleUnpublished(details.detailPath, unpublished)
+        ) {
           return {
             ok: false,
             error: "This title is not currently available.",

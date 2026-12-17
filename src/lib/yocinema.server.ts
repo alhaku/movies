@@ -111,11 +111,28 @@ const telemetry = {
     remaining: null as number | null,
     updatedAt: null as string | null,
   },
+  totalRequests: 0,
+  failedRequests: 0,
+  dedupedRequests: 0,
+  lastLatencyMs: null as number | null,
+  totalLatencyMs: 0,
+  latencySamples: 0,
+  lastSyncDurationMs: null as number | null,
   errors: [] as YocinemaApiErrorEntry[],
   lastConnectionCheck: null as { ok: boolean; message: string; checkedAt: string } | null,
 };
 
+function recordApiSuccess(latencyMs: number) {
+  const safeMs = Math.max(0, Math.round(latencyMs));
+  telemetry.totalRequests++;
+  telemetry.lastLatencyMs = safeMs;
+  telemetry.totalLatencyMs += safeMs;
+  telemetry.latencySamples++;
+}
+
 function recordApiError(endpoint: string, status: number, message: string) {
+  telemetry.totalRequests++;
+  telemetry.failedRequests++;
   telemetry.errors.unshift({
     timestamp: new Date().toISOString(),
     endpoint,
@@ -125,11 +142,27 @@ function recordApiError(endpoint: string, status: number, message: string) {
   if (telemetry.errors.length > 50) telemetry.errors.length = 50;
 }
 
+export function recordYocinemaSyncDuration(durationMs: number) {
+  telemetry.lastSyncDurationMs = Math.max(0, Math.round(durationMs));
+}
+
 export function getYocinemaTelemetry() {
+  const cacheStats = yoMetaCache.getStats();
   return {
     configured: yocinemaConfigured(),
     baseUrl: yocinemaBaseUrl(),
     rateLimit: { ...telemetry.rateLimit },
+    totalRequests: telemetry.totalRequests,
+    failedRequests: telemetry.failedRequests,
+    dedupedRequests: telemetry.dedupedRequests + cacheStats.deduped,
+    lastLatencyMs: telemetry.lastLatencyMs,
+    avgLatencyMs:
+      telemetry.latencySamples > 0
+        ? Math.round(telemetry.totalLatencyMs / telemetry.latencySamples)
+        : null,
+    lastSyncDurationMs: telemetry.lastSyncDurationMs,
+    cacheHitRate: cacheStats.hitRate,
+    cache: cacheStats,
     recentErrors: [...telemetry.errors],
     lastConnectionCheck: telemetry.lastConnectionCheck,
   };
@@ -247,6 +280,8 @@ function isAbortOrTimeoutError(err: unknown): boolean {
   );
 }
 
+const inFlightYoGetRequests = new Map<string, Promise<unknown>>();
+
 async function yoRequest<T>(
   endpoint: string,
   options: {
@@ -264,90 +299,119 @@ async function yoRequest<T>(
   const url = `${yocinemaBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
   const headers: Record<string, string> = {
     Accept: "application/json",
+    Connection: "keep-alive",
   };
+  let keyTag = "public";
   if (requiresAuth) {
-    headers["X-API-Key"] = getApiKey();
+    const key = getApiKey();
+    headers["X-API-Key"] = key;
+    keyTag = key.slice(-6);
   }
   if (body) {
     headers["Content-Type"] = "application/json";
   }
 
-  let attempt = 0;
-  while (true) {
-    attempt++;
-    const attemptTimeoutMs = Math.min(45_000, timeoutMs + (attempt - 1) * 5_000);
-    let res: Response;
-    let json: unknown = null;
-    try {
-      const reqInit: RequestInit = { method, headers };
-      if (body) reqInit.body = JSON.stringify(body);
-      if (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal) {
-        reqInit.signal = AbortSignal.timeout(attemptTimeoutMs);
-      }
-      res = await fetch(url, reqInit);
-
-      const limitHdr = res.headers.get("X-RateLimit-Limit");
-      const remHdr = res.headers.get("X-RateLimit-Remaining");
-      if (limitHdr !== null || remHdr !== null) {
-        telemetry.rateLimit = {
-          limit: limitHdr ? Number(limitHdr) : telemetry.rateLimit.limit,
-          remaining: remHdr ? Number(remHdr) : telemetry.rateLimit.remaining,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-
-      if (TRANSIENT_RETRY_STATUSES.has(res.status) && attempt <= retries && method === "GET") {
-        const retryAfter = Number(res.headers.get("Retry-After") ?? "0");
-        const delayMs =
-          res.status === 429 && retryAfter > 0
-            ? Math.min(10_000, Math.max(1_000, retryAfter * 1_000))
-            : Math.min(5_000, 600 * attempt);
-        await new Promise((r) => setTimeout(r, delayMs));
-        continue;
-      }
-
-      const rawText = await res.text();
-      if (rawText) {
-        try {
-          json = JSON.parse(rawText);
-        } catch {
-          json = null;
-        }
-      }
-    } catch (err) {
-      const msg = isAbortOrTimeoutError(err)
-        ? `YOCINEMA request timed out after ${Math.round(attemptTimeoutMs / 1000)}s`
-        : err instanceof Error
-          ? err.message
-          : "Network error contacting YOCINEMA";
-      if (attempt <= retries && method === "GET") {
-        await new Promise((r) => setTimeout(r, 600 * attempt));
-        continue;
-      }
-      recordApiError(endpoint, 0, msg);
-      throw new YocinemaApiError(msg, 0, endpoint);
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  const dedupeKey = method === "GET" && !isWorkersRuntime ? `${url}:${keyTag}` : null;
+  if (dedupeKey) {
+    const existing = inFlightYoGetRequests.get(dedupeKey) as Promise<T> | undefined;
+    if (existing) {
+      telemetry.dedupedRequests++;
+      return existing;
     }
-
-    if (!res.ok) {
-      const errObj = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
-      const errMsg =
-        (errObj && (errObj["error"] || errObj["message"])) || `YOCINEMA API error (${res.status})`;
-      recordApiError(endpoint, res.status, String(errMsg));
-      throw new YocinemaApiError(String(errMsg), res.status, endpoint);
-    }
-
-    return unwrapData<T>(json);
   }
+
+  const execute = (async (): Promise<T> => {
+    let attempt = 0;
+    while (true) {
+      attempt++;
+      const attemptTimeoutMs = Math.min(45_000, timeoutMs + (attempt - 1) * 5_000);
+      const startedAt = Date.now();
+      let res: Response;
+      let json: unknown = null;
+      try {
+        const reqInit: RequestInit = { method, headers };
+        if (body) reqInit.body = JSON.stringify(body);
+        if (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal) {
+          reqInit.signal = AbortSignal.timeout(attemptTimeoutMs);
+        }
+        res = await fetch(url, reqInit);
+
+        const limitHdr = res.headers.get("X-RateLimit-Limit");
+        const remHdr = res.headers.get("X-RateLimit-Remaining");
+        if (limitHdr !== null || remHdr !== null) {
+          telemetry.rateLimit = {
+            limit: limitHdr ? Number(limitHdr) : telemetry.rateLimit.limit,
+            remaining: remHdr ? Number(remHdr) : telemetry.rateLimit.remaining,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+
+        if (TRANSIENT_RETRY_STATUSES.has(res.status) && attempt <= retries && method === "GET") {
+          const retryAfter = Number(res.headers.get("Retry-After") ?? "0");
+          const delayMs =
+            res.status === 429 && retryAfter > 0
+              ? Math.min(10_000, Math.max(1_000, retryAfter * 1_000))
+              : Math.min(5_000, 600 * attempt);
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+
+        const rawText = await res.text();
+        if (rawText) {
+          try {
+            json = JSON.parse(rawText);
+          } catch {
+            json = null;
+          }
+        }
+      } catch (err) {
+        const msg = isAbortOrTimeoutError(err)
+          ? `YOCINEMA request timed out after ${Math.round(attemptTimeoutMs / 1000)}s`
+          : err instanceof Error
+            ? err.message
+            : "Network error contacting YOCINEMA";
+        if (attempt <= retries && method === "GET") {
+          await new Promise((r) => setTimeout(r, 600 * attempt));
+          continue;
+        }
+        recordApiError(endpoint, 0, msg);
+        throw new YocinemaApiError(msg, 0, endpoint);
+      }
+
+      if (!res.ok) {
+        const errObj = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
+        const errMsg =
+          (errObj && (errObj["error"] || errObj["message"])) || `YOCINEMA API error (${res.status})`;
+        recordApiError(endpoint, res.status, String(errMsg));
+        throw new YocinemaApiError(String(errMsg), res.status, endpoint);
+      }
+
+      recordApiSuccess(Date.now() - startedAt);
+      return unwrapData<T>(json);
+    }
+  })().finally(() => {
+    if (dedupeKey) {
+      inFlightYoGetRequests.delete(dedupeKey);
+    }
+  });
+
+  if (dedupeKey) {
+    inFlightYoGetRequests.set(dedupeKey, execute);
+  }
+  return execute;
 }
 
 const yoMetaCache = new ServerSwrCache({
-  maxEntries: 300,
-  maxBytes: 12 * 1024 * 1024,
+  maxEntries: 400,
+  maxBytes: 16 * 1024 * 1024,
   namespace: "yocinema:meta",
-  allowDistributed: false,
+  allowDistributed: true,
 });
 
 export const YOCINEMA_META_TTLS = {
+  listMs: 2 * 60_000,
   movieMs: 5 * 60_000,
   episodesMs: 5 * 60_000,
   relatedMs: 10 * 60_000,
@@ -371,17 +435,37 @@ export async function listMovies(params: {
   search?: string;
   type?: "movie" | "series";
   sort?: "latest" | "featured" | "rating";
+  bypassCache?: boolean;
 } = {}): Promise<{ movies: YocinemaMovie[]; pagination: YocinemaPagination }> {
   const qs = new URLSearchParams();
   if (params.page) qs.set("page", String(params.page));
   if (params.limit) qs.set("limit", String(params.limit));
   if (params.genre) qs.set("genre", params.genre);
   if (params.vj) qs.set("vj", params.vj);
-  if (params.search) qs.set("search", params.search);
+  const normalizedSearch = params.search?.trim().replace(/\s+/g, " ");
+  if (normalizedSearch) qs.set("search", normalizedSearch);
   if (params.type) qs.set("type", params.type);
   if (params.sort) qs.set("sort", params.sort);
   const query = qs.toString();
-  return yoRequest(`/movies${query ? `?${query}` : ""}`);
+
+  if (params.bypassCache) {
+    return yoRequest(`/movies${query ? `?${query}` : ""}`);
+  }
+
+  const cacheQs = new URLSearchParams(qs);
+  if (normalizedSearch) cacheQs.set("search", normalizedSearch.toLowerCase());
+  const key = metaCacheKey("list", cacheQs.toString() || "default");
+
+  return yoMetaCache.getOrLoad(
+    key,
+    () => yoRequest<{ movies: YocinemaMovie[]; pagination: YocinemaPagination }>(`/movies${query ? `?${query}` : ""}`),
+    {
+      ttlMs: YOCINEMA_META_TTLS.listMs,
+      staleTtlMs: 10 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
+  );
 }
 
 export async function getMovie(
@@ -395,7 +479,12 @@ export async function getMovie(
   return yoMetaCache.getOrLoad(
     key,
     () => yoRequest<YocinemaMovie>(`/movies/${encodeURIComponent(id)}`, { timeoutMs: 30_000, retries: 2 }),
-    { ttlMs: YOCINEMA_META_TTLS.movieMs, staleTtlMs: 10 * 60_000 },
+    {
+      ttlMs: YOCINEMA_META_TTLS.movieMs,
+      staleTtlMs: 15 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
   );
 }
 
@@ -411,7 +500,12 @@ export async function getFacets(options: { bypassCache?: boolean } = {}): Promis
   return yoMetaCache.getOrLoad(
     key,
     () => yoRequest<{ genres: string[]; vjs: string[]; types: string[] }>(`/movies/facets`),
-    { ttlMs: YOCINEMA_META_TTLS.facetsMs, staleTtlMs: 30 * 60_000 },
+    {
+      ttlMs: YOCINEMA_META_TTLS.facetsMs,
+      staleTtlMs: 30 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
   );
 }
 
@@ -424,7 +518,12 @@ export async function getRelated(id: string, limit = 12): Promise<YocinemaMovie[
       );
       return Array.isArray(data) ? data : data?.movies ?? [];
     },
-    { ttlMs: YOCINEMA_META_TTLS.relatedMs, staleTtlMs: 15 * 60_000 },
+    {
+      ttlMs: YOCINEMA_META_TTLS.relatedMs,
+      staleTtlMs: 20 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
   );
 }
 
@@ -467,7 +566,12 @@ export async function getEpisodes(
   return yoMetaCache.getOrLoad(
     key,
     () => yoRequest<{ episodes: YocinemaEpisode[] }>(`/movies/${encodeURIComponent(id)}/episodes`),
-    { ttlMs: YOCINEMA_META_TTLS.episodesMs, staleTtlMs: 10 * 60_000 },
+    {
+      ttlMs: YOCINEMA_META_TTLS.episodesMs,
+      staleTtlMs: 15 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
   );
 }
 

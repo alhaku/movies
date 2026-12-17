@@ -12,9 +12,13 @@ import { getServerEnv } from "./env.server";
 export type CacheStats = {
   hits: number;
   staleHits: number;
+  staleFallbacks: number;
   redisHits: number;
   misses: number;
   deduped: number;
+  failedLoads: number;
+  hitRate: number;
+  avgLoadMs: number;
   entries: number;
   version: number;
   redisEnabled: boolean;
@@ -36,6 +40,11 @@ export type SwrOptions = {
   estimateBytes?: (value: unknown) => number;
   /** Allow mirroring JSON-serializable public entries to optional L2 Redis (default true for catalogCache). */
   allowDistributed?: boolean;
+  /**
+   * When true, preserves and returns the last successful cached snapshot if an upstream refresh
+   * fails after the stale window has expired, rather than throwing or blanking the catalogue.
+   */
+  fallbackToStaleOnError?: boolean;
 };
 
 type RedisRestConfig = {
@@ -71,6 +80,7 @@ async function redisRestGet<T>(cfg: RedisRestConfig, key: string): Promise<T | u
         Authorization: `Bearer ${cfg.token}`,
         "Content-Type": "application/json",
         Accept: "application/json",
+        Connection: "keep-alive",
       },
       body: JSON.stringify(["GET", key]),
       signal: controller.signal,
@@ -102,13 +112,14 @@ async function redisRestSet(cfg: RedisRestConfig, key: string, value: unknown, t
   try {
     const envelope: RedisEnvelope<unknown> = { __msCache: 1, v: value };
     const serialized = JSON.stringify(envelope);
-    if (serialized.length > 512 * 1024) return;
+    if (serialized.length > 768 * 1024) return;
     await fetch(cfg.url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${cfg.token}`,
         "Content-Type": "application/json",
         Accept: "application/json",
+        Connection: "keep-alive",
       },
       body: JSON.stringify(["SET", key, serialized, "EX", Math.max(5, Math.floor(ttlSec))]),
       signal: controller.signal,
@@ -129,7 +140,17 @@ export class ServerSwrCache {
   private readonly allowDistributedByDefault: boolean;
   private totalBytes = 0;
   private version = 1;
-  private stats = { hits: 0, staleHits: 0, redisHits: 0, misses: 0, deduped: 0 };
+  private stats = {
+    hits: 0,
+    staleHits: 0,
+    staleFallbacks: 0,
+    redisHits: 0,
+    misses: 0,
+    deduped: 0,
+    failedLoads: 0,
+    totalLoadMs: 0,
+    loadSamples: 0,
+  };
 
   constructor(
     opts: {
@@ -150,8 +171,22 @@ export class ServerSwrCache {
   }
 
   getStats(): CacheStats {
+    const totalServedFromCache =
+      this.stats.hits + this.stats.staleHits + this.stats.staleFallbacks + this.stats.redisHits + this.stats.deduped;
+    const totalLookups = totalServedFromCache + this.stats.misses;
     return {
-      ...this.stats,
+      hits: this.stats.hits,
+      staleHits: this.stats.staleHits,
+      staleFallbacks: this.stats.staleFallbacks,
+      redisHits: this.stats.redisHits,
+      misses: this.stats.misses,
+      deduped: this.stats.deduped,
+      failedLoads: this.stats.failedLoads,
+      hitRate: totalLookups > 0 ? Math.round((totalServedFromCache / totalLookups) * 1000) / 10 : 0,
+      avgLoadMs:
+        this.stats.loadSamples > 0
+          ? Math.round(this.stats.totalLoadMs / this.stats.loadSamples)
+          : 0,
       entries: this.store.size,
       version: this.version,
       redisEnabled: Boolean(this.allowDistributedByDefault && resolveOptionalRedisConfig()),
@@ -194,6 +229,17 @@ export class ServerSwrCache {
     this.totalBytes += bytes;
   }
 
+  /** Directly updates L1 (and optional L2 Redis) with a verified fresh snapshot without invalidating readers. */
+  set<T>(key: string, value: T, opts: SwrOptions) {
+    this.setEntry(key, value, opts);
+    const useRedis = opts.allowDistributed ?? this.allowDistributedByDefault;
+    const redisCfg = useRedis ? resolveOptionalRedisConfig() : null;
+    if (redisCfg) {
+      const ttlSec = Math.ceil((opts.ttlMs + (opts.staleTtlMs ?? opts.ttlMs * 4)) / 1000);
+      void redisRestSet(redisCfg, this.redisKey(key), value, ttlSec);
+    }
+  }
+
   private touch(key: string, entry: CacheEntry<unknown>) {
     // Move to most-recently-used position in Map insertion order
     this.store.delete(key);
@@ -225,8 +271,11 @@ export class ServerSwrCache {
       // On Node.js, revalidate asynchronously in the background without blocking this request.
       // On Cloudflare Workers / workerd, unawaited background I/O across request contexts is disallowed.
       if (!isWorkersRuntime && !this.inFlight.has(key)) {
+        const bgStarted = Date.now();
         const bg = loader()
           .then((fresh) => {
+            this.stats.totalLoadMs += Date.now() - bgStarted;
+            this.stats.loadSamples++;
             this.setEntry(key, fresh, opts);
             if (redisCfg) {
               const ttlSec = Math.ceil((opts.ttlMs + (opts.staleTtlMs ?? opts.ttlMs * 4)) / 1000);
@@ -234,7 +283,10 @@ export class ServerSwrCache {
             }
             return fresh;
           })
-          .catch(() => existing.value)
+          .catch(() => {
+            this.stats.failedLoads++;
+            return existing.value;
+          })
           .finally(() => {
             this.inFlight.delete(key);
           });
@@ -266,15 +318,33 @@ export class ServerSwrCache {
       }
 
       this.stats.misses++;
-      const value = await loader();
-      if (this.version === loadVersion) {
-        this.setEntry(key, value, opts);
-        if (redisCfg) {
-          const ttlSec = Math.ceil((opts.ttlMs + (opts.staleTtlMs ?? opts.ttlMs * 4)) / 1000);
-          void redisRestSet(redisCfg, this.redisKey(key), value, ttlSec);
+      const loadStarted = Date.now();
+      try {
+        const value = await loader();
+        this.stats.totalLoadMs += Date.now() - loadStarted;
+        this.stats.loadSamples++;
+        if (this.version === loadVersion) {
+          this.setEntry(key, value, opts);
+          if (redisCfg) {
+            const ttlSec = Math.ceil((opts.ttlMs + (opts.staleTtlMs ?? opts.ttlMs * 4)) / 1000);
+            void redisRestSet(redisCfg, this.redisKey(key), value, ttlSec);
+          }
         }
+        return value;
+      } catch (err) {
+        this.stats.failedLoads++;
+        if (opts.fallbackToStaleOnError && existing !== undefined) {
+          this.stats.staleFallbacks++;
+          // Preserve last successful snapshot with a short cooldown window before retrying upstream
+          this.setEntry(key, existing.value, {
+            ...opts,
+            ttlMs: Math.min(opts.ttlMs, 30_000),
+            staleTtlMs: Math.max(opts.staleTtlMs ?? opts.ttlMs * 4, 5 * 60_000),
+          });
+          return existing.value;
+        }
+        throw err;
       }
-      return value;
     })().finally(() => {
       if (!isWorkersRuntime) {
         this.inFlight.delete(key);

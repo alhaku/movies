@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Loader2, RefreshCw, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,11 @@ import {
   fetchAxisFiltersFn,
   fetchAxisSearchFn,
 } from "@/lib/yocinema-axis.functions";
+import {
+  normalizeSearchCacheKey,
+  readAxisSnapshot,
+  writeAxisSnapshot,
+} from "@/lib/axis-client-cache";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
@@ -78,20 +83,94 @@ function NollywoodPage() {
     preconnectKnownAxisCdn();
   }, []);
 
+  useEffect(() => {
+    setInputValue(search.q ?? "");
+  }, [search.q]);
+
+  const updateSearch = useCallback(
+    (patch: Partial<NollywoodSearch>) => {
+      const merged: NollywoodSearch = { ...search, ...patch };
+      const cleanObj: NollywoodSearch = {};
+      for (const [k, v] of Object.entries(merged)) {
+        if (v !== undefined && v !== "" && v !== null) {
+          (cleanObj as Record<string, unknown>)[k] = v;
+        }
+      }
+      void navigate({ search: cleanObj, replace: true });
+    },
+    [navigate, search],
+  );
+
+  // 300ms live search debounce so typing searches smoothly without redundant API calls
+  useEffect(() => {
+    const trimmed = inputValue.trim();
+    const current = (search.q ?? "").trim();
+    if (trimmed === current) return;
+    const timer = window.setTimeout(() => {
+      updateSearch({ q: trimmed || undefined });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [inputValue, search.q, updateSearch]);
+
+  const filtersSnapshot = useMemo(
+    () => readAxisSnapshot<Awaited<ReturnType<typeof fetchFilters>>>("filters:v1"),
+    [],
+  );
+  const isDefaultNollywoodBrowse =
+    !search.q &&
+    !search.type &&
+    !search.genre &&
+    !search.year &&
+    (!search.sort || search.sort === "Latest");
+  const defaultNollywoodSnapshot = useMemo(
+    () =>
+      isDefaultNollywoodBrowse
+        ? readAxisSnapshot<Awaited<ReturnType<typeof fetchBrowse>>>("nollywood:default:p1")
+        : null,
+    [isDefaultNollywoodBrowse],
+  );
+  const normalizedSearchQ = normalizeSearchCacheKey(search.q ?? "");
+  const searchSnapshot = useMemo(
+    () =>
+      normalizedSearchQ
+        ? readAxisSnapshot<Awaited<ReturnType<typeof fetchSearch>>>(
+            `search:nigeria:${normalizedSearchQ}`,
+            1000 * 60 * 30,
+          )
+        : null,
+    [normalizedSearchQ],
+  );
+
   const filtersQuery = useQuery({
     queryKey: ["axis-filters"],
     staleTime: 1000 * 60 * 30,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchFilters(),
+    initialData: filtersSnapshot?.data,
+    initialDataUpdatedAt: filtersSnapshot?.updatedAt,
+    queryFn: async () => {
+      const res = await fetchFilters();
+      if (res.ok) writeAxisSnapshot("filters:v1", res);
+      return res;
+    },
   });
 
   // Search inside Nigerian section calls /api/search and keeps only country == Nigeria results
   const searchQuery = useQuery({
-    queryKey: ["axis-search-nigeria", search.q ?? ""],
-    enabled: Boolean(search.q),
+    queryKey: ["axis-search-nigeria", normalizedSearchQ],
+    enabled: Boolean(normalizedSearchQ),
     staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
-    queryFn: () => fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "nigeria" } }),
+    initialData: searchSnapshot?.data,
+    initialDataUpdatedAt: searchSnapshot?.updatedAt,
+    placeholderData: keepPreviousData,
+    queryFn: async ({ signal }) => {
+      if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+      const res = await fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "nigeria" } });
+      if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+      if (res.ok) writeAxisSnapshot(`search:nigeria:${normalizedSearchQ}`, res);
+      return res;
+    },
   });
 
   const browseQuery = useInfiniteQuery({
@@ -105,9 +184,17 @@ function NollywoodPage() {
     enabled: !search.q,
     initialPageParam: 1,
     staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 30,
     refetchOnWindowFocus: false,
-    queryFn: ({ pageParam }) =>
-      fetchBrowse({
+    initialData: defaultNollywoodSnapshot
+      ? {
+          pages: [defaultNollywoodSnapshot.data],
+          pageParams: [1],
+        }
+      : undefined,
+    initialDataUpdatedAt: defaultNollywoodSnapshot?.updatedAt,
+    queryFn: async ({ pageParam }) => {
+      const res = await fetchBrowse({
         data: {
           country: "Nigeria",
           type: search.type === "movie" || search.type === "tv" ? search.type : "all",
@@ -118,25 +205,22 @@ function NollywoodPage() {
           limit: 24,
           feedMode: "nigeria",
         },
-      }),
+      });
+      if (isDefaultNollywoodBrowse && pageParam === 1 && res.ok && res.data.results.length > 0) {
+        writeAxisSnapshot("nollywood:default:p1", res);
+      }
+      return res;
+    },
     getNextPageParam: (lastPage) =>
       lastPage.ok && lastPage.data.hasMore ? lastPage.data.nextPage ?? lastPage.data.page + 1 : undefined,
   });
 
-  const updateSearch = (patch: Partial<NollywoodSearch>) => {
-    const merged: NollywoodSearch = { ...search, ...patch };
-    const cleanObj: NollywoodSearch = {};
-    for (const [k, v] of Object.entries(merged)) {
-      if (v !== undefined && v !== "" && v !== null) {
-        (cleanObj as Record<string, unknown>)[k] = v;
-      }
-    }
-    void navigate({ search: cleanObj, replace: true });
-  };
-
   const filterOptions = filtersQuery.data?.ok ? filtersQuery.data.data : null;
   const browsePages = browseQuery.data?.pages ?? [];
-  const browseItems = browsePages.flatMap((p) => (p.ok ? p.data.results : []));
+  const browseItems = useMemo(
+    () => browsePages.flatMap((p) => (p.ok ? p.data.results : [])),
+    [browsePages],
+  );
   const browseError = browsePages.find((p) => !p.ok);
   const searchRes = searchQuery.data;
   const items = search.q ? (searchRes?.ok ? searchRes.results : []) : browseItems;

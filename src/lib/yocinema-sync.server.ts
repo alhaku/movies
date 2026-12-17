@@ -9,6 +9,7 @@ import {
   getYocinemaTelemetry,
   listMovies,
   normaliseDurationMinutes,
+  recordYocinemaSyncDuration,
   toProxyImageUrl,
   YocinemaApiError,
   yocinemaBaseUrl,
@@ -37,6 +38,10 @@ export type SyncResult = {
   seasonsSynced: number;
   episodesSynced: number;
   newlyAdded: number;
+  durationMs?: number;
+  pagesExpected?: number;
+  pagesCompleted?: number;
+  pagesFailed?: number;
   errors: string[];
 };
 
@@ -442,12 +447,16 @@ export async function syncYocinemaCatalog(opts: {
       };
     }
 
+    const syncStartedAt = Date.now();
     const errors: string[] = [];
     let moviesSynced = 0;
     let seriesSynced = 0;
     let seasonsSynced = 0;
     let episodesSynced = 0;
     let newlyAdded = 0;
+    let pagesExpected = 1;
+    let pagesCompleted = 0;
+    let pagesFailed = 0;
 
     try {
       // 1. Pre-load existing genres, categories, movies, and series in parallel (paginated beyond 1000 rows)
@@ -566,19 +575,18 @@ export async function syncYocinemaCatalog(opts: {
         return sameTitle && sameRating && sameVj;
       };
 
-      // 2. Walk catalogue pages (incremental mode stops early once consecutive full pages are already up-to-date)
-      let page = 1;
-      let totalPages = 1;
+      // 2. Walk catalogue pages using concurrent page batches (page 1 discovers totalPages,
+      // then subsequent batches fetch concurrently without ever deleting existing records on partial failures).
       const maxPages = opts.maxPages ?? 50;
+      const SYNC_LIST_BATCH_SIZE = 3;
       let consecutiveSkippedPages = 0;
 
-      while (page <= totalPages && page <= maxPages) {
-        const currentPage = page;
-        const list = await listMovies({ page: currentPage, limit: 100, sort: "latest" });
-        const items = list.movies ?? [];
-        totalPages = list.pagination?.totalPages ?? 1;
-        let updatedOnPage = 0;
+      const firstPage = await listMovies({ page: 1, limit: 100, sort: "latest", bypassCache: true });
+      const discoveredTotalPages = Math.max(1, Number(firstPage.pagination?.totalPages ?? 1) || 1);
+      pagesExpected = Math.min(discoveredTotalPages, maxPages);
 
+      const processPageItems = async (currentPage: number, items: YocinemaMovie[]): Promise<number> => {
+        let updatedOnPage = 0;
         await runWithConcurrency(items, SYNC_PAGE_CONCURRENCY, async (summary) => {
           try {
             const existingPrecheck =
@@ -959,24 +967,84 @@ export async function syncYocinemaCatalog(opts: {
             })
             .eq("id", logId);
         }
+        return updatedOnPage;
+      };
 
-        if (syncMode === "incremental" && updatedOnPage === 0 && items.length > 0) {
-          consecutiveSkippedPages++;
-          if (consecutiveSkippedPages >= 2) break;
-        } else {
-          consecutiveSkippedPages = 0;
+      // Process page 1 immediately
+      const page1Items = firstPage.movies ?? [];
+      pagesCompleted++;
+      const page1Updated = await processPageItems(1, page1Items);
+      if (syncMode === "incremental" && page1Updated === 0 && page1Items.length > 0) {
+        consecutiveSkippedPages++;
+      } else {
+        consecutiveSkippedPages = 0;
+      }
+
+      // Fetch remaining pages concurrently in bounded batches (preserving existing data on any partial failure)
+      for (let batchStart = 2; batchStart <= pagesExpected; batchStart += SYNC_LIST_BATCH_SIZE) {
+        if (syncMode === "incremental" && consecutiveSkippedPages >= 2) break;
+
+        const batchPageNums: number[] = [];
+        for (let p = batchStart; p < batchStart + SYNC_LIST_BATCH_SIZE && p <= pagesExpected; p++) {
+          batchPageNums.push(p);
         }
 
-        page++;
-        if (page <= totalPages && page <= maxPages) await sleep(150);
+        const batchResults = await Promise.allSettled(
+          batchPageNums.map(async (pageNum) => ({
+            pageNum,
+            list: await listMovies({ page: pageNum, limit: 100, sort: "latest", bypassCache: true }),
+          })),
+        );
+
+        let shouldStopIncremental = false;
+        for (let i = 0; i < batchResults.length; i++) {
+          const settled = batchResults[i]!;
+          const targetPage = batchPageNums[i]!;
+          if (settled.status === "rejected") {
+            pagesFailed++;
+            const msg = `Page ${targetPage} fetch failed: ${settled.reason instanceof Error ? settled.reason.message : String(settled.reason)}`;
+            errors.push(msg);
+            await logPersistentError(supabaseAdmin, {
+              syncLogId: logId,
+              endpoint: `/movies?page=${targetPage}`,
+              error: settled.reason,
+              context: { page: targetPage, batchStart },
+            });
+            continue;
+          }
+
+          pagesCompleted++;
+          const items = settled.value.list.movies ?? [];
+          const updatedOnPage = await processPageItems(targetPage, items);
+          if (syncMode === "incremental" && updatedOnPage === 0 && items.length > 0) {
+            consecutiveSkippedPages++;
+            if (consecutiveSkippedPages >= 2) {
+              shouldStopIncremental = true;
+              break;
+            }
+          } else {
+            consecutiveSkippedPages = 0;
+          }
+        }
+
+        if (shouldStopIncremental) break;
+        if (batchStart + SYNC_LIST_BATCH_SIZE <= pagesExpected) await sleep(100);
       }
 
       if (moviesSynced + seriesSynced + episodesSynced > 0) {
         invalidateCatalogCache();
       }
 
+      const allRequiredPagesVerified =
+        pagesFailed === 0 && (syncMode === "incremental" || pagesCompleted >= pagesExpected);
       const status: SyncResult["status"] =
-        errors.length === 0 ? "success" : moviesSynced + seriesSynced > 0 ? "partial" : "failed";
+        errors.length === 0 && allRequiredPagesVerified
+          ? "success"
+          : moviesSynced + seriesSynced > 0 || pagesCompleted > 0
+            ? "partial"
+            : "failed";
+      const durationMs = Math.max(0, Date.now() - syncStartedAt);
+      recordYocinemaSyncDuration(durationMs);
       const finishedAt = new Date().toISOString();
 
       await supabaseAdmin
@@ -1004,10 +1072,16 @@ export async function syncYocinemaCatalog(opts: {
         seasonsSynced,
         episodesSynced,
         newlyAdded,
+        durationMs,
+        pagesExpected,
+        pagesCompleted,
+        pagesFailed,
         errors,
       };
     } catch (fatalErr) {
       const msg = fatalErr instanceof Error ? fatalErr.message : String(fatalErr);
+      const durationMs = Math.max(0, Date.now() - syncStartedAt);
+      recordYocinemaSyncDuration(durationMs);
       const finishedAt = new Date().toISOString();
       errors.push(msg);
       await logPersistentError(supabaseAdmin, {
@@ -1039,6 +1113,10 @@ export async function syncYocinemaCatalog(opts: {
         seasonsSynced,
         episodesSynced,
         newlyAdded,
+        durationMs,
+        pagesExpected,
+        pagesCompleted,
+        pagesFailed,
         errors,
       };
     }
@@ -1153,8 +1231,9 @@ export async function purgeAllMoviesAndResync(opts: {
 
     // Preflight live upstream API check BEFORE wiping a single row from PostgreSQL
     try {
-      const probe = await listMovies({ page: 1, limit: 1, sort: "latest" });
-      if (!Array.isArray(probe.movies) || probe.movies.length === 0) {
+      const probe = await listMovies({ page: 1, limit: 1, sort: "latest", bypassCache: true });
+      const probeTotalPages = Number(probe.pagination?.totalPages ?? 0);
+      if (!Array.isArray(probe.movies) || probe.movies.length === 0 || probeTotalPages < 1) {
         return {
           ok: false,
           status: "failed",
@@ -1162,7 +1241,7 @@ export async function purgeAllMoviesAndResync(opts: {
           deletedSeries: 0,
           logId: "",
           errors: [
-            "YOCINEMA API returned 0 titles during preflight verification. Aborted without deleting existing movies.",
+            "YOCINEMA API returned an empty or incomplete catalogue during preflight verification. Aborted without deleting existing movies.",
           ],
         };
       }

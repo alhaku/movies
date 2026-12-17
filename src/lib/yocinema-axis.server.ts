@@ -264,10 +264,10 @@ export class YocinemaAxisError extends Error {
 }
 
 const axisCatalogCache = new ServerSwrCache({
-  maxEntries: 400,
-  maxBytes: 24 * 1024 * 1024,
+  maxEntries: 500,
+  maxBytes: 32 * 1024 * 1024,
   namespace: "axis:catalog",
-  allowDistributed: false,
+  allowDistributed: true,
 });
 
 const axisStreamCache = new ServerSwrCache({
@@ -288,25 +288,52 @@ export type AxisErrorLogEntry = {
 export type AxisTelemetrySnapshot = {
   totalRequests: number;
   failedRequests: number;
+  dedupedRequests: number;
   lastSuccessAt: string | null;
   lastErrorAt: string | null;
   lastLatencyMs: number | null;
+  avgLatencyMs: number | null;
+  lastCatalogLoadMs: number | null;
+  avgCatalogLoadMs: number | null;
+  cacheHitRate: number;
+  lastSyncDurationMs: number | null;
   recentErrors: AxisErrorLogEntry[];
 };
 
-const axisTelemetry: AxisTelemetrySnapshot = {
+const axisTelemetry = {
   totalRequests: 0,
   failedRequests: 0,
-  lastSuccessAt: null,
-  lastErrorAt: null,
-  lastLatencyMs: null,
-  recentErrors: [],
+  dedupedRequests: 0,
+  lastSuccessAt: null as string | null,
+  lastErrorAt: null as string | null,
+  lastLatencyMs: null as number | null,
+  totalLatencyMs: 0,
+  latencySamples: 0,
+  lastCatalogLoadMs: null as number | null,
+  totalCatalogLoadMs: 0,
+  catalogLoadSamples: 0,
+  lastSyncDurationMs: null as number | null,
+  recentErrors: [] as AxisErrorLogEntry[],
 };
 
 function recordAxisSuccess(latencyMs: number) {
+  const safeMs = Math.max(0, Math.round(latencyMs));
   axisTelemetry.totalRequests++;
   axisTelemetry.lastSuccessAt = new Date().toISOString();
-  axisTelemetry.lastLatencyMs = Math.max(0, Math.round(latencyMs));
+  axisTelemetry.lastLatencyMs = safeMs;
+  axisTelemetry.totalLatencyMs += safeMs;
+  axisTelemetry.latencySamples++;
+}
+
+function recordAxisCatalogLoad(durationMs: number) {
+  const safeMs = Math.max(0, Math.round(durationMs));
+  axisTelemetry.lastCatalogLoadMs = safeMs;
+  axisTelemetry.totalCatalogLoadMs += safeMs;
+  axisTelemetry.catalogLoadSamples++;
+}
+
+export function recordAxisSyncDuration(durationMs: number) {
+  axisTelemetry.lastSyncDurationMs = Math.max(0, Math.round(durationMs));
 }
 
 function recordAxisError(endpoint: string, status: number, message: string, code?: string) {
@@ -480,6 +507,7 @@ export function friendlyAxisErrorMessage(status: number, rawMessage: string): st
 }
 
 const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+const inFlightAxisGets = new Map<string, Promise<unknown>>();
 
 async function axisFetchJson<T>(
   path: string,
@@ -506,73 +534,96 @@ async function axisFetchJson<T>(
   // respect Retry-After on 503, never retry 4xx, use ~30s read timeout.
   const { retries = 3, timeoutMs = 30_000 } = options;
   const url = `${yocinemaAxisBaseUrl()}${normalizedPath}`;
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  const dedupeKey = `${url}:${apiKey.slice(-6)}`;
 
-  let attempt = 0;
-  while (true) {
-    attempt++;
-    let res: Response;
-    let body: unknown = null;
-    const startedAt = Date.now();
-    try {
-      const init: RequestInit = {
-        method: "GET",
-        headers: {
-          "X-API-Key": apiKey,
-          Accept: "application/json",
-        },
-      };
-      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-        init.signal = AbortSignal.timeout(timeoutMs);
-      }
-      res = await fetch(url, init);
-      const rawText = await res.text();
-      if (rawText) {
-        try {
-          body = JSON.parse(rawText);
-        } catch {
-          body = null;
+  if (!isWorkersRuntime) {
+    const existingInFlight = inFlightAxisGets.get(dedupeKey) as Promise<T> | undefined;
+    if (existingInFlight) {
+      axisTelemetry.dedupedRequests++;
+      return existingInFlight;
+    }
+  }
+
+  const run = (async (): Promise<T> => {
+    let attempt = 0;
+    while (true) {
+      attempt++;
+      let res: Response;
+      let body: unknown = null;
+      const startedAt = Date.now();
+      try {
+        const init: RequestInit = {
+          method: "GET",
+          headers: {
+            "X-API-Key": apiKey,
+            Accept: "application/json",
+            Connection: "keep-alive",
+          },
+        };
+        if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+          init.signal = AbortSignal.timeout(timeoutMs);
         }
+        res = await fetch(url, init);
+        const rawText = await res.text();
+        if (rawText) {
+          try {
+            body = JSON.parse(rawText);
+          } catch {
+            body = null;
+          }
+        }
+      } catch (err) {
+        if (attempt <= retries) {
+          const backoff = Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+          await new Promise((r) => setTimeout(r, backoff));
+          continue;
+        }
+        const msg =
+          err instanceof Error ? err.message : "Network error reaching catalog service";
+        recordAxisError(path, 504, msg, "NETWORK_TIMEOUT");
+        throw new YocinemaAxisError("Catalog service is temporarily unreachable. Please retry in a moment.", 504, "NETWORK_TIMEOUT");
       }
-    } catch (err) {
-      if (attempt <= retries) {
-        const backoff = Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
-        await new Promise((r) => setTimeout(r, backoff));
+
+      if (res.ok) {
+        recordAxisSuccess(Date.now() - startedAt);
+        return body as T;
+      }
+
+      const parsedErr = parseAxisErrorPayload(body, res.status);
+      const retryAfterHeader = Number(res.headers.get("Retry-After") ?? "0");
+      const retryAfterSec =
+        Number.isFinite(retryAfterHeader) && retryAfterHeader > 0 ? retryAfterHeader : undefined;
+
+      if (RETRYABLE_STATUSES.has(res.status) && attempt <= retries) {
+        const delayMs =
+          res.status === 503 && retryAfterSec
+            ? Math.min(10_000, retryAfterSec * 1_000)
+            : Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
-      const msg =
-        err instanceof Error ? err.message : "Network error reaching catalog service";
-      recordAxisError(path, 504, msg, "NETWORK_TIMEOUT");
-      throw new YocinemaAxisError("Catalog service is temporarily unreachable. Please retry in a moment.", 504, "NETWORK_TIMEOUT");
+
+      const friendly = friendlyAxisErrorMessage(res.status, parsedErr.message);
+      recordAxisError(path, res.status, friendly, parsedErr.code);
+      throw new YocinemaAxisError(
+        friendly,
+        res.status,
+        parsedErr.code,
+        retryAfterSec,
+      );
     }
-
-    if (res.ok) {
-      recordAxisSuccess(Date.now() - startedAt);
-      return body as T;
+  })().finally(() => {
+    if (!isWorkersRuntime) {
+      inFlightAxisGets.delete(dedupeKey);
     }
+  });
 
-    const parsedErr = parseAxisErrorPayload(body, res.status);
-    const retryAfterHeader = Number(res.headers.get("Retry-After") ?? "0");
-    const retryAfterSec =
-      Number.isFinite(retryAfterHeader) && retryAfterHeader > 0 ? retryAfterHeader : undefined;
-
-    if (RETRYABLE_STATUSES.has(res.status) && attempt <= retries) {
-      const delayMs =
-        res.status === 503 && retryAfterSec
-          ? Math.min(10_000, retryAfterSec * 1_000)
-          : Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
-      await new Promise((r) => setTimeout(r, delayMs));
-      continue;
-    }
-
-    const friendly = friendlyAxisErrorMessage(res.status, parsedErr.message);
-    recordAxisError(path, res.status, friendly, parsedErr.code);
-    throw new YocinemaAxisError(
-      friendly,
-      res.status,
-      parsedErr.code,
-      retryAfterSec,
-    );
+  if (!isWorkersRuntime) {
+    inFlightAxisGets.set(dedupeKey, run);
   }
+  return run;
 }
 
 function asString(val: unknown): string {
@@ -814,34 +865,53 @@ export function normalizeSportsMatch(raw: unknown): AxisSportsMatch | null {
 // Persistent DB SWR Wrapper + Stable Poster URL Rewriter (Edge Proxy / R2 CDN)
 // ============================================================================
 
+const inFlightAxisDbRefreshes = new Set<string>();
+
 async function loadAxisCatalogWithDbCache<T>(
   cacheKey: string,
   fetcher: () => Promise<T>,
   opts: { ttlMs: number; staleTtlMs: number },
 ): Promise<T> {
-  return axisCatalogCache.getOrLoad(
-    cacheKey,
-    async () => {
-      const dbHit = await readAxisCatalogDbCache<T>(cacheKey);
-      if (dbHit.hit && dbHit.value !== undefined) {
-        if (!dbHit.fresh) {
-          // Serve stale DB snapshot immediately and refresh upstream asynchronously
-          void fetcher()
-            .then((freshVal) => {
-              writeAxisCatalogDbCacheAsync(cacheKey, freshVal, opts.ttlMs);
-              axisCatalogCache.invalidate(cacheKey);
-            })
-            .catch(() => {});
+  const startedAt = Date.now();
+  try {
+    return await axisCatalogCache.getOrLoad(
+      cacheKey,
+      async () => {
+        const dbHit = await readAxisCatalogDbCache<T>(cacheKey);
+        if (dbHit.hit && dbHit.value !== undefined) {
+          if (!dbHit.fresh && !inFlightAxisDbRefreshes.has(cacheKey)) {
+            inFlightAxisDbRefreshes.add(cacheKey);
+            // Serve stale DB snapshot immediately and refresh upstream + L1/L2 asynchronously
+            void fetcher()
+              .then((freshVal) => {
+                writeAxisCatalogDbCacheAsync(cacheKey, freshVal, opts.ttlMs);
+                axisCatalogCache.set(cacheKey, freshVal, {
+                  ...opts,
+                  allowDistributed: true,
+                  fallbackToStaleOnError: true,
+                });
+              })
+              .catch(() => {})
+              .finally(() => {
+                inFlightAxisDbRefreshes.delete(cacheKey);
+              });
+          }
+          return dbHit.value;
         }
-        return dbHit.value;
-      }
 
-      const freshVal = await fetcher();
-      writeAxisCatalogDbCacheAsync(cacheKey, freshVal, opts.ttlMs);
-      return freshVal;
-    },
-    opts,
-  );
+        const freshVal = await fetcher();
+        writeAxisCatalogDbCacheAsync(cacheKey, freshVal, opts.ttlMs);
+        return freshVal;
+      },
+      {
+        ...opts,
+        allowDistributed: true,
+        fallbackToStaleOnError: true,
+      },
+    );
+  } finally {
+    recordAxisCatalogLoad(Date.now() - startedAt);
+  }
 }
 
 async function rewriteSubjectsWithStablePosters(items: AxisSubject[]): Promise<AxisSubject[]> {
@@ -1300,13 +1370,14 @@ export async function searchAxis(params: {
   limit?: number | undefined;
   feedMode?: "non-translated" | "nigeria" | "any" | undefined;
 }): Promise<{ query: string; count: number; total: number; results: AxisSubject[] }> {
-  const q = params.q.trim();
+  const q = params.q.trim().replace(/\s+/g, " ");
   if (!q) return { query: "", count: 0, total: 0, results: [] };
   const limit = Math.min(50, Math.max(1, Math.floor(params.limit ?? 30)));
   const qs = new URLSearchParams({ q, limit: String(limit) }).toString();
+  const normalizedCacheKey = `search:v1:q=${encodeURIComponent(q.toLowerCase())}&limit=${limit}`;
 
   const rawRes = await axisCatalogCache.getOrLoad(
-    `search:v1:${qs}`,
+    normalizedCacheKey,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
       const normalized = extractRawList(raw)
@@ -1319,7 +1390,12 @@ export async function searchAxis(params: {
         items,
       };
     },
-    { ttlMs: AXIS_CACHE_TTLS.searchMs, staleTtlMs: 15 * 60_000 },
+    {
+      ttlMs: AXIS_CACHE_TTLS.searchMs,
+      staleTtlMs: 15 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
   );
 
   const feedMode = params.feedMode ?? "non-translated";
@@ -1337,13 +1413,14 @@ export async function searchAxis(params: {
 }
 
 export async function suggestAxis(q: string, limit = 10): Promise<AxisSearchSuggestion[]> {
-  const clean = q.trim();
+  const clean = q.trim().replace(/\s+/g, " ");
   if (!clean) return [];
   const safeLimit = Math.min(25, Math.max(1, Math.floor(limit)));
   const qs = new URLSearchParams({ q: clean, mode: "suggest", limit: String(safeLimit) }).toString();
+  const normalizedCacheKey = `suggest:v1:q=${encodeURIComponent(clean.toLowerCase())}&limit=${safeLimit}`;
 
   return axisCatalogCache.getOrLoad(
-    `suggest:v1:${qs}`,
+    normalizedCacheKey,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
       const list = Array.isArray(raw["suggestions"]) ? raw["suggestions"] : [];
@@ -1357,7 +1434,12 @@ export async function suggestAxis(q: string, limit = 10): Promise<AxisSearchSugg
         })
         .filter((x): x is AxisSearchSuggestion => Boolean(x));
     },
-    { ttlMs: AXIS_CACHE_TTLS.searchMs, staleTtlMs: 10 * 60_000 },
+    {
+      ttlMs: AXIS_CACHE_TTLS.searchMs,
+      staleTtlMs: 10 * 60_000,
+      allowDistributed: true,
+      fallbackToStaleOnError: true,
+    },
   );
 }
 
@@ -1802,8 +1884,25 @@ export function getAxisCacheStats(): AxisAdminCacheStats {
 }
 
 export function getAxisTelemetrySnapshot(): AxisTelemetrySnapshot {
+  const catalogStats = axisCatalogCache.getStats();
   return {
-    ...axisTelemetry,
+    totalRequests: axisTelemetry.totalRequests,
+    failedRequests: axisTelemetry.failedRequests,
+    dedupedRequests: axisTelemetry.dedupedRequests + catalogStats.deduped,
+    lastSuccessAt: axisTelemetry.lastSuccessAt,
+    lastErrorAt: axisTelemetry.lastErrorAt,
+    lastLatencyMs: axisTelemetry.lastLatencyMs,
+    avgLatencyMs:
+      axisTelemetry.latencySamples > 0
+        ? Math.round(axisTelemetry.totalLatencyMs / axisTelemetry.latencySamples)
+        : null,
+    lastCatalogLoadMs: axisTelemetry.lastCatalogLoadMs,
+    avgCatalogLoadMs:
+      axisTelemetry.catalogLoadSamples > 0
+        ? Math.round(axisTelemetry.totalCatalogLoadMs / axisTelemetry.catalogLoadSamples)
+        : null,
+    cacheHitRate: catalogStats.hitRate,
+    lastSyncDurationMs: axisTelemetry.lastSyncDurationMs,
     recentErrors: [...axisTelemetry.recentErrors],
   };
 }

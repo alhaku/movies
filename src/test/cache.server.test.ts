@@ -142,6 +142,43 @@ describe("ServerSwrCache", () => {
       else process.env["UPSTASH_REDIS_REST_TOKEN"] = prevToken;
     }
   });
+
+  it("preserves last successful snapshot when refresh fails and fallbackToStaleOnError is enabled", async () => {
+    const cache = new ServerSwrCache({ maxEntries: 10 });
+    const okSnapshot = { items: ["Movie A", "Movie B"] };
+    const loader = vi
+      .fn<() => Promise<{ items: string[] }>>()
+      .mockResolvedValueOnce(okSnapshot)
+      .mockRejectedValueOnce(new Error("upstream 503"));
+
+    const first = await cache.getOrLoad("catalog:home", loader, {
+      ttlMs: 10,
+      staleTtlMs: 10,
+      fallbackToStaleOnError: true,
+    });
+    expect(first).toEqual(okSnapshot);
+
+    // Wait past both fresh and stale windows
+    await new Promise((r) => setTimeout(r, 30));
+
+    const fallback = await cache.getOrLoad("catalog:home", loader, {
+      ttlMs: 10,
+      staleTtlMs: 10,
+      fallbackToStaleOnError: true,
+    });
+    expect(fallback).toEqual(okSnapshot);
+
+    const stats = cache.getStats();
+    expect(stats.staleFallbacks).toBe(1);
+    expect(stats.failedLoads).toBe(1);
+    expect(stats.hitRate).toBeGreaterThan(0);
+
+    // Direct set() refreshes L1 immediately without causing a cold miss
+    cache.set("catalog:home", { items: ["Movie C"] }, { ttlMs: 5_000 });
+    const updated = await cache.getOrLoad("catalog:home", loader, { ttlMs: 5_000 });
+    expect(updated).toEqual({ items: ["Movie C"] });
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("ETag & If-None-Match helpers", () => {
