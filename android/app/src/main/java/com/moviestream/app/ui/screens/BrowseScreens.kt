@@ -116,7 +116,7 @@ fun MoviesBrowseScreen(
             "latest" to "Latest",
             "popular" to "Popular",
             "rating" to "Top Rated",
-            "az" to "A–Z",
+            "title" to "A–Z",
             "category" to "Category"
         )
     }
@@ -477,7 +477,7 @@ fun SeriesBrowseScreen(
         listOf(
             "latest" to "Latest",
             "rating" to "Top Rated",
-            "az" to "A–Z"
+            "title" to "A–Z"
         )
     }
 
@@ -809,7 +809,7 @@ fun SearchScreen(
                 },
                 placeholder = {
                     Text(
-                        "Search movies, series, genre, VJ, year…",
+                        "Search all movies, series, VJ, genre, Nollywood…",
                         color = MsTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

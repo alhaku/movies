@@ -119,7 +119,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     }.collectAsState(initial = false)
     val selectedCatalogue by remember(viewModel) {
         viewModel.uiState.map { it.selectedCatalogue }.distinctUntilChanged()
-    }.collectAsState(initial = CatalogueCategory.TRANSLATED)
+    }.collectAsState(initial = CatalogueCategory.ALL)
     val showCategorySwitcher by remember(viewModel) {
         viewModel.uiState.map { it.showCategorySwitcher }.distinctUntilChanged()
     }.collectAsState(initial = false)
@@ -231,8 +231,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         if (isTvMode) {
                             TvHomeScreen(
                                 viewModel = viewModel,
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug.ifBlank { s.id })) },
                                 onWatchMovie = { m ->
                                     navController.navigate(Routes.player(m.id, false, m.title))
                                 },
@@ -282,8 +282,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                                     viewModel.selectMovieVj(vjName)
                                     navController.navigate(Routes.MOVIES)
                                 },
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug.ifBlank { s.id })) },
                                 onWatchMovie = { m ->
                                     navController.navigate(Routes.player(m.id, false, m.title))
                                 },
@@ -303,12 +303,12 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         if (isTvMode) {
                             TvMoviesBrowseScreen(
                                 viewModel = viewModel,
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) }
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) }
                             )
                         } else {
                             MoviesBrowseScreen(
                                 viewModel = viewModel,
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
                                 onSearchClick = { navController.navigate(Routes.SEARCH) }
                             )
                         }
@@ -318,12 +318,12 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         if (isTvMode) {
                             TvSeriesBrowseScreen(
                                 viewModel = viewModel,
-                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug.ifBlank { s.id })) }
                             )
                         } else {
                             SeriesBrowseScreen(
                                 viewModel = viewModel,
-                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug.ifBlank { s.id })) },
                                 onSearchClick = { navController.navigate(Routes.SEARCH) }
                             )
                         }
@@ -332,7 +332,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                     composable(Routes.MY_LIST) {
                         TvMyListScreen(
                             viewModel = viewModel,
-                            onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                            onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
                             onBrowseMovies = { navController.navigate(Routes.MOVIES) }
                         )
                     }
@@ -362,7 +362,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                                 val cid = if (isEp) h.episodeId!! else (h.movieId ?: return@ProfileScreen)
                                 navController.navigate(Routes.player(cid, isEp, h.title, h.progressSeconds))
                             },
-                            onOpenMovie = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                            onOpenMovie = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
                             onLoggedOut = {
                                 navController.navigate(Routes.AUTH) {
                                     popUpTo(0) { inclusive = true }
@@ -394,15 +394,15 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                         if (isTvMode) {
                             TvSearchScreen(
                                 viewModel = viewModel,
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug.ifBlank { s.id })) }
                             )
                         } else {
                             SearchScreen(
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
-                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug)) }
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
+                                onSeriesClick = { s -> navController.navigate(Routes.seriesDetail(s.slug.ifBlank { s.id })) }
                             )
                         }
                     }
@@ -425,7 +425,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
                                 onPlayMovie = { m -> navController.navigate(Routes.player(m.id, false, m.title)) },
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
                                 onOpenPlans = { navController.navigate(Routes.PLANS) }
                             )
                         } else {
@@ -434,7 +434,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
                                 onPlayMovie = { m -> navController.navigate(Routes.player(m.id, false, m.title)) },
-                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug)) },
+                                onMovieClick = { m -> navController.navigate(Routes.movieDetail(m.slug.ifBlank { m.id })) },
                                 onOpenPlans = { navController.navigate(Routes.PLANS) }
                             )
                         }

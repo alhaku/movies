@@ -427,8 +427,8 @@ export default {
         !isDevMode ||
         (typeof process !== "undefined" &&
           process.env["AUTO_BOOT_SYNC_IN_DEV"]?.trim().toLowerCase() === "true");
-      if (!HIDE_ALL_PUBLIC_CATALOG) {
-        // Always ensure automatic Backblaze B2 archiver starts when B2 credentials & auto-enabled are set
+      if (!HIDE_ALL_PUBLIC_CATALOG && allowBootSync) {
+        // Ensure automatic Backblaze B2 archiver starts when B2 credentials & auto-enabled are set
         void import("./lib/softwatch-backblaze.server")
           .then(({ ensureSoftwatchBackblazeAutoScheduler }) =>
             ensureSoftwatchBackblazeAutoScheduler(),

@@ -34,6 +34,10 @@ import {
   checkRateLimit,
   getClientIpAddress,
 } from "@/lib/rate-limit.server";
+import {
+  mergeMobileCatalogPayloads,
+  type MobileCatalogPayloadLike,
+} from "@/lib/mobile-catalog-merge.server";
 import { MobileCatalogQuerySchema, parseStrictQueryParams } from "@/lib/validation.server";
 
 const SERIES_LIST_SELECT =
@@ -109,7 +113,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         const categorySlug = qp.category.toLowerCase();
         const vjFilter = qp.vj.toLowerCase();
         const yearFilter = parseOptionalYear(qp.year || null);
-        const sort = qp.sort;
+        const sort = qp.sort === "az" ? "title" : qp.sort;
         const catalogue = qp.catalogue;
         const page = qp.page;
         const limit = qp.limit ?? (type === "home" ? 40 : 24);
@@ -228,9 +232,8 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                 if (directHit) return directHit.movie;
               }
               if (!HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
-                const { fetchLiveMunowatchMovieBySlugOrId } = await import(
-                  "@/lib/munowatch-live.server"
-                );
+                const { fetchLiveMunowatchMovieBySlugOrId } =
+                  await import("@/lib/munowatch-live.server");
                 const liveMovie = await fetchLiveMunowatchMovieBySlugOrId(slug);
                 if (liveMovie) return liveMovie;
               }
@@ -273,9 +276,8 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               }
               if (data && isVisiblePublicCatalogRecord(data)) return data;
               if (!HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
-                const { fetchLiveMunowatchSeriesBySlugOrId } = await import(
-                  "@/lib/munowatch-live.server"
-                );
+                const { fetchLiveMunowatchSeriesBySlugOrId } =
+                  await import("@/lib/munowatch-live.server");
                 const liveSeries = await fetchLiveMunowatchSeriesBySlugOrId(slug);
                 if (liveSeries) return liveSeries;
               }
@@ -310,46 +312,57 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           return buildCachedCatalogResponse({ plans }, request, 120, 300, 900);
         }
 
-        const isNigeriaAxisRequest =
-          catalogue === "nigeria" ||
-          ((catalogue === "non_translated" || catalogue === "") &&
-            (categorySlug === "nigeria" || categorySlug === "nollywood"));
+        const emptyCatalogPayload = (): MobileCatalogPayloadLike => ({
+          movies: [],
+          series: [],
+          genres: [],
+          categories: [],
+          vjs: [],
+          years: [],
+          genreSections: [],
+          plans: [],
+          totalMovies: 0,
+          totalSeries: 0,
+          page,
+          limit,
+          hasMoreMovies: false,
+          hasMoreSeries: false,
+        });
 
-        if (catalogue === "non_translated" || isNigeriaAxisRequest) {
+        const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
+        const effectiveAxisGenreSlug =
+          genreSlug ||
+          (categorySlug &&
+          categorySlug !== "non-translated" &&
+          categorySlug !== "nigeria" &&
+          categorySlug !== "nollywood"
+            ? categorySlug
+            : "");
+
+        const loadAxisPayload = async (
+          axisFeedMode: "non-translated" | "nigeria" | "any",
+          effectiveLimit: number,
+        ): Promise<MobileCatalogPayloadLike> => {
           if (HIDE_ALL_PUBLIC_CATALOG) {
-            return buildCachedCatalogResponse(
-              {
-                movies: [],
-                series: [],
-                genres: [],
-                categories: [],
-                vjs: [],
-                years: [],
-                genreSections: [],
-                plans: [],
-                totalMovies: 0,
-                totalSeries: 0,
-                page,
-                limit,
-                hasMoreMovies: false,
-                hasMoreSeries: false,
-              },
-              request,
-              30,
-              60,
-              120,
-            );
+            return emptyCatalogPayload();
           }
-          const axisFeedMode = isNigeriaAxisRequest ? "nigeria" : "non-translated";
-          const axisPayload = await catalogCache.getOrLoad(
-            `mobile:axis:resp:v3:${axisFeedMode}:${assetOrigin}:${cfImageKey}:${JSON.stringify([type, q, genreSlug, yearFilter, sort, page, limit])}`,
+          const result = await catalogCache.getOrLoad(
+            `mobile:axis:resp:v4:${axisFeedMode}:${assetOrigin}:${cfImageKey}:${JSON.stringify([
+              type,
+              q,
+              effectiveAxisGenreSlug,
+              yearFilter,
+              sort,
+              page,
+              effectiveLimit,
+            ])}`,
             async () => {
               const [{ loadAxisMobileCatalog }, { supabaseAdmin }] = await Promise.all([
                 import("@/lib/mobile-axis-catalog.server"),
                 import("@/integrations/supabase/client.server"),
               ]);
               const plansRes =
-                type === "home" && page === 1
+                (type === "home" || type === "facets") && page === 1
                   ? await supabaseAdmin
                       .from("subscription_plans")
                       .select("*")
@@ -359,11 +372,11 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               return loadAxisMobileCatalog({
                 type,
                 q,
-                genreSlug,
+                genreSlug: effectiveAxisGenreSlug,
                 yearFilter,
                 sort,
                 page,
-                limit,
+                limit: effectiveLimit,
                 plans: plansRes.data ?? [],
                 request,
                 feedMode: axisFeedMode,
@@ -371,113 +384,109 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             },
             { ttlMs: 5 * 60_000, staleTtlMs: 15 * 60_000 },
           );
-          const maxAge = type === "search" ? 30 : 45;
-          const sMaxAge = type === "search" ? 90 : 180;
-          return buildCachedCatalogResponse(axisPayload, request, maxAge, sMaxAge, 300);
-        }
+          return result as unknown as MobileCatalogPayloadLike;
+        };
 
-        // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN/CF image config
-        const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
-        const responseCacheKey = `mobile:resp:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${cfImageKey}:${JSON.stringify([
-          type,
-          catalogue,
-          q,
-          genreSlug,
-          categorySlug,
-          vjFilter,
-          yearFilter,
-          sort,
-          page,
-          limit,
-        ])}`;
+        const loadSoftwatchPayload = async (
+          effectiveLimit: number,
+        ): Promise<MobileCatalogPayloadLike> => {
+          const responseCacheKey = `mobile:sw:resp:v8:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${cfImageKey}:${JSON.stringify(
+            [type, q, genreSlug, categorySlug, vjFilter, yearFilter, sort, page, effectiveLimit],
+          )}`;
 
-        const payload = await catalogCache.getOrLoad(
-          responseCacheKey,
-          async () => {
-            // Load full paginated slim catalog index once across all filter/page requests
-            // (paginates past PostgREST's 1,000-row limit to stay 100% synced with website catalog)
-            const snapshot = await catalogCache.getOrLoad(
-              `mobile:catalog:snapshot:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
-              async () => {
-                const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+          return catalogCache.getOrLoad(
+            responseCacheKey,
+            async () => {
+              // Load full paginated slim catalog index once across all filter/page requests
+              // (paginates past PostgREST's 1,000-row limit to stay 100% synced with website catalog)
+              const snapshot = await catalogCache.getOrLoad(
+                `mobile:catalog:snapshot:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+                async () => {
+                  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-                if (HIDE_ALL_PUBLIC_CATALOG) {
-                  const plansRes = await supabaseAdmin
-                    .from("subscription_plans")
-                    .select("*")
-                    .eq("active", true)
-                    .order("sort_order");
-                  return {
-                    moviesRaw: [],
-                    totalMoviesAll: 0,
-                    seriesRaw: [],
-                    totalSeriesAll: 0,
-                    genres: [],
-                    categories: [],
-                    plans: plansRes.data ?? [],
+                  if (HIDE_ALL_PUBLIC_CATALOG) {
+                    const plansRes = await supabaseAdmin
+                      .from("subscription_plans")
+                      .select("*")
+                      .eq("active", true)
+                      .order("sort_order");
+                    return {
+                      moviesRaw: [],
+                      totalMoviesAll: 0,
+                      seriesRaw: [],
+                      totalSeriesAll: 0,
+                      genres: [],
+                      categories: [],
+                      plans: plansRes.data ?? [],
+                    };
+                  }
+
+                  const fetchAllMovies = async () => {
+                    const { loadDirectPlayableDbMovieIds, mergeDbMoviesWithDirectCdnCatalog } =
+                      await import("@/lib/direct-cdn.server");
+                    const directDbMovieIdsPromise = loadDirectPlayableDbMovieIds();
+                    const rows: unknown[] = [];
+                    for (let offset = 0; offset < MAX_MOVIES_FETCH; offset += PAGE_CHUNK) {
+                      let query = supabaseAdmin
+                        .from("movies")
+                        .select(MOVIE_CARD_SELECT)
+                        .eq("published", true);
+                      if (YOCINEMA_ONLY_CATALOG) {
+                        query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+                      }
+                      const { data, error } = await query
+                        .order("created_at", { ascending: false })
+                        .range(offset, offset + PAGE_CHUNK - 1);
+                      if (error || !data || data.length === 0) break;
+                      rows.push(...data.filter(isVisiblePublicCatalogRecord));
+                      if (data.length < PAGE_CHUNK) break;
+                    }
+                    const normalizedDb = rows.map(normaliseMovie);
+                    const directDbMovieIds = await directDbMovieIdsPromise;
+                    if (!YOCINEMA_ONLY_CATALOG) {
+                      return mergeDbMoviesWithDirectCdnCatalog(normalizedDb, { directDbMovieIds });
+                    }
+                    return normalizedDb;
                   };
-                }
 
-                const fetchAllMovies = async () => {
-                  const { loadDirectPlayableDbMovieIds, mergeDbMoviesWithDirectCdnCatalog } =
-                    await import("@/lib/direct-cdn.server");
-                  const directDbMovieIdsPromise = loadDirectPlayableDbMovieIds();
-                  const rows: unknown[] = [];
-                  for (let offset = 0; offset < MAX_MOVIES_FETCH; offset += PAGE_CHUNK) {
-                    let query = supabaseAdmin
-                      .from("movies")
-                      .select(MOVIE_CARD_SELECT)
-                      .eq("published", true);
-                    if (YOCINEMA_ONLY_CATALOG) {
-                      query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+                  const fetchAllSeries = async () => {
+                    const rows: Record<string, unknown>[] = [];
+                    for (let offset = 0; offset < MAX_SERIES_FETCH; offset += PAGE_CHUNK) {
+                      let query = supabaseAdmin
+                        .from("series")
+                        .select(SERIES_LIST_SELECT)
+                        .eq("published", true);
+                      if (YOCINEMA_ONLY_CATALOG) {
+                        query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+                      }
+                      const { data, error } = await query
+                        .order("created_at", { ascending: false })
+                        .range(offset, offset + PAGE_CHUNK - 1);
+                      if (error || !data || data.length === 0) break;
+                      const visible = (data as unknown as Record<string, unknown>[]).filter(
+                        isVisiblePublicCatalogRecord,
+                      );
+                      rows.push(...visible);
+                      if (data.length < PAGE_CHUNK) break;
                     }
-                    const { data, error } = await query
-                      .order("created_at", { ascending: false })
-                      .range(offset, offset + PAGE_CHUNK - 1);
-                    if (error || !data || data.length === 0) break;
-                    rows.push(...data.filter(isVisiblePublicCatalogRecord));
-                    if (data.length < PAGE_CHUNK) break;
-                  }
-                  const normalizedDb = rows.map(normaliseMovie);
-                  const directDbMovieIds = await directDbMovieIdsPromise;
-                  if (!YOCINEMA_ONLY_CATALOG) {
-                    return mergeDbMoviesWithDirectCdnCatalog(normalizedDb, { directDbMovieIds });
-                  }
-                  return normalizedDb;
-                };
+                    return rows;
+                  };
 
-                const fetchAllSeries = async () => {
-                  const rows: Record<string, unknown>[] = [];
-                  for (let offset = 0; offset < MAX_SERIES_FETCH; offset += PAGE_CHUNK) {
-                    let query = supabaseAdmin
-                      .from("series")
-                      .select(SERIES_LIST_SELECT)
-                      .eq("published", true);
-                    if (YOCINEMA_ONLY_CATALOG) {
-                      query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
-                    }
-                    const { data, error } = await query
-                      .order("created_at", { ascending: false })
-                      .range(offset, offset + PAGE_CHUNK - 1);
-                    if (error || !data || data.length === 0) break;
-                    const visible = (data as unknown as Record<string, unknown>[]).filter(
-                      isVisiblePublicCatalogRecord,
-                    );
-                    rows.push(...visible);
-                    if (data.length < PAGE_CHUNK) break;
-                  }
-                  return rows;
-                };
+                  const liveCatalogPromise =
+                    !HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED
+                      ? import("@/lib/munowatch-live.server")
+                          .then((m) => m.loadLiveMunowatchCatalog())
+                          .catch(() => ({ movies: [] as Movie[], series: [] }))
+                      : Promise.resolve({ movies: [] as Movie[], series: [] });
 
-                const liveCatalogPromise =
-                  !HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED
-                    ? import("@/lib/munowatch-live.server")
-                        .then((m) => m.loadLiveMunowatchCatalog())
-                        .catch(() => ({ movies: [] as Movie[], series: [] }))
-                    : Promise.resolve({ movies: [] as Movie[], series: [] });
-
-                const [dbMoviesRaw, dbSeriesRaw, liveCatalog, genresRes, categoriesRes, plansRes] =
-                  await Promise.all([
+                  const [
+                    dbMoviesRaw,
+                    dbSeriesRaw,
+                    liveCatalog,
+                    genresRes,
+                    categoriesRes,
+                    plansRes,
+                  ] = await Promise.all([
                     fetchAllMovies(),
                     fetchAllSeries(),
                     liveCatalogPromise,
@@ -490,439 +499,549 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                       .order("sort_order"),
                   ]);
 
-                // Merge DB movies + live Munowatch movies without duplicates
-                const seenMovieKeys = new Set<string>();
-                const moviesRaw: Movie[] = [];
-                for (const m of dbMoviesRaw) {
-                  const key = m.munowatch_id ? `mw:${m.munowatch_id}` : `slug:${m.slug}`;
-                  if (!seenMovieKeys.has(key)) {
-                    seenMovieKeys.add(key);
-                    moviesRaw.push(m);
+                  // Merge DB movies + live Munowatch movies without duplicates
+                  const seenMovieKeys = new Set<string>();
+                  const moviesRaw: Movie[] = [];
+                  for (const m of dbMoviesRaw) {
+                    const key = m.munowatch_id ? `mw:${m.munowatch_id}` : `slug:${m.slug}`;
+                    if (!seenMovieKeys.has(key)) {
+                      seenMovieKeys.add(key);
+                      moviesRaw.push(m);
+                    }
                   }
-                }
-                for (const m of liveCatalog.movies) {
-                  const key = m.munowatch_id ? `mw:${m.munowatch_id}` : `slug:${m.slug}`;
-                  if (!seenMovieKeys.has(key)) {
-                    seenMovieKeys.add(key);
-                    moviesRaw.push(m);
+                  for (const m of liveCatalog.movies) {
+                    const key = m.munowatch_id ? `mw:${m.munowatch_id}` : `slug:${m.slug}`;
+                    if (!seenMovieKeys.has(key)) {
+                      seenMovieKeys.add(key);
+                      moviesRaw.push(m);
+                    }
                   }
-                }
 
-                // Merge DB series + live Munowatch series without duplicates
-                const seenSeriesSlugs = new Set<string>();
-                const seriesRaw: Record<string, unknown>[] = [];
-                for (const s of dbSeriesRaw) {
-                  const sSlug = String(s["slug"] ?? "");
-                  if (sSlug) seenSeriesSlugs.add(sSlug);
-                  seriesRaw.push(s);
-                }
-                for (const s of liveCatalog.series) {
-                  if (!seenSeriesSlugs.has(s.slug)) {
-                    seenSeriesSlugs.add(s.slug);
-                    seriesRaw.push({ ...s, episodes: [] } as unknown as Record<string, unknown>);
+                  // Merge DB series + live Munowatch series without duplicates
+                  const seenSeriesSlugs = new Set<string>();
+                  const seriesRaw: Record<string, unknown>[] = [];
+                  for (const s of dbSeriesRaw) {
+                    const sSlug = String(s["slug"] ?? "");
+                    if (sSlug) seenSeriesSlugs.add(sSlug);
+                    seriesRaw.push(s);
                   }
-                }
+                  for (const s of liveCatalog.series) {
+                    if (!seenSeriesSlugs.has(s.slug)) {
+                      seenSeriesSlugs.add(s.slug);
+                      seriesRaw.push({ ...s, episodes: [] } as unknown as Record<string, unknown>);
+                    }
+                  }
 
-                return {
-                  moviesRaw,
-                  totalMoviesAll: moviesRaw.length,
-                  seriesRaw,
-                  totalSeriesAll: seriesRaw.length,
-                  genres: genresRes.data ?? [],
-                  categories: categoriesRes.data ?? [],
-                  plans: plansRes.data ?? [],
-                };
-              },
-              { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
-            );
-
-            const includeTaxonomy = (type === "home" && page === 1) || type === "facets";
-            const needMovies = type !== "series" || includeTaxonomy;
-            const needSeries = type !== "movies" || includeTaxonomy;
-
-            const allMappedMovies: Movie[] = needMovies ? snapshot.moviesRaw : [];
-            const allMappedSeries = needSeries
-              ? snapshot.seriesRaw.map((s) => mapSeries(s))
-              : [];
-
-            const isFiltering = Boolean(q || genreSlug || categorySlug || vjFilter || yearFilter);
-            let movies: Movie[] = type === "series" ? [] : allMappedMovies;
-            let series = type === "movies" ? [] : allMappedSeries;
-
-            if (genreSlug) {
-              movies = movies.filter((m) =>
-                m.genres.some(
-                  (g) =>
-                    g.slug.toLowerCase() === genreSlug ||
-                    g.name.toLowerCase() === genreSlug ||
-                    g.name.toLowerCase().includes(genreSlug),
-                ),
+                  return {
+                    moviesRaw,
+                    totalMoviesAll: moviesRaw.length,
+                    seriesRaw,
+                    totalSeriesAll: seriesRaw.length,
+                    genres: genresRes.data ?? [],
+                    categories: categoriesRes.data ?? [],
+                    plans: plansRes.data ?? [],
+                  };
+                },
+                { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
               );
-              series = series.filter((s) =>
-                splitSeriesGenres((s as Record<string, unknown>)["genre"]).some(
-                  (g) =>
-                    g.toLowerCase() === genreSlug ||
-                    g.toLowerCase().replace(/\s+/g, "-") === genreSlug ||
-                    g.toLowerCase().includes(genreSlug),
-                ),
-              );
-            }
 
-            if (categorySlug) {
-              movies = movies.filter(
-                (m) =>
-                  m.categories.some(
-                    (c) =>
-                      c.slug.toLowerCase() === categorySlug ||
-                      c.name.toLowerCase() === categorySlug,
-                  ) ||
+              const includeTaxonomy = (type === "home" && page === 1) || type === "facets";
+              const needMovies = type !== "series" || includeTaxonomy;
+              const needSeries = type !== "movies" || includeTaxonomy;
+
+              const allMappedMovies: Movie[] = needMovies ? snapshot.moviesRaw : [];
+              const allMappedSeries = needSeries ? snapshot.seriesRaw.map((s) => mapSeries(s)) : [];
+
+              const isFiltering = Boolean(q || genreSlug || categorySlug || vjFilter || yearFilter);
+              let movies: Movie[] = type === "series" ? [] : allMappedMovies;
+              let series = type === "movies" ? [] : allMappedSeries;
+
+              if (genreSlug) {
+                movies = movies.filter((m) =>
                   m.genres.some(
                     (g) =>
-                      g.slug.toLowerCase() === categorySlug ||
-                      g.name.toLowerCase() === categorySlug,
+                      g.slug.toLowerCase() === genreSlug ||
+                      g.name.toLowerCase() === genreSlug ||
+                      g.name.toLowerCase().includes(genreSlug),
                   ),
-              );
-              series = series.filter((s) =>
-                splitSeriesGenres((s as Record<string, unknown>)["genre"]).some(
-                  (g) =>
-                    g.toLowerCase() === categorySlug ||
-                    g.toLowerCase().replace(/\s+/g, "-") === categorySlug,
-                ),
-              );
-            }
-
-            if (vjFilter) {
-              movies = movies.filter((m) => m.vj_name.trim().toLowerCase() === vjFilter);
-              series = series.filter(
-                (s) =>
-                  String((s as Record<string, unknown>)["vj_name"] ?? "")
-                    .trim()
-                    .toLowerCase() === vjFilter,
-              );
-            }
-
-            if (yearFilter !== null) {
-              movies = movies.filter((m) => m.release_year === yearFilter);
-              series = series.filter(
-                (s) => Number((s as Record<string, unknown>)["release_year"] ?? 0) === yearFilter,
-              );
-            }
-
-            if (q) {
-              movies = movies.filter(
-                (m) =>
-                  m.title.toLowerCase().includes(q) ||
-                  m.description.toLowerCase().includes(q) ||
-                  m.vj_name.toLowerCase().includes(q) ||
-                  m.director.toLowerCase().includes(q) ||
-                  String(m.release_year).includes(q) ||
-                  m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
-                  m.categories.some((c) => c.name.toLowerCase().includes(q)) ||
-                  m.cast_members.some((c) => c.toLowerCase().includes(q)),
-              );
-              series = series.filter((s) => {
-                const row = s as Record<string, unknown>;
-                const title = String(row["title"] ?? "").toLowerCase();
-                const desc = String(row["description"] ?? "").toLowerCase();
-                const genre = String(row["genre"] ?? "").toLowerCase();
-                const vj = String(row["vj_name"] ?? "").toLowerCase();
-                const yearStr = String(row["release_year"] ?? "");
-                const cast = Array.isArray(row["cast_members"])
-                  ? (row["cast_members"] as unknown[]).map((c) => String(c).toLowerCase())
-                  : [];
-                return (
-                  title.includes(q) ||
-                  desc.includes(q) ||
-                  genre.includes(q) ||
-                  vj.includes(q) ||
-                  yearStr.includes(q) ||
-                  cast.some((c) => c.includes(q))
                 );
-              });
+                series = series.filter((s) =>
+                  splitSeriesGenres((s as Record<string, unknown>)["genre"]).some(
+                    (g) =>
+                      g.toLowerCase() === genreSlug ||
+                      g.toLowerCase().replace(/\s+/g, "-") === genreSlug ||
+                      g.toLowerCase().includes(genreSlug),
+                  ),
+                );
+              }
 
-              // Enrich with live Munowatch `/search?q=...` so mobile search discovers full catalog
-              if (q.length >= 2 && !HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
-                const { searchLiveMunowatch } = await import("@/lib/munowatch-live.server");
-                const liveSearch = await searchLiveMunowatch(
-                  qp.q,
-                  type === "movies" ? "movie" : type === "series" ? "series" : "all",
-                  { maxWaitMs: 1_200 },
-                ).catch(() => ({ movies: [] as Movie[], series: [] }));
+              if (categorySlug) {
+                movies = movies.filter(
+                  (m) =>
+                    m.categories.some(
+                      (c) =>
+                        c.slug.toLowerCase() === categorySlug ||
+                        c.name.toLowerCase() === categorySlug,
+                    ) ||
+                    m.genres.some(
+                      (g) =>
+                        g.slug.toLowerCase() === categorySlug ||
+                        g.name.toLowerCase() === categorySlug,
+                    ),
+                );
+                series = series.filter((s) =>
+                  splitSeriesGenres((s as Record<string, unknown>)["genre"]).some(
+                    (g) =>
+                      g.toLowerCase() === categorySlug ||
+                      g.toLowerCase().replace(/\s+/g, "-") === categorySlug,
+                  ),
+                );
+              }
 
-                if (type !== "series" && liveSearch.movies.length > 0) {
-                  const seen = new Set(movies.map((m) => m.munowatch_id || m.slug));
-                  for (const lm of liveSearch.movies) {
-                    const key = lm.munowatch_id || lm.slug;
-                    if (!seen.has(key)) {
-                      seen.add(key);
-                      movies.push(lm);
+              if (vjFilter) {
+                movies = movies.filter((m) => m.vj_name.trim().toLowerCase() === vjFilter);
+                series = series.filter(
+                  (s) =>
+                    String((s as Record<string, unknown>)["vj_name"] ?? "")
+                      .trim()
+                      .toLowerCase() === vjFilter,
+                );
+              }
+
+              if (yearFilter !== null) {
+                movies = movies.filter((m) => m.release_year === yearFilter);
+                series = series.filter(
+                  (s) => Number((s as Record<string, unknown>)["release_year"] ?? 0) === yearFilter,
+                );
+              }
+
+              if (q) {
+                movies = movies.filter(
+                  (m) =>
+                    m.title.toLowerCase().includes(q) ||
+                    m.description.toLowerCase().includes(q) ||
+                    m.vj_name.toLowerCase().includes(q) ||
+                    m.director.toLowerCase().includes(q) ||
+                    String(m.release_year).includes(q) ||
+                    m.genres.some((g) => g.name.toLowerCase().includes(q)) ||
+                    m.categories.some((c) => c.name.toLowerCase().includes(q)) ||
+                    m.cast_members.some((c) => c.toLowerCase().includes(q)),
+                );
+                series = series.filter((s) => {
+                  const row = s as Record<string, unknown>;
+                  const title = String(row["title"] ?? "").toLowerCase();
+                  const desc = String(row["description"] ?? "").toLowerCase();
+                  const genre = String(row["genre"] ?? "").toLowerCase();
+                  const vj = String(row["vj_name"] ?? "").toLowerCase();
+                  const yearStr = String(row["release_year"] ?? "");
+                  const cast = Array.isArray(row["cast_members"])
+                    ? (row["cast_members"] as unknown[]).map((c) => String(c).toLowerCase())
+                    : [];
+                  return (
+                    title.includes(q) ||
+                    desc.includes(q) ||
+                    genre.includes(q) ||
+                    vj.includes(q) ||
+                    yearStr.includes(q) ||
+                    cast.some((c) => c.includes(q))
+                  );
+                });
+
+                // Enrich with live Munowatch `/search?q=...` so mobile search discovers full catalog
+                if (q.length >= 2 && !HIDE_MUNOWATCH_CATALOG && !MUNOWATCH_API_DISCONNECTED) {
+                  const { searchLiveMunowatch } = await import("@/lib/munowatch-live.server");
+                  const liveSearch = await searchLiveMunowatch(
+                    qp.q,
+                    type === "movies" ? "movie" : type === "series" ? "series" : "all",
+                    { maxWaitMs: 1_200 },
+                  ).catch(() => ({ movies: [] as Movie[], series: [] }));
+
+                  if (type !== "series" && liveSearch.movies.length > 0) {
+                    const seen = new Set(movies.map((m) => m.munowatch_id || m.slug));
+                    for (const lm of liveSearch.movies) {
+                      const key = lm.munowatch_id || lm.slug;
+                      if (!seen.has(key)) {
+                        seen.add(key);
+                        movies.push(lm);
+                      }
                     }
                   }
-                }
-                if (type !== "movies" && liveSearch.series.length > 0) {
-                  const seenS = new Set(series.map((s) => String((s as Record<string, unknown>)["slug"] ?? "")));
-                  for (const ls of liveSearch.series) {
-                    if (!seenS.has(ls.slug)) {
-                      seenS.add(ls.slug);
-                      series.push(mapSeries({ ...ls, episodes: [] } as unknown as Record<string, unknown>));
+                  if (type !== "movies" && liveSearch.series.length > 0) {
+                    const seenS = new Set(
+                      series.map((s) => String((s as Record<string, unknown>)["slug"] ?? "")),
+                    );
+                    for (const ls of liveSearch.series) {
+                      if (!seenS.has(ls.slug)) {
+                        seenS.add(ls.slug);
+                        series.push(
+                          mapSeries({ ...ls, episodes: [] } as unknown as Record<string, unknown>),
+                        );
+                      }
                     }
                   }
                 }
               }
-            }
 
-            if (sort) {
-              const primaryGenre = (m: (typeof movies)[number]) =>
-                m.genres
-                  .map((g) => g.name.trim())
-                  .filter(Boolean)
-                  .sort((a, b) => a.localeCompare(b))[0] ?? "Uncategorized";
+              if (sort) {
+                const primaryGenre = (m: (typeof movies)[number]) =>
+                  m.genres
+                    .map((g) => g.name.trim())
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b))[0] ?? "Uncategorized";
 
-              movies = [...movies].sort((a, b) =>
-                sort === "category"
-                  ? primaryGenre(a).localeCompare(primaryGenre(b)) ||
-                    b.release_year - a.release_year ||
-                    b.rating - a.rating
-                  : sort === "newest" || sort === "latest"
-                    ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
+                movies = [...movies].sort((a, b) =>
+                  sort === "category"
+                    ? primaryGenre(a).localeCompare(primaryGenre(b)) ||
+                      b.release_year - a.release_year ||
+                      b.rating - a.rating
+                    : sort === "newest" || sort === "latest"
+                      ? b.release_year - a.release_year || b.created_at.localeCompare(a.created_at)
+                      : sort === "rating"
+                        ? b.rating - a.rating
+                        : sort === "popular"
+                          ? b.view_count - a.view_count
+                          : sort === "title"
+                            ? a.title.localeCompare(b.title)
+                            : 0,
+                );
+
+                series = [...series].sort((a, b) => {
+                  const ra = a as Record<string, unknown>;
+                  const rb = b as Record<string, unknown>;
+                  const yearA = Number(ra["release_year"] ?? 0);
+                  const yearB = Number(rb["release_year"] ?? 0);
+                  const ratingA = Number(ra["rating"] ?? 0);
+                  const ratingB = Number(rb["rating"] ?? 0);
+                  const titleA = String(ra["title"] ?? "");
+                  const titleB = String(rb["title"] ?? "");
+                  const createdA = String(ra["created_at"] ?? "");
+                  const createdB = String(rb["created_at"] ?? "");
+                  return sort === "newest" || sort === "latest"
+                    ? yearB - yearA || createdB.localeCompare(createdA)
                     : sort === "rating"
-                      ? b.rating - a.rating
-                      : sort === "popular"
-                        ? b.view_count - a.view_count
-                        : sort === "title"
-                          ? a.title.localeCompare(b.title)
-                          : 0,
-              );
-
-              series = [...series].sort((a, b) => {
-                const ra = a as Record<string, unknown>;
-                const rb = b as Record<string, unknown>;
-                const yearA = Number(ra["release_year"] ?? 0);
-                const yearB = Number(rb["release_year"] ?? 0);
-                const ratingA = Number(ra["rating"] ?? 0);
-                const ratingB = Number(rb["rating"] ?? 0);
-                const titleA = String(ra["title"] ?? "");
-                const titleB = String(rb["title"] ?? "");
-                const createdA = String(ra["created_at"] ?? "");
-                const createdB = String(rb["created_at"] ?? "");
-                return sort === "newest" || sort === "latest"
-                  ? yearB - yearA || createdB.localeCompare(createdA)
-                  : sort === "rating"
-                    ? ratingB - ratingA || yearB - yearA
-                    : sort === "title"
-                      ? titleA.localeCompare(titleB)
-                      : 0;
-              });
-            }
-
-            const totalMovies = isFiltering ? movies.length : snapshot.totalMoviesAll;
-            const totalSeries = isFiltering ? series.length : snapshot.totalSeriesAll;
-
-            // Build synced taxonomy: genres, categories, VJs, release years, and genre rows
-            let sortedGenres: Array<{ id: string; name: string; slug: string; count: number }> = [];
-            let sortedCategories: Array<{
-              id: string;
-              name: string;
-              slug: string;
-              description?: string;
-              count: number;
-            }> = [];
-            let sortedVjs: Array<{
-              name: string;
-              movieCount: number;
-              seriesCount: number;
-              totalCount: number;
-            }> = [];
-            let sortedYears: Array<{
-              year: number;
-              movieCount: number;
-              seriesCount: number;
-              totalCount: number;
-            }> = [];
-            let genreSections: Array<{
-              id: string;
-              name: string;
-              slug: string;
-              count: number;
-              movies: typeof allMappedMovies;
-            }> = [];
-
-            if (includeTaxonomy) {
-              const buckets = new Map<
-                string,
-                { id: string; name: string; slug: string; movies: typeof allMappedMovies }
-              >();
-              for (const g of snapshot.genres) {
-                buckets.set(g.slug, { id: g.id, name: g.name, slug: g.slug, movies: [] });
-              }
-              for (const m of allMappedMovies) {
-                for (const g of m.genres) {
-                  let bucket = buckets.get(g.slug);
-                  if (!bucket) {
-                    bucket = { id: g.id, name: g.name, slug: g.slug, movies: [] };
-                    buckets.set(g.slug, bucket);
-                  }
-                  bucket.movies.push(m);
-                }
+                      ? ratingB - ratingA || yearB - yearA
+                      : sort === "title"
+                        ? titleA.localeCompare(titleB)
+                        : 0;
+                });
               }
 
-              const orderedBuckets = Array.from(buckets.values()).sort(
-                (a, b) => b.movies.length - a.movies.length || a.name.localeCompare(b.name),
-              );
+              const totalMovies = isFiltering ? movies.length : snapshot.totalMoviesAll;
+              const totalSeries = isFiltering ? series.length : snapshot.totalSeriesAll;
 
-              sortedGenres = orderedBuckets.map((b) => ({
-                id: b.id,
-                name: b.name,
-                slug: b.slug,
-                count: b.movies.length,
-              }));
-
-              genreSections = orderedBuckets
-                .filter((b) => b.movies.length > 0)
-                .map((b) => ({
-                  id: b.id,
-                  name: b.name,
-                  slug: b.slug,
-                  count: b.movies.length,
-                  movies: [...b.movies]
-                    .sort(
-                      (a, c) =>
-                        c.release_year - a.release_year ||
-                        c.rating - a.rating ||
-                        c.created_at.localeCompare(a.created_at),
-                    )
-                    .slice(0, 15)
-                    .map(withMobileMovieAssets),
-                }));
-
-              // Categories with live counts (include DB categories + any categories on direct-link movies)
-              const catMetaMap = new Map<
-                string,
-                { id: string; name: string; slug: string; description: string; count: number }
-              >();
-              for (const c of (snapshot.categories ?? []) as Array<{
+              // Build synced taxonomy: genres, categories, VJs, release years, and genre rows
+              let sortedGenres: Array<{ id: string; name: string; slug: string; count: number }> =
+                [];
+              let sortedCategories: Array<{
                 id: string;
                 name: string;
                 slug: string;
                 description?: string;
-              }>) {
-                catMetaMap.set(c.slug, {
-                  id: c.id,
-                  name: c.name,
-                  slug: c.slug,
-                  description: c.description ?? "",
-                  count: 0,
-                });
-              }
-              for (const m of allMappedMovies) {
-                for (const c of m.categories) {
-                  let entry = catMetaMap.get(c.slug);
-                  if (!entry) {
-                    entry = {
-                      id: c.id,
-                      name: c.name,
-                      slug: c.slug,
-                      description: "",
-                      count: 0,
-                    };
-                    catMetaMap.set(c.slug, entry);
+                count: number;
+              }> = [];
+              let sortedVjs: Array<{
+                name: string;
+                movieCount: number;
+                seriesCount: number;
+                totalCount: number;
+              }> = [];
+              let sortedYears: Array<{
+                year: number;
+                movieCount: number;
+                seriesCount: number;
+                totalCount: number;
+              }> = [];
+              let genreSections: Array<{
+                id: string;
+                name: string;
+                slug: string;
+                count: number;
+                movies: typeof allMappedMovies;
+              }> = [];
+
+              if (includeTaxonomy) {
+                const buckets = new Map<
+                  string,
+                  { id: string; name: string; slug: string; movies: typeof allMappedMovies }
+                >();
+                for (const g of snapshot.genres) {
+                  buckets.set(g.slug, { id: g.id, name: g.name, slug: g.slug, movies: [] });
+                }
+                for (const m of allMappedMovies) {
+                  for (const g of m.genres) {
+                    let bucket = buckets.get(g.slug);
+                    if (!bucket) {
+                      bucket = { id: g.id, name: g.name, slug: g.slug, movies: [] };
+                      buckets.set(g.slug, bucket);
+                    }
+                    bucket.movies.push(m);
                   }
-                  entry.count += 1;
+                }
+
+                const orderedBuckets = Array.from(buckets.values()).sort(
+                  (a, b) => b.movies.length - a.movies.length || a.name.localeCompare(b.name),
+                );
+
+                sortedGenres = orderedBuckets.map((b) => ({
+                  id: b.id,
+                  name: b.name,
+                  slug: b.slug,
+                  count: b.movies.length,
+                }));
+
+                genreSections = orderedBuckets
+                  .filter((b) => b.movies.length > 0)
+                  .map((b) => ({
+                    id: b.id,
+                    name: b.name,
+                    slug: b.slug,
+                    count: b.movies.length,
+                    movies: [...b.movies]
+                      .sort(
+                        (a, c) =>
+                          c.release_year - a.release_year ||
+                          c.rating - a.rating ||
+                          c.created_at.localeCompare(a.created_at),
+                      )
+                      .slice(0, 15)
+                      .map(withMobileMovieAssets),
+                  }));
+
+                // Categories with live counts (include DB categories + any categories on direct-link movies)
+                const catMetaMap = new Map<
+                  string,
+                  { id: string; name: string; slug: string; description: string; count: number }
+                >();
+                for (const c of (snapshot.categories ?? []) as Array<{
+                  id: string;
+                  name: string;
+                  slug: string;
+                  description?: string;
+                }>) {
+                  catMetaMap.set(c.slug, {
+                    id: c.id,
+                    name: c.name,
+                    slug: c.slug,
+                    description: c.description ?? "",
+                    count: 0,
+                  });
+                }
+                for (const m of allMappedMovies) {
+                  for (const c of m.categories) {
+                    let entry = catMetaMap.get(c.slug);
+                    if (!entry) {
+                      entry = {
+                        id: c.id,
+                        name: c.name,
+                        slug: c.slug,
+                        description: "",
+                        count: 0,
+                      };
+                      catMetaMap.set(c.slug, entry);
+                    }
+                    entry.count += 1;
+                  }
+                }
+                sortedCategories = Array.from(catMetaMap.values()).sort(
+                  (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+                );
+
+                // VJs across movies & series
+                const vjMap = new Map<
+                  string,
+                  { name: string; movieCount: number; seriesCount: number }
+                >();
+                const addVj = (rawName: string, kind: "movie" | "series") => {
+                  const trimmed = rawName.trim();
+                  if (!trimmed) return;
+                  const key = trimmed.toLowerCase();
+                  let entry = vjMap.get(key);
+                  if (!entry) {
+                    entry = { name: trimmed, movieCount: 0, seriesCount: 0 };
+                    vjMap.set(key, entry);
+                  }
+                  if (kind === "movie") entry.movieCount += 1;
+                  else entry.seriesCount += 1;
+                };
+                for (const m of allMappedMovies) addVj(m.vj_name, "movie");
+                for (const s of allMappedSeries) {
+                  addVj(String((s as Record<string, unknown>)["vj_name"] ?? ""), "series");
+                }
+                sortedVjs = Array.from(vjMap.values())
+                  .map((v) => ({ ...v, totalCount: v.movieCount + v.seriesCount }))
+                  .sort((a, b) => b.totalCount - a.totalCount || a.name.localeCompare(b.name));
+
+                // Release years across movies & series
+                const yearMap = new Map<number, { movieCount: number; seriesCount: number }>();
+                const addYear = (yr: number, kind: "movie" | "series") => {
+                  if (!Number.isFinite(yr) || yr < 1900 || yr > 2100) return;
+                  const entry = yearMap.get(yr) ?? { movieCount: 0, seriesCount: 0 };
+                  if (kind === "movie") entry.movieCount += 1;
+                  else entry.seriesCount += 1;
+                  yearMap.set(yr, entry);
+                };
+                for (const m of allMappedMovies) addYear(m.release_year, "movie");
+                for (const s of allMappedSeries) {
+                  addYear(Number((s as Record<string, unknown>)["release_year"] ?? 0), "series");
+                }
+                sortedYears = Array.from(yearMap.entries())
+                  .map(([year, counts]) => ({
+                    year,
+                    movieCount: counts.movieCount,
+                    seriesCount: counts.seriesCount,
+                    totalCount: counts.movieCount + counts.seriesCount,
+                  }))
+                  .sort((a, b) => b.year - a.year);
+              }
+
+              const offset = (page - 1) * effectiveLimit;
+              if (type === "facets") {
+                movies = [];
+                series = [];
+              } else if (type === "home") {
+                movies = movies.slice(0, effectiveLimit);
+                series = series.slice(0, Math.min(effectiveLimit, 24));
+              } else {
+                if (type === "movies" || type === "search") {
+                  movies = movies.slice(offset, offset + effectiveLimit);
+                }
+                if (type === "series" || type === "search") {
+                  series = series.slice(offset, offset + effectiveLimit);
                 }
               }
-              sortedCategories = Array.from(catMetaMap.values()).sort(
-                (a, b) => b.count - a.count || a.name.localeCompare(b.name),
-              );
 
-              // VJs across movies & series
-              const vjMap = new Map<
-                string,
-                { name: string; movieCount: number; seriesCount: number }
-              >();
-              const addVj = (rawName: string, kind: "movie" | "series") => {
-                const trimmed = rawName.trim();
-                if (!trimmed) return;
-                const key = trimmed.toLowerCase();
-                let entry = vjMap.get(key);
-                if (!entry) {
-                  entry = { name: trimmed, movieCount: 0, seriesCount: 0 };
-                  vjMap.set(key, entry);
-                }
-                if (kind === "movie") entry.movieCount += 1;
-                else entry.seriesCount += 1;
+              const pagedMovies = movies.map(withMobileMovieAssets);
+
+              return {
+                movies: pagedMovies as unknown as Array<Record<string, unknown>>,
+                series: series as Array<Record<string, unknown>>,
+                genres: includeTaxonomy ? sortedGenres : [],
+                categories: includeTaxonomy ? sortedCategories : [],
+                vjs: includeTaxonomy ? sortedVjs : [],
+                years: includeTaxonomy ? sortedYears : [],
+                genreSections: includeTaxonomy
+                  ? genreSections.map((sec) => ({
+                      ...sec,
+                      movies: sec.movies as unknown as Array<Record<string, unknown>>,
+                    }))
+                  : [],
+                plans: includeTaxonomy ? snapshot.plans : [],
+                totalMovies,
+                totalSeries,
+                page,
+                limit: effectiveLimit,
+                hasMoreMovies: offset + movies.length < totalMovies,
+                hasMoreSeries: offset + series.length < totalSeries,
               };
-              for (const m of allMappedMovies) addVj(m.vj_name, "movie");
-              for (const s of allMappedSeries) {
-                addVj(String((s as Record<string, unknown>)["vj_name"] ?? ""), "series");
-              }
-              sortedVjs = Array.from(vjMap.values())
-                .map((v) => ({ ...v, totalCount: v.movieCount + v.seriesCount }))
-                .sort((a, b) => b.totalCount - a.totalCount || a.name.localeCompare(b.name));
+            },
+            { ttlMs: 45_000, staleTtlMs: 240_000 },
+          );
+        };
 
-              // Release years across movies & series
-              const yearMap = new Map<number, { movieCount: number; seriesCount: number }>();
-              const addYear = (yr: number, kind: "movie" | "series") => {
-                if (!Number.isFinite(yr) || yr < 1900 || yr > 2100) return;
-                const entry = yearMap.get(yr) ?? { movieCount: 0, seriesCount: 0 };
-                if (kind === "movie") entry.movieCount += 1;
-                else entry.seriesCount += 1;
-                yearMap.set(yr, entry);
-              };
-              for (const m of allMappedMovies) addYear(m.release_year, "movie");
-              for (const s of allMappedSeries) {
-                addYear(Number((s as Record<string, unknown>)["release_year"] ?? 0), "series");
-              }
-              sortedYears = Array.from(yearMap.entries())
-                .map(([year, counts]) => ({
-                  year,
-                  movieCount: counts.movieCount,
-                  seriesCount: counts.seriesCount,
-                  totalCount: counts.movieCount + counts.seriesCount,
-                }))
-                .sort((a, b) => b.year - a.year);
-            }
+        const isNigeriaAxisRequest =
+          catalogue === "nigeria" ||
+          (catalogue !== "translated" &&
+            (categorySlug === "nigeria" || categorySlug === "nollywood"));
 
-            const offset = (page - 1) * limit;
-            if (type === "facets") {
-              movies = [];
-              series = [];
-            } else if (type === "home") {
-              movies = movies.slice(0, limit);
-              series = series.slice(0, Math.min(limit, 24));
-            } else {
-              if (type === "movies" || type === "search") {
-                movies = movies.slice(offset, offset + limit);
-              }
-              if (type === "series" || type === "search") {
-                series = series.slice(offset, offset + limit);
-              }
-            }
-
-            const pagedMovies = movies.map(withMobileMovieAssets);
-
-            return {
-              movies: pagedMovies,
-              series,
-              genres: includeTaxonomy ? sortedGenres : [],
-              categories: includeTaxonomy ? sortedCategories : [],
-              vjs: includeTaxonomy ? sortedVjs : [],
-              years: includeTaxonomy ? sortedYears : [],
-              genreSections: includeTaxonomy ? genreSections : [],
-              plans: includeTaxonomy ? snapshot.plans : [],
-              totalMovies,
-              totalSeries,
-              page,
-              limit,
-              hasMoreMovies: offset + movies.length < totalMovies,
-              hasMoreSeries: offset + series.length < totalSeries,
-            };
-          },
-          { ttlMs: 45_000, staleTtlMs: 240_000 },
-        );
+        const isNonTranslatedAxisRequest =
+          catalogue === "non_translated" ||
+          ((catalogue === "all" || catalogue === "") && categorySlug === "non-translated");
 
         const maxAge = type === "search" ? 30 : 45;
         const sMaxAge = type === "search" ? 90 : 180;
-        return buildCachedCatalogResponse(payload, request, maxAge, sMaxAge, 300);
+
+        if (isNigeriaAxisRequest) {
+          if (q.length >= 2 && !vjFilter) {
+            const [axisRes, swRes] = await Promise.all([
+              loadAxisPayload("nigeria", limit),
+              loadSoftwatchPayload(limit).catch(() => null),
+            ]);
+            const merged = swRes
+              ? mergeMobileCatalogPayloads(axisRes, swRes, { mode: "append" })
+              : axisRes;
+            return buildCachedCatalogResponse(
+              { ...merged, page, limit },
+              request,
+              maxAge,
+              sMaxAge,
+              300,
+            );
+          }
+          const axisPayload = await loadAxisPayload("nigeria", limit);
+          return buildCachedCatalogResponse(axisPayload, request, maxAge, sMaxAge, 300);
+        }
+
+        if (isNonTranslatedAxisRequest) {
+          if (q.length >= 2 && !vjFilter) {
+            const [axisRes, swRes] = await Promise.all([
+              loadAxisPayload("non-translated", limit),
+              loadSoftwatchPayload(limit).catch(() => null),
+            ]);
+            const merged = swRes
+              ? mergeMobileCatalogPayloads(axisRes, swRes, { mode: "append" })
+              : axisRes;
+            return buildCachedCatalogResponse(
+              { ...merged, page, limit },
+              request,
+              maxAge,
+              sMaxAge,
+              300,
+            );
+          }
+          const axisPayload = await loadAxisPayload("non-translated", limit);
+          return buildCachedCatalogResponse(axisPayload, request, maxAge, sMaxAge, 300);
+        }
+
+        if (catalogue === "translated") {
+          if (q.length >= 2 && !vjFilter) {
+            const [swRes, axisRes] = await Promise.all([
+              loadSoftwatchPayload(limit),
+              loadAxisPayload("any", Math.min(limit, 30)).catch(() => null),
+            ]);
+            const merged = axisRes
+              ? mergeMobileCatalogPayloads(swRes, axisRes, { mode: "append" })
+              : swRes;
+            return buildCachedCatalogResponse(
+              { ...merged, page, limit },
+              request,
+              maxAge,
+              sMaxAge,
+              300,
+            );
+          }
+          const swPayload = await loadSoftwatchPayload(limit);
+          return buildCachedCatalogResponse(swPayload, request, maxAge, sMaxAge, 300);
+        }
+
+        // Unified catalog (`catalogue === "all"` or omitted): combine SoftWatch + YoCinema Axis
+        // so Mobile & TV apps show the complete website library (Translated + Originals + Nollywood).
+        if (vjFilter) {
+          const swPayload = await loadSoftwatchPayload(limit);
+          return buildCachedCatalogResponse(swPayload, request, maxAge, sMaxAge, 300);
+        }
+
+        const isPagedFeed = type === "movies" || type === "series";
+        const softwatchLimit = isPagedFeed ? Math.ceil(limit / 2) : limit;
+        const axisLimit = isPagedFeed ? Math.max(12, Math.floor(limit / 2)) : Math.min(40, limit);
+
+        const [swRes, axisRes] = await Promise.all([
+          loadSoftwatchPayload(softwatchLimit),
+          loadAxisPayload("any", axisLimit).catch(() => null),
+        ]);
+
+        const unifiedPayload = axisRes
+          ? {
+              ...mergeMobileCatalogPayloads(swRes, axisRes, {
+                mode: "interleave",
+                maxMovies: type === "home" ? Math.max(limit, 48) : undefined,
+                maxSeries: type === "home" ? 32 : undefined,
+              }),
+              page,
+              limit,
+            }
+          : swRes;
+
+        return buildCachedCatalogResponse(unifiedPayload, request, maxAge, sMaxAge, 300);
       },
     },
   },

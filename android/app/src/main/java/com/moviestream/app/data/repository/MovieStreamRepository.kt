@@ -267,7 +267,7 @@ class MovieStreamRepository(
         year: Int? = null,
         catalogue: String = "translated",
         page: Int = 1,
-        limit: Int = 30,
+        limit: Int = 40,
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
         val normalizedCatalogue = catalogue.trim().lowercase().ifBlank { "translated" }
@@ -521,12 +521,21 @@ class MovieStreamRepository(
                 val rawError = runCatching { res.errorBody()?.string() }.getOrNull()
                 if (!rawError.isNullOrBlank()) {
                     val parsed = runCatching { gson.fromJson(rawError, StreamResponse::class.java) }.getOrNull()
-                    if (parsed != null && (!parsed.reason.isNullOrBlank() || !parsed.message.isNullOrBlank())) {
-                        return@execute parsed
-                    }
                     val map = runCatching { gson.fromJson(rawError, Map::class.java) }.getOrNull()
-                    val err = map?.get("error") as? String ?: map?.get("message") as? String
-                    if (!err.isNullOrBlank()) error(err)
+                    val mapError = map?.get("error") as? String ?: map?.get("message") as? String
+                    if (
+                        parsed != null &&
+                        (res.code() == 402 || res.code() == 403 || !parsed.reason.isNullOrBlank() || !parsed.message.isNullOrBlank())
+                    ) {
+                        val normalizedReason = parsed.reason?.takeIf { it.isNotBlank() }
+                            ?: if (res.code() == 402) "preview-ended" else null
+                        return@execute parsed.copy(
+                            ok = false,
+                            reason = normalizedReason,
+                            message = parsed.message?.takeIf { it.isNotBlank() } ?: mapError
+                        )
+                    }
+                    if (!mapError.isNullOrBlank()) error(mapError)
                 }
                 error("Stream request failed (HTTP ${res.code()})")
             }

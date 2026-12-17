@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
+import android.util.Log
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -112,6 +113,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.media.VideoSegmentCachePolicy
 import com.moviestream.app.data.model.StreamQualityDto
 import com.moviestream.app.data.model.SubtitleTrackDto
 import com.moviestream.app.data.remote.ApiClient
@@ -208,9 +210,8 @@ fun VideoPlayerScreen(
     var effectiveResumeSec by remember(contentId, startPositionSec) { mutableIntStateOf(startPositionSec) }
     var streamUrl by remember { mutableStateOf<String?>(null) }
     var primaryRemoteUrl by remember { mutableStateOf<String?>(null) }
-    var fallbackRemoteUrl by remember { mutableStateOf<String?>(null) }
-    var triedPrimaryRemote by remember { mutableStateOf(false) }
-    var triedFallbackRemote by remember { mutableStateOf(false) }
+    var candidateUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var triedCandidateUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var retryNonce by remember { mutableIntStateOf(0) }
     var expiredAutoRefreshAttempts by remember(contentId) { mutableIntStateOf(0) }
     var subtitleUrl by remember { mutableStateOf<String?>(null) }
@@ -335,9 +336,8 @@ fun VideoPlayerScreen(
         bunnyEmbedUrl = null
         streamUrl = null
         primaryRemoteUrl = null
-        fallbackRemoteUrl = null
-        triedPrimaryRemote = false
-        triedFallbackRemote = false
+        candidateUrls = emptyList()
+        triedCandidateUrls = emptySet()
         remoteQualities = emptyList()
         selectedRemoteQualityUrl = null
         selectedVideoQualityAuto = true
@@ -357,7 +357,7 @@ fun VideoPlayerScreen(
                     previewRemaining = 0
                     subscriptionModalVariant = "promo-expired"
                     showSubscriptionModal = true
-                } else if (auth.reason == "preview-used") {
+                } else if (auth.reason == "preview-used" || auth.reason == "preview-ended") {
                     previewRemaining = 0
                     subscriptionModalVariant = "preview-ended"
                     showSubscriptionModal = true
@@ -391,30 +391,53 @@ fun VideoPlayerScreen(
                 return@onSuccess
             }
 
-            val resolvedPrimary = Validators.resolveAbsoluteUrl(auth.url, BuildConfig.API_BASE_URL)
-            val resolvedFallback = Validators.resolveAbsoluteUrl(auth.fallbackUrl, BuildConfig.API_BASE_URL)
+            val sortedQualities = auth.qualities
+                .filter { !it.url.isNullOrBlank() }
+                .sortedByDescending { it.resolution ?: 0 }
+
+            val rawCandidates = buildList {
+                localOffline?.takeIf { it.isNotBlank() }?.let { add(it) }
+                Validators.resolveAbsoluteUrl(auth.url, BuildConfig.API_BASE_URL)
+                    ?.takeIf { it.isNotBlank() }?.let { add(it) }
+                Validators.resolveAbsoluteUrl(auth.fallbackUrl, BuildConfig.API_BASE_URL)
+                    ?.takeIf { it.isNotBlank() }?.let { add(it) }
+                auth.fallbackUrls.forEach { raw ->
+                    Validators.resolveAbsoluteUrl(raw, BuildConfig.API_BASE_URL)
+                        ?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+                sortedQualities.forEach { q ->
+                    Validators.resolveAbsoluteUrl(q.url, BuildConfig.API_BASE_URL)
+                        ?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }.distinct()
+
+            // Cleartext HTTP is blocked by network_security_config.xml; prioritize local/HTTPS candidates
+            val secureOrLocal = rawCandidates.filterNot { it.startsWith("http://", ignoreCase = true) }
+            val orderedCandidates = if (secureOrLocal.isNotEmpty()) secureOrLocal else rawCandidates
+
             val resolvedSub = Validators.resolveAbsoluteUrl(auth.subtitleUrl, BuildConfig.API_BASE_URL)
 
-            primaryRemoteUrl = resolvedPrimary
-            fallbackRemoteUrl = resolvedFallback
+            primaryRemoteUrl = orderedCandidates.firstOrNull {
+                it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+            }
+            candidateUrls = orderedCandidates
             subtitleUrl = resolvedSub
             subtitleLabel = auth.subtitleLabel
             captionTracks = auth.captions
-            remoteQualities = auth.qualities.filter { !it.url.isNullOrBlank() }
-                .sortedByDescending { it.resolution ?: 0 }
+            remoteQualities = sortedQualities
 
-            val initial = localOffline ?: resolvedPrimary ?: resolvedFallback
+            val initial = orderedCandidates.firstOrNull()
             if (initial.isNullOrBlank()) {
                 streamError = "No playable source was returned for this title."
                 isLoading = false
                 return@onSuccess
             }
 
-            triedPrimaryRemote = (initial == resolvedPrimary)
-            triedFallbackRemote = (initial == resolvedFallback)
+            triedCandidateUrls = setOf(initial)
             streamUrl = initial
             isLoading = false
         }.onFailure { err ->
+            Log.e("VideoPlayer", "Stream authorization failed for contentId=$contentId", err)
             streamError = err.message ?: "Could not connect to streaming server."
             isLoading = false
         }
@@ -426,7 +449,11 @@ fun VideoPlayerScreen(
         isBuffering = true
         streamError = null
 
-        val builder = MediaItem.Builder().setUri(Uri.parse(url))
+        val parsedUri = Uri.parse(url)
+        val builder = MediaItem.Builder().setUri(parsedUri)
+        if (VideoSegmentCachePolicy.shouldUseSegmentCache(parsedUri.scheme, parsedUri.path)) {
+            builder.setCustomCacheKey("${contentId}_${url.hashCode()}")
+        }
         when {
             url.contains(".m3u8", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
             url.contains(".mpd", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
@@ -588,22 +615,6 @@ fun VideoPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                // 1. If local offline file failed, fall back to primary authorized remote URL
-                val primary = primaryRemoteUrl
-                if (!triedPrimaryRemote && !primary.isNullOrBlank() && primary != streamUrl) {
-                    triedPrimaryRemote = true
-                    streamUrl = primary
-                    return
-                }
-                // 2. If direct upstream URL failed, fall back seamlessly to secondary quality / proxy stream
-                val fallback = fallbackRemoteUrl
-                if (!triedFallbackRemote && !fallback.isNullOrBlank() && fallback != streamUrl) {
-                    triedFallbackRemote = true
-                    streamUrl = fallback
-                    return
-                }
-                // 3. Guide: If playback fails mid-stream with 403/404/410/429 (expired media link),
-                // request fresh links from the gateway and resume at the exact current position.
                 var cause: Throwable? = error.cause
                 var httpCode = -1
                 while (cause != null) {
@@ -613,11 +624,30 @@ fun VideoPlayerScreen(
                     }
                     cause = cause.cause
                 }
+                Log.e(
+                    "VideoPlayer",
+                    "Playback error code=${error.errorCodeName} http=$httpCode contentId=$contentId url=$streamUrl",
+                    error
+                )
+
+                val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+                if (savedPos > 0L) {
+                    currentPosMs = savedPos
+                }
+
+                // 1. Advance seamlessly through the ordered HTTPS candidate queue (primary -> fallback -> fallbackUrls -> qualities)
+                val nextCandidate = candidateUrls.firstOrNull { candidate ->
+                    candidate != streamUrl && candidate !in triedCandidateUrls
+                }
+                if (!nextCandidate.isNullOrBlank()) {
+                    triedCandidateUrls = triedCandidateUrls + nextCandidate
+                    streamUrl = nextCandidate
+                    return
+                }
+
+                // 2. After exhausting all candidates, if playback failed with an expired/throttled HTTP status,
+                // request fresh authorized links from the backend and resume at the exact current position.
                 if (httpCode in setOf(403, 404, 410, 429) && expiredAutoRefreshAttempts < 2) {
-                    val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
-                    if (savedPos > 0L) {
-                        currentPosMs = savedPos
-                    }
                     expiredAutoRefreshAttempts += 1
                     retryNonce += 1
                     return

@@ -60,7 +60,7 @@ data class AppUiState(
     val isLoadingCatalog: Boolean = false,
     val isRefreshing: Boolean = false,
     val catalogError: String? = null,
-    val selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
+    val selectedCatalogue: CatalogueCategory = CatalogueCategory.ALL,
     val showCategorySwitcher: Boolean = false,
     val isCategorySignInPrompt: Boolean = false,
     val catalog: CatalogResponse = CatalogResponse(),
@@ -497,13 +497,20 @@ class AppViewModel(
                             state.selectedSeriesVj == null &&
                             state.selectedSeriesYear == null &&
                             state.selectedSeriesSort == "latest"
+                        val mergedCatalog = data.copy(
+                            genres = data.genres.ifEmpty { state.catalog.genres },
+                            categories = data.categories.ifEmpty { state.catalog.categories },
+                            vjs = data.vjs.ifEmpty { state.catalog.vjs },
+                            years = data.years.ifEmpty { state.catalog.years },
+                            plans = data.plans.ifEmpty { state.catalog.plans }
+                        )
                         state.copy(
                             isLoadingCatalog = false,
-                            catalog = data,
-                            browseMovies = if (noMovieFilters) data.movies else state.browseMovies,
+                            catalog = mergedCatalog,
+                            browseMovies = if (noMovieFilters) mergedCatalog.movies else state.browseMovies,
                             browseMoviesPage = if (noMovieFilters) 1 else state.browseMoviesPage,
                             hasMoreMovies = if (noMovieFilters) nextHasMoreMovies else state.hasMoreMovies,
-                            browseSeries = if (noSeriesFilters) data.series else state.browseSeries,
+                            browseSeries = if (noSeriesFilters) mergedCatalog.series else state.browseSeries,
                             browseSeriesPage = if (noSeriesFilters) 1 else state.browseSeriesPage,
                             hasMoreSeries = if (noSeriesFilters) nextHasMoreSeries else state.hasMoreSeries
                         )
@@ -876,14 +883,14 @@ class AppViewModel(
             }
             return
         }
-        val activeCatalogue = _uiState.value.selectedCatalogue
         searchJob = viewModelScope.launch {
             _uiState.update { it.copy(isSearching = true) }
             delay(300)
-            repository.loadCatalog(query = trimmed, catalogue = activeCatalogue.apiValue)
+            // Always search across ALL providers (SoftWatch Translated + YoCinema Originals + Nollywood)
+            // so users can discover any movie or TV series on MovieStream regardless of active tab filter.
+            repository.loadCatalog(query = trimmed, catalogue = CatalogueCategory.ALL.apiValue)
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedCatalogue != activeCatalogue) return@update state
                         state.copy(
                             isSearching = false,
                             searchMovies = res.movies,
@@ -893,7 +900,6 @@ class AppViewModel(
                 }
                 .onFailure {
                     _uiState.update { state ->
-                        if (state.selectedCatalogue != activeCatalogue) return@update state
                         state.copy(isSearching = false)
                     }
                 }

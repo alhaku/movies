@@ -9,17 +9,23 @@ import org.junit.Test
 class VideoSegmentCachePolicyTest {
 
     @Test
-    fun shouldUseSegmentCache_onlyCachesRemoteHttpAndHttpsStreams() {
+    fun shouldUseSegmentCache_onlyCachesDirectRemoteHttpAndHttpsStreams() {
         assertTrue(VideoSegmentCachePolicy.shouldUseSegmentCache("https"))
         assertTrue(VideoSegmentCachePolicy.shouldUseSegmentCache("HTTP"))
         assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache("file"))
         assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache("content"))
         assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache(null))
         assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache(""))
+
+        assertTrue(VideoSegmentCachePolicy.shouldUseSegmentCache("https", "/vid-99/720p/seg_001.ts"))
+        assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache("https", "/api/munowatch/play"))
+        assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache("https", "/api/yocinema/play"))
+        assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache("https", "/api/download"))
+        assertFalse(VideoSegmentCachePolicy.shouldUseSegmentCache("file", "/storage/emulated/0/Movies/a.mp4"))
     }
 
     @Test
-    fun buildStableCacheKey_stripsVolatileAuthTokensWhilePreservingMediaIdentity() {
+    fun buildStableCacheKey_stripsVolatileAuthTokensWhilePreservingTicketIdentity() {
         val signedHls1 = "https://vz-123.b-cdn.net/vid-99/720p/seg_001.ts?token=abc123&expires=1900000000&v=2"
         val signedHls2 = "https://vz-123.b-cdn.net/vid-99/720p/seg_001.ts?expires=1900009999&v=2&token=xyz789"
 
@@ -29,15 +35,15 @@ class VideoSegmentCachePolicyTest {
         assertEquals("https://vz-123.b-cdn.net/vid-99/720p/seg_001.ts?v=2", key1)
         assertEquals(key1, key2)
 
-        val proxy1 = "https://moviestream.uk/api/public/media-proxy?id=mov-42&ticket=short_lived_1"
-        val proxy2 = "https://moviestream.uk/api/public/media-proxy?ticket=short_lived_2&id=mov-42"
+        val proxyMovieA = "https://moviestream.uk/api/munowatch/play?ticket=movie_a_signed"
+        val proxyMovieB = "https://moviestream.uk/api/munowatch/play?ticket=movie_b_signed"
         assertEquals(
-            "https://moviestream.uk/api/public/media-proxy?id=mov-42",
-            VideoSegmentCachePolicy.buildStableCacheKey(proxy1)
+            proxyMovieA,
+            VideoSegmentCachePolicy.buildStableCacheKey(proxyMovieA)
         )
-        assertEquals(
-            VideoSegmentCachePolicy.buildStableCacheKey(proxy1),
-            VideoSegmentCachePolicy.buildStableCacheKey(proxy2)
+        assertFalse(
+            VideoSegmentCachePolicy.buildStableCacheKey(proxyMovieA) ==
+                VideoSegmentCachePolicy.buildStableCacheKey(proxyMovieB)
         )
 
         assertEquals(

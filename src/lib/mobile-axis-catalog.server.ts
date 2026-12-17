@@ -230,7 +230,9 @@ function mapAudioDubsForMobile(details: AxisTitleDetails, isTv: boolean) {
 function mapAxisDetailsToMobileMovie(
   details: AxisTitleDetails,
   request: Request,
-): Movie & { dubs?: Array<{ lanName: string; lanCode: string; detailPath: string; slug: string }> } {
+): Movie & {
+  dubs?: Array<{ lanName: string; lanCode: string; detailPath: string; slug: string }>;
+} {
   const slug = toAxisMobileMovieSlug(details.detailPath);
   const genres = splitGenres(details.genre);
   const poster = resolveCachedCloudflareImageUrl(details.cover || "", request, "poster_lg");
@@ -251,7 +253,10 @@ function mapAxisDetailsToMobileMovie(
     age_rating: "PG-13",
     rating: Number.parseFloat(details.imdbRating || "0") || 0,
     vj_name: "",
-    cast_members: details.cast.map((c) => c.name).filter(Boolean).slice(0, 12),
+    cast_members: details.cast
+      .map((c) => c.name)
+      .filter(Boolean)
+      .slice(0, 12),
     director: details.cast.find((c) => /director/i.test(c.role))?.name ?? "",
     country: details.country || "",
     poster_url: poster,
@@ -345,7 +350,10 @@ export async function loadAxisMobileSeriesDetail(
       genre: details.genre || "",
       vj_name: "",
       episode_count: episodes.length,
-      cast_members: details.cast.map((c) => c.name).filter(Boolean).slice(0, 12),
+      cast_members: details.cast
+        .map((c) => c.name)
+        .filter(Boolean)
+        .slice(0, 12),
       poster_url: poster,
       backdrop_url: backdrop,
       trailer_url: details.trailer?.url ? resolveMobileAssetUrl(details.trailer.url, request) : "",
@@ -368,7 +376,7 @@ export async function loadAxisMobileCatalog(params: {
   limit: number;
   plans: unknown[];
   request: Request;
-  feedMode?: "non-translated" | "nigeria";
+  feedMode?: "non-translated" | "nigeria" | "any";
 }): Promise<Record<string, unknown>> {
   const { type, q, genreSlug, yearFilter, sort, page, limit, plans, request } = params;
   const feedMode = params.feedMode ?? "non-translated";
@@ -391,8 +399,8 @@ export async function loadAxisMobileCatalog(params: {
   if (q) {
     const res = await searchAxis({
       q,
-      limit: 30,
-      feedMode,
+      limit: 40,
+      feedMode: isNigerianFeed ? "nigeria" : "any",
     }).catch(() => ({ query: q, count: 0, total: 0, results: [] as AxisSubject[] }));
 
     const filteredByType =
@@ -471,7 +479,9 @@ export async function loadAxisMobileCatalog(params: {
 
     const movies =
       type === "movies"
-        ? browseRes.results.map((r) => mapAxisSubjectToMobileMovie(r, request, false, isNigerianFeed))
+        ? browseRes.results.map((r) =>
+            mapAxisSubjectToMobileMovie(r, request, false, isNigerianFeed),
+          )
         : [];
     const series =
       type === "series"
@@ -571,8 +581,14 @@ export async function loadAxisMobileCatalog(params: {
             ]
           : [],
       plans,
-      totalMovies: Math.max(movies.length, ngMoviesRes.hasMore ? movies.length + 24 : movies.length),
-      totalSeries: Math.max(series.length, ngSeriesRes.hasMore ? series.length + 24 : series.length),
+      totalMovies: Math.max(
+        movies.length,
+        ngMoviesRes.hasMore ? movies.length + 24 : movies.length,
+      ),
+      totalSeries: Math.max(
+        series.length,
+        ngSeriesRes.hasMore ? series.length + 24 : series.length,
+      ),
       page,
       limit,
       hasMoreMovies: ngMoviesRes.hasMore || movies.length > limit,
@@ -584,22 +600,18 @@ export async function loadAxisMobileCatalog(params: {
   const [homeRes, filtersRes, browseMoviesRes, browseSeriesRes] = await Promise.all([
     getAxisHome().catch(() => ({ bannerCount: 0, banners: [], sections: [], hasSportLive: false })),
     getAxisFilters().catch(() => ({ genres: [], countries: [], years: [], sortOptions: [] })),
-    browseAxis({ type: "movie", sort: "Hottest", page: 1, limit: 24, feedMode: "non-translated" }).catch(
-      () => ({
-        page: 1,
-        count: 0,
-        hasMore: false,
-        results: [] as AxisSubject[],
-      }),
-    ),
-    browseAxis({ type: "tv", sort: "Hottest", page: 1, limit: 24, feedMode: "non-translated" }).catch(
-      () => ({
-        page: 1,
-        count: 0,
-        hasMore: false,
-        results: [] as AxisSubject[],
-      }),
-    ),
+    browseAxis({ type: "movie", sort: "Hottest", page: 1, limit: 24, feedMode }).catch(() => ({
+      page: 1,
+      count: 0,
+      hasMore: false,
+      results: [] as AxisSubject[],
+    })),
+    browseAxis({ type: "tv", sort: "Hottest", page: 1, limit: 24, feedMode }).catch(() => ({
+      page: 1,
+      count: 0,
+      hasMore: false,
+      results: [] as AxisSubject[],
+    })),
   ]);
 
   const seenMovies = new Set<string>();
@@ -685,8 +697,14 @@ export async function loadAxisMobileCatalog(params: {
     years,
     genreSections,
     plans,
-    totalMovies: Math.max(movies.length, browseMoviesRes.hasMore ? movies.length + 24 : movies.length),
-    totalSeries: Math.max(series.length, browseSeriesRes.hasMore ? series.length + 24 : series.length),
+    totalMovies: Math.max(
+      movies.length,
+      browseMoviesRes.hasMore ? movies.length + 24 : movies.length,
+    ),
+    totalSeries: Math.max(
+      series.length,
+      browseSeriesRes.hasMore ? series.length + 24 : series.length,
+    ),
     page,
     limit,
     hasMoreMovies: browseMoviesRes.hasMore || movies.length > limit,
@@ -766,8 +784,7 @@ export async function resolveAxisMobileStream(params: {
     const lighterFallback = playable.qualities.find(
       (q) => q.url !== primary && q.resolution > 0 && q.resolution < (fastStart?.resolution || 720),
     );
-    const fallback =
-      lighterFallback?.url ?? playable.qualities.find((q) => q.url !== primary)?.url;
+    const fallback = lighterFallback?.url ?? playable.qualities.find((q) => q.url !== primary)?.url;
     if (!primary) {
       return { ok: false, message: "No playable source is currently available for this title." };
     }

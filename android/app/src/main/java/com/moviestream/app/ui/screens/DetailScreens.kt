@@ -99,21 +99,29 @@ fun MovieDetailScreen(
         viewModel.findMovieBySlug(slug)
     }
     var remoteMovie by remember(slug) { mutableStateOf<MovieDto?>(null) }
-    var isFetchingRemote by remember(slug) { mutableStateOf(localMovie == null) }
+    var isFetchingRemote by remember(slug) { mutableStateOf(true) }
 
-    LaunchedEffect(slug, localMovie) {
-        if (localMovie == null) {
-            isFetchingRemote = true
-            viewModel.fetchMovieDetail(slug) { fetched ->
-                remoteMovie = fetched
-                isFetchingRemote = false
-            }
-        } else {
+    LaunchedEffect(slug) {
+        isFetchingRemote = true
+        viewModel.fetchMovieDetail(slug) { fetched ->
+            if (fetched != null) remoteMovie = fetched
             isFetchingRemote = false
         }
     }
 
-    val movie = localMovie ?: remoteMovie
+    val movie = remember(localMovie, remoteMovie) {
+        when {
+            remoteMovie != null && localMovie != null -> remoteMovie!!.copy(
+                posterUrl = remoteMovie!!.posterUrl.ifBlank { localMovie.posterUrl },
+                backdropUrl = remoteMovie!!.backdropUrl.ifBlank { localMovie.backdropUrl },
+                stillsUrl = remoteMovie!!.stillsUrl.ifBlank { localMovie.stillsUrl },
+                vjName = remoteMovie!!.vjName.ifBlank { localMovie.vjName },
+                genres = remoteMovie!!.genres.ifEmpty { localMovie.genres },
+                categories = remoteMovie!!.categories.ifEmpty { localMovie.categories }
+            )
+            else -> remoteMovie ?: localMovie
+        }
+    }
     val context = LocalContext.current
 
     if (movie == null) {
@@ -538,21 +546,28 @@ fun SeriesDetailScreen(
         viewModel.findSeriesBySlug(slug)
     }
     var remoteSeries by remember(slug) { mutableStateOf<SeriesDto?>(null) }
-    var isFetchingRemote by remember(slug) { mutableStateOf(localSeries == null) }
+    var isFetchingRemote by remember(slug) { mutableStateOf(true) }
 
-    LaunchedEffect(slug, localSeries) {
-        if (localSeries == null) {
-            isFetchingRemote = true
-            viewModel.fetchSeriesDetail(slug) { fetched ->
-                remoteSeries = fetched
-                isFetchingRemote = false
-            }
-        } else {
+    LaunchedEffect(slug) {
+        isFetchingRemote = true
+        viewModel.fetchSeriesDetail(slug) { fetched ->
+            if (fetched != null) remoteSeries = fetched
             isFetchingRemote = false
         }
     }
 
-    val series = localSeries ?: remoteSeries
+    val series = remember(localSeries, remoteSeries) {
+        when {
+            remoteSeries != null && localSeries != null -> remoteSeries!!.copy(
+                posterUrl = remoteSeries!!.posterUrl.ifBlank { localSeries.posterUrl },
+                backdropUrl = remoteSeries!!.backdropUrl.ifBlank { localSeries.backdropUrl },
+                vjName = remoteSeries!!.vjName.ifBlank { localSeries.vjName },
+                genre = remoteSeries!!.genre.ifBlank { localSeries.genre },
+                episodes = remoteSeries!!.episodes.ifEmpty { localSeries.episodes }
+            )
+            else -> remoteSeries ?: localSeries
+        }
+    }
 
     if (series == null) {
         Box(
@@ -678,6 +693,30 @@ fun SeriesDetailScreen(
                     }
                 }
                 Spacer(Modifier.height(14.dp))
+            }
+        }
+
+        if (isFetchingRemote && series.episodes.isEmpty()) {
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = MsRed,
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "Loading episodes...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsTextSecondary
+                    )
+                }
             }
         }
 

@@ -130,13 +130,16 @@ class TvNavigationAndQualityTest {
 
     @Test
     fun catalogueCategorySupportsFlexibleSwitchingAndParsing() {
-        assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.fromStored(null))
+        assertEquals(CatalogueCategory.ALL, CatalogueCategory.fromStored(null))
         assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.fromStored("non_translated"))
+        assertEquals(CatalogueCategory.NIGERIA, CatalogueCategory.fromStored("nigeria"))
         assertEquals(CatalogueCategory.ALL, CatalogueCategory.fromStored("all"))
         assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.fromServerPreference("non_translated"))
         assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.fromServerPreference("translated"))
+        assertEquals(CatalogueCategory.NIGERIA, CatalogueCategory.fromServerPreference("nigeria"))
         assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.TRANSLATED.quickToggleTarget())
         assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.NON_TRANSLATED.quickToggleTarget())
+        assertEquals(CatalogueCategory.ALL, CatalogueCategory.NIGERIA.quickToggleTarget())
         assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.ALL.quickToggleTarget())
     }
 }

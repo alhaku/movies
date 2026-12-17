@@ -109,7 +109,10 @@ data class MovieDto(
     @SerializedName("view_count") val viewCount: Int = 0,
     val genres: List<GenreDto> = emptyList(),
     val categories: List<CategoryDto> = emptyList(),
-    val dubs: List<DubOptionDto> = emptyList()
+    val dubs: List<DubOptionDto> = emptyList(),
+    @SerializedName("stills_url") val stillsUrl: String = "",
+    @SerializedName("yocinema_id") val yocinemaId: String? = null,
+    @SerializedName("created_at") val createdAt: String = ""
 )
 
 data class DubOptionDto(
@@ -173,7 +176,9 @@ data class CatalogResponse(
     val totalMovies: Int = 0,
     val totalSeries: Int = 0,
     val hasMoreMovies: Boolean = false,
-    val hasMoreSeries: Boolean = false
+    val hasMoreSeries: Boolean = false,
+    val page: Int = 1,
+    val limit: Int = 24
 )
 
 data class MovieDetailResponse(
@@ -323,7 +328,8 @@ data class StreamResponse(
     val resumePosition: Int? = null,
     val provider: String? = null,
     val reason: String? = null,
-    val message: String? = null
+    val message: String? = null,
+    @SerializedName("fallbackUrls") val fallbackUrls: List<String> = emptyList()
 )
 
 // -----------------------------------------------------------------------------

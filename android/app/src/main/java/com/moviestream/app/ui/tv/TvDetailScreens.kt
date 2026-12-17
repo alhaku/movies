@@ -102,21 +102,29 @@ fun TvMovieDetailScreen(
         viewModel.findMovieBySlug(slug)
     }
     var remoteMovie by remember(slug) { mutableStateOf<MovieDto?>(null) }
-    var isFetching by remember(slug) { mutableStateOf(localMovie == null) }
+    var isFetching by remember(slug) { mutableStateOf(true) }
 
-    LaunchedEffect(slug, localMovie) {
-        if (localMovie == null) {
-            isFetching = true
-            viewModel.fetchMovieDetail(slug) { fetched ->
-                remoteMovie = fetched
-                isFetching = false
-            }
-        } else {
+    LaunchedEffect(slug) {
+        isFetching = true
+        viewModel.fetchMovieDetail(slug) { fetched ->
+            if (fetched != null) remoteMovie = fetched
             isFetching = false
         }
     }
 
-    val movie = localMovie ?: remoteMovie
+    val movie = remember(localMovie, remoteMovie) {
+        when {
+            remoteMovie != null && localMovie != null -> remoteMovie!!.copy(
+                posterUrl = remoteMovie!!.posterUrl.ifBlank { localMovie.posterUrl },
+                backdropUrl = remoteMovie!!.backdropUrl.ifBlank { localMovie.backdropUrl },
+                stillsUrl = remoteMovie!!.stillsUrl.ifBlank { localMovie.stillsUrl },
+                vjName = remoteMovie!!.vjName.ifBlank { localMovie.vjName },
+                genres = remoteMovie!!.genres.ifEmpty { localMovie.genres },
+                categories = remoteMovie!!.categories.ifEmpty { localMovie.categories }
+            )
+            else -> remoteMovie ?: localMovie
+        }
+    }
     if (movie == null) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(MsBgPrimary)) {
             if (isFetching) CircularProgressIndicator(color = MsRed)
@@ -348,7 +356,18 @@ fun TvSeriesDetailScreen(
         }
     }
 
-    val series = remoteSeries ?: localSeries
+    val series = remember(localSeries, remoteSeries) {
+        when {
+            remoteSeries != null && localSeries != null -> remoteSeries!!.copy(
+                posterUrl = remoteSeries!!.posterUrl.ifBlank { localSeries.posterUrl },
+                backdropUrl = remoteSeries!!.backdropUrl.ifBlank { localSeries.backdropUrl },
+                vjName = remoteSeries!!.vjName.ifBlank { localSeries.vjName },
+                genre = remoteSeries!!.genre.ifBlank { localSeries.genre },
+                episodes = remoteSeries!!.episodes.ifEmpty { localSeries.episodes }
+            )
+            else -> remoteSeries ?: localSeries
+        }
+    }
     if (series == null) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(MsBgPrimary)) {
             if (isFetching) CircularProgressIndicator(color = MsRed)
@@ -488,6 +507,27 @@ fun TvSeriesDetailScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 36.dp)
             )
+        }
+
+        if (isFetching && series.episodes.isEmpty()) {
+            item(key = "tv_sd_ep_loading", contentType = "loading") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 36.dp, vertical = 12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = MsRed,
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = "Loading episodes...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MsTextSecondary
+                    )
+                }
+            }
         }
 
         items(seasonEpisodes, key = { "tvep_${it.id}" }, contentType = { "episode" }) { ep ->

@@ -7,7 +7,9 @@ const viteBin = path.join(repoRoot, "node_modules", "vite", "bin", "vite.js");
 const extraArgs = process.argv.slice(2);
 const hasHostArg = extraArgs.some((arg) => arg === "--host" || arg.startsWith("--host="));
 const hasPortArg = extraArgs.some((arg) => arg === "--port" || arg.startsWith("--port="));
-const hasConfigArg = extraArgs.some((arg) => arg === "--config" || arg === "-c" || arg.startsWith("--config="));
+const hasConfigArg = extraArgs.some(
+  (arg) => arg === "--config" || arg === "-c" || arg.startsWith("--config="),
+);
 
 // Run local dev server on Node.js SSR (vite.vercel.config.ts) instead of local
 // Miniflare/workerd so dev never hits workerd kj-hyper TLS UnknownIssuer errors
@@ -22,9 +24,16 @@ const viteArgs = [
   ...extraArgs,
 ];
 
+const devEnv = { ...process.env };
+if (!devEnv.NODE_OPTIONS || !devEnv.NODE_OPTIONS.includes("--max-old-space-size")) {
+  devEnv.NODE_OPTIONS = [devEnv.NODE_OPTIONS, "--max-old-space-size=1536"]
+    .filter(Boolean)
+    .join(" ");
+}
+
 const child = spawn(process.execPath, viteArgs, {
   cwd: repoRoot,
-  env: process.env,
+  env: devEnv,
   stdio: "inherit",
 });
 

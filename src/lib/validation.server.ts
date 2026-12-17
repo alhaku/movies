@@ -473,7 +473,7 @@ export const MobileCatalogQuerySchema = z
       .regex(/^(\d{4})?$/, "Invalid year filter")
       .default(""),
     sort: z
-      .enum(["", "category", "newest", "latest", "rating", "popular", "title", "hottest", "foryou"])
+      .enum(["", "category", "newest", "latest", "rating", "popular", "title", "az", "hottest", "foryou"])
       .default(""),
     catalogue: z.enum(["", "translated", "non_translated", "nigeria", "all"]).default(""),
     page: z.coerce.number().int().min(1).max(5000).default(1),

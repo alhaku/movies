@@ -45,7 +45,6 @@ object VideoSegmentCachePolicy {
         "sig",
         "sign",
         "signature",
-        "ticket",
         "hdnts",
         "auth",
         "t",
@@ -62,6 +61,12 @@ object VideoSegmentCachePolicy {
         "x-amz-security-token"
     )
 
+    private val BYPASS_CACHE_PATH_SEGMENTS = listOf(
+        "/api/munowatch/play",
+        "/api/yocinema/play",
+        "/api/download"
+    )
+
     /**
      * Only remote HTTP/HTTPS video streams should go through SimpleCache.
      * Local offline downloads (`file://`, `content://`) already live on disk and bypass the cache
@@ -73,9 +78,22 @@ object VideoSegmentCachePolicy {
     }
 
     /**
+     * Signed backend proxy endpoints identify each movie/episode strictly by their signed `ticket`
+     * query parameter and stream dynamically through our server, so they must bypass [SimpleCache]
+     * and stream directly from the upstream OkHttp DataSource.
+     */
+    fun shouldUseSegmentCache(scheme: String?, path: String?): Boolean {
+        if (!shouldUseSegmentCache(scheme)) return false
+        val normalizedPath = path?.trim()?.lowercase().orEmpty()
+        if (normalizedPath.isBlank()) return true
+        return BYPASS_CACHE_PATH_SEGMENTS.none { normalizedPath.contains(it) }
+    }
+
+    /**
      * Produces a stable cache key for a remote stream URI so re-authorized playback sessions
-     * with fresh signed URL tokens/tickets still hit previously cached video segments.
-     * Note: Access authorization is always enforced on the Movie Room backend BEFORE any URI
+     * with fresh signed URL tokens still hit previously cached video segments while keeping
+     * distinct `ticket`-identified media separate.
+     * Note: Access authorization is always enforced on the Movie Stream backend BEFORE any URI
      * is passed to ExoPlayer.
      */
     fun buildStableCacheKey(rawUri: String, explicitKey: String? = null): String {
@@ -105,12 +123,12 @@ object VideoSegmentCachePolicy {
 }
 
 /**
- * Application-scoped Media3 [SimpleCache] manager for Movie Room's ExoPlayer video player.
+ * Application-scoped Media3 [SimpleCache] manager for Movie Stream's ExoPlayer video player.
  *
  * Guarantees a single [SimpleCache] instance per cache directory across the entire process
  * (required by Media3 to prevent lock collisions), applies LRU eviction (150 MB cap),
- * routes HTTP/HTTPS streams through [CacheDataSource] with error-resilient fallback, and
- * bypasses the cache for already-downloaded local files (`file://` / `content://`).
+ * routes direct HTTP/HTTPS streams through [CacheDataSource] with error-resilient fallback,
+ * and bypasses the cache for signed proxy endpoints and local offline files (`file://` / `content://`).
  */
 @OptIn(UnstableApi::class)
 class VideoSegmentCache(context: Context) {
@@ -125,6 +143,11 @@ class VideoSegmentCache(context: Context) {
         simpleCacheInstance?.let { return it }
         return synchronized(cacheLock) {
             simpleCacheInstance ?: run {
+                // Wipe legacy v1 cache folder that could contain colliding proxy cache entries
+                runCatching {
+                    val legacyDir = File(appContext.cacheDir, LEGACY_CACHE_DIR_NAME)
+                    if (legacyDir.exists()) legacyDir.deleteRecursively()
+                }
                 val cacheDir = File(appContext.cacheDir, CACHE_DIR_NAME).apply {
                     if (!exists()) mkdirs()
                 }
@@ -147,8 +170,8 @@ class VideoSegmentCache(context: Context) {
 
     /**
      * Builds a Media3 [DataSource.Factory] backed by [SimpleCache] + [OkHttpDataSource] for
-     * remote HTTP/HTTPS streams (HLS segments and MP4 byte ranges), while reading local offline
-     * downloads directly through [DefaultDataSource].
+     * direct HTTP/HTTPS streams (HLS segments and MP4 byte ranges), while streaming signed proxy
+     * URLs and local offline downloads directly through [DefaultDataSource].
      */
     fun createDataSourceFactory(
         mediaOkHttpClient: OkHttpClient,
@@ -156,10 +179,10 @@ class VideoSegmentCache(context: Context) {
     ): DataSource.Factory {
         val okHttpFactory = OkHttpDataSource.Factory(mediaOkHttpClient)
             .setUserAgent(userAgent)
-        val localDataSourceFactory = DefaultDataSource.Factory(appContext, okHttpFactory)
+        val directDataSourceFactory = DefaultDataSource.Factory(appContext, okHttpFactory)
 
         val cache = runCatching { getOrCreateSimpleCache() }.getOrNull()
-            ?: return localDataSourceFactory
+            ?: return directDataSourceFactory
 
         val cacheSinkFactory = CacheDataSink.Factory()
             .setCache(cache)
@@ -175,7 +198,7 @@ class VideoSegmentCache(context: Context) {
 
         return SchemeAwareCacheDataSourceFactory(
             cachedRemoteFactory = cacheDataSourceFactory,
-            directLocalFactory = localDataSourceFactory
+            directLocalFactory = directDataSourceFactory
         )
     }
 
@@ -212,14 +235,15 @@ class VideoSegmentCache(context: Context) {
     }
 
     companion object {
-        private const val CACHE_DIR_NAME = "exo_video_segment_cache"
+        private const val LEGACY_CACHE_DIR_NAME = "exo_video_segment_cache"
+        private const val CACHE_DIR_NAME = "video_segment_cache_v2"
     }
 }
 
 /**
- * Delegates HTTP/HTTPS [DataSpec]s to [CacheDataSource] so remote video segments are cached
- * locally via [SimpleCache], and routes `file://` / `content://` offline downloads directly
- * to [DefaultDataSource] so local files are never duplicated into the temporary cache directory.
+ * Delegates direct HTTP/HTTPS [DataSpec]s to [CacheDataSource] so remote video segments are cached
+ * locally via [SimpleCache], and routes signed proxy paths and `file://` / `content://` offline
+ * downloads directly to [DefaultDataSource].
  */
 @OptIn(UnstableApi::class)
 private class SchemeAwareCacheDataSourceFactory(
@@ -247,7 +271,12 @@ private class SchemeAwareCacheDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val target = if (VideoSegmentCachePolicy.shouldUseSegmentCache(dataSpec.uri.scheme)) {
+        val target = if (
+            VideoSegmentCachePolicy.shouldUseSegmentCache(
+                scheme = dataSpec.uri.scheme,
+                path = dataSpec.uri.path
+            )
+        ) {
             cachedRemoteDataSource
         } else {
             directLocalDataSource

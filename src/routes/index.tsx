@@ -90,8 +90,13 @@ export const Route = createFileRoute("/")({
       }
       return;
     }
-    // Prefetch SWR-cached slim homepage payload during SSR for instant first paint
-    await context.queryClient.ensureQueryData(homepageCatalogQuery()).catch(() => null);
+    // Prefetch SWR-cached slim homepage payload during SSR for instant first paint,
+    // bounded with a short deadline in dev so cold startup health checks never time out.
+    const ssrPrefetchBudgetMs = import.meta.env.DEV ? 1500 : 4000;
+    await Promise.race([
+      context.queryClient.ensureQueryData(homepageCatalogQuery()).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), ssrPrefetchBudgetMs)),
+    ]);
   },
   head: () => ({
     meta: [

@@ -54,6 +54,12 @@ enum class CatalogueCategory(
     val shortLabel: String,
     val subtitle: String
 ) {
+    ALL(
+        apiValue = "all",
+        title = "All Categories",
+        shortLabel = "All",
+        subtitle = "All movies & series — SoftWatch Translated, YoCinema Originals & Nollywood"
+    ),
     TRANSLATED(
         apiValue = "translated",
         title = "Translated Movies",
@@ -64,18 +70,19 @@ enum class CatalogueCategory(
         apiValue = "non_translated",
         title = "Non-Translated Movies",
         shortLabel = "Non-Translated",
-        subtitle = "Original-language international movies, TV series & Nollywood"
+        subtitle = "Original-language international movies, TV series & Anime"
     ),
-    ALL(
-        apiValue = "all",
-        title = "All Categories",
-        shortLabel = "All",
-        subtitle = "Browse all available movies, series & genres"
+    NIGERIA(
+        apiValue = "nigeria",
+        title = "Nigerian / Nollywood",
+        shortLabel = "Nollywood",
+        subtitle = "Nigerian cinema & Nollywood movies and TV series"
     );
 
     fun quickToggleTarget(): CatalogueCategory = when (this) {
         TRANSLATED -> NON_TRANSLATED
         NON_TRANSLATED -> TRANSLATED
+        NIGERIA -> ALL
         ALL -> TRANSLATED
     }
 
@@ -84,13 +91,15 @@ enum class CatalogueCategory(
             val clean = value?.trim()?.lowercase().orEmpty()
             return entries.firstOrNull {
                 it.apiValue == clean || it.name.equals(clean, ignoreCase = true)
-            } ?: TRANSLATED
+            } ?: ALL
         }
 
         fun fromServerPreference(value: String?): CatalogueCategory? {
             return when (value?.trim()?.lowercase()) {
+                "all" -> ALL
                 "translated" -> TRANSLATED
                 "non_translated" -> NON_TRANSLATED
+                "nigeria", "nollywood" -> NIGERIA
                 else -> null
             }
         }
@@ -105,7 +114,7 @@ data class UserPreferences(
     val downloadLocationMode: DownloadLocationMode = DownloadLocationMode.DOWNLOADS_PUBLIC,
     val customDownloadFolderUri: String? = null,
     val customDownloadFolderLabel: String? = null,
-    val selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
+    val selectedCatalogue: CatalogueCategory = CatalogueCategory.ALL,
     val hasSeenCategoryPrompt: Boolean = false
 ) {
     val activeDownloadLocationLabel: String

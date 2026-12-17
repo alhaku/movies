@@ -114,6 +114,9 @@ export default defineConfig(({ command }) => {
       port: 3000,
       allowedHosts: true,
       hmr: false,
+      watch: {
+        ignored: ["**/android/**", "**/docs/**", "**/drizzle/**"],
+      },
     },
   };
 });

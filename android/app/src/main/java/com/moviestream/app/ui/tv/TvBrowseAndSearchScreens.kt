@@ -376,7 +376,7 @@ fun TvSearchScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = ::updateQuery,
-                placeholder = { Text("Movie, series, genre, VJ…", color = MsTextSecondary) },
+                placeholder = { Text("Search all movies, series, VJ, Nollywood…", color = MsTextSecondary) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MsRed) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

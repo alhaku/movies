@@ -38,6 +38,9 @@ class ModelsDeserializationTest {
                   "vj_name": "VJ Junior",
                   "poster_url": "https://cdn.example.com/poster.jpg",
                   "backdrop_url": "https://cdn.example.com/backdrop.jpg",
+                  "stills_url": "https://cdn.example.com/stills.jpg",
+                  "yocinema_id": "yc-101",
+                  "created_at": "2026-12-01T00:00:00Z",
                   "is_featured": true,
                   "view_count": 420
                 }
@@ -60,6 +63,8 @@ class ModelsDeserializationTest {
                 { "year": 1999, "movieCount": 1, "seriesCount": 0, "totalCount": 1 }
               ],
               "totalMovies": 1,
+              "page": 2,
+              "limit": 40,
               "hasMoreMovies": false
             }
         """.trimIndent()
@@ -68,7 +73,12 @@ class ModelsDeserializationTest {
         assertEquals(1, catalog.movies.size)
         assertEquals("VJ Junior", catalog.movies[0].vjName)
         assertEquals(1999, catalog.movies[0].releaseYear)
+        assertEquals("https://cdn.example.com/stills.jpg", catalog.movies[0].stillsUrl)
+        assertEquals("yc-101", catalog.movies[0].yocinemaId)
+        assertEquals("2026-12-01T00:00:00Z", catalog.movies[0].createdAt)
         assertTrue(catalog.movies[0].isFeatured)
+        assertEquals(2, catalog.page)
+        assertEquals(40, catalog.limit)
         assertEquals(1, catalog.vjs.size)
         assertEquals("VJ Junior", catalog.vjs[0].name)
         assertEquals(1, catalog.years.size)
@@ -85,6 +95,7 @@ class ModelsDeserializationTest {
               "ok": true,
               "url": "https://stream.example.com/video.m3u8",
               "fallbackUrl": "/api/public/media-proxy?id=123",
+              "fallbackUrls": ["https://mirror1.example.com/video.mp4", "/api/yocinema/play?ticket=abc"],
               "previewRemaining": 120
             }
         """.trimIndent()
@@ -92,6 +103,10 @@ class ModelsDeserializationTest {
         assertTrue(allowed.ok)
         assertEquals(120, allowed.previewRemaining)
         assertEquals("/api/public/media-proxy?id=123", allowed.fallbackUrl)
+        assertEquals(
+            listOf("https://mirror1.example.com/video.mp4", "/api/yocinema/play?ticket=abc"),
+            allowed.fallbackUrls
+        )
 
         val blockedJson = """
             {
