@@ -23,7 +23,6 @@ import { WhatsAppCommunityPopup } from "@/components/ms/WhatsAppCommunityPopup";
 import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
-import { isCatalogueSelectionExemptPath } from "@/lib/content-preference";
 import {
   applyAdminAdShieldConfig,
   incrementAdShieldBlockedCount,
@@ -321,27 +320,6 @@ function isClientMaintenanceExemptPath(pathname: string): boolean {
   );
 }
 
-function CataloguePreferenceGuard({ pathname }: { pathname: string }) {
-  const router = useRouter();
-  const { user, loading, contentPreference, contentPreferenceLoading } = useAuth();
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (typeof process !== "undefined" && process.env["VITEST"]) return;
-    if (loading || !user || contentPreferenceLoading) return;
-    if (contentPreference !== null) return;
-    if (isCatalogueSelectionExemptPath(pathname)) return;
-    const currentHref = `${window.location.pathname}${window.location.search}`;
-    void router.navigate({
-      to: "/choose-catalogue",
-      search: currentHref && currentHref !== "/" ? { redirect: currentHref } : {},
-      replace: true,
-    });
-  }, [user, loading, contentPreference, contentPreferenceLoading, pathname, router]);
-
-  return null;
-}
-
 function MaintenanceWatcher({ pathname }: { pathname: string }) {
   const router = useRouter();
   const { loading, isAdmin, isAdminLoading } = useAuth();
@@ -550,7 +528,6 @@ function RootComponent() {
           <SiteAdBlockerHost />
           <NavigationProgressBar />
           <MaintenanceWatcher pathname={pathname} />
-          <CataloguePreferenceGuard pathname={pathname} />
           {!bare && <SiteHeader />}
           <main className="min-h-screen w-full overflow-x-clip">
             {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}

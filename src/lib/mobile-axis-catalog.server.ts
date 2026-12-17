@@ -17,6 +17,7 @@ import {
   type AxisSubject,
   type AxisTitleDetails,
 } from "./yocinema-axis.server";
+import { resolveCachedCloudflareImageUrl } from "./cloudflare-images.server";
 import { resolveMobileAssetUrl } from "./mobile-auth.server";
 import { slugifyCatalogLabel, type Movie } from "./catalog";
 
@@ -144,8 +145,12 @@ function mapAxisSubjectToMobileMovie(
 ): Movie {
   const slug = toAxisMobileMovieSlug(item.detailPath);
   const genres = splitGenres(item.genre);
-  const poster = resolveMobileAssetUrl(item.cover || "", request);
-  const backdrop = resolveMobileAssetUrl(item.bannerImage || item.cover || "", request);
+  const poster = resolveCachedCloudflareImageUrl(item.cover || "", request, "poster");
+  const backdrop = resolveCachedCloudflareImageUrl(
+    item.bannerImage || item.cover || "",
+    request,
+    "banner",
+  );
   return {
     id: slug,
     slug,
@@ -183,8 +188,12 @@ function mapAxisSubjectToMobileSeries(
   isFeatured = false,
 ): Record<string, unknown> {
   const slug = toAxisMobileSeriesSlug(item.detailPath);
-  const poster = resolveMobileAssetUrl(item.cover || "", request);
-  const backdrop = resolveMobileAssetUrl(item.bannerImage || item.cover || "", request);
+  const poster = resolveCachedCloudflareImageUrl(item.cover || "", request, "poster");
+  const backdrop = resolveCachedCloudflareImageUrl(
+    item.bannerImage || item.cover || "",
+    request,
+    "banner",
+  );
   return {
     id: slug,
     slug,
@@ -224,8 +233,12 @@ function mapAxisDetailsToMobileMovie(
 ): Movie & { dubs?: Array<{ lanName: string; lanCode: string; detailPath: string; slug: string }> } {
   const slug = toAxisMobileMovieSlug(details.detailPath);
   const genres = splitGenres(details.genre);
-  const poster = resolveMobileAssetUrl(details.cover || "", request);
-  const backdrop = resolveMobileAssetUrl(details.trailer?.cover || details.cover || "", request);
+  const poster = resolveCachedCloudflareImageUrl(details.cover || "", request, "poster_lg");
+  const backdrop = resolveCachedCloudflareImageUrl(
+    details.trailer?.cover || details.cover || "",
+    request,
+    "banner",
+  );
   const isNigerian = (details.country || "").trim().toLowerCase() === "nigeria";
   const dubs = mapAudioDubsForMobile(details, false);
   return {
@@ -291,8 +304,17 @@ export async function loadAxisMobileSeriesDetail(
       })),
     ]);
 
-    const poster = resolveMobileAssetUrl(details.cover || "", request);
-    const backdrop = resolveMobileAssetUrl(details.trailer?.cover || details.cover || "", request);
+    const poster = resolveCachedCloudflareImageUrl(details.cover || "", request, "poster_lg");
+    const backdrop = resolveCachedCloudflareImageUrl(
+      details.trailer?.cover || details.cover || "",
+      request,
+      "banner",
+    );
+    const episodeThumb = resolveCachedCloudflareImageUrl(
+      details.trailer?.cover || details.cover || "",
+      request,
+      "thumbnail",
+    );
     const episodes: Array<Record<string, unknown>> = [];
     for (const s of seasonsRes.seasons) {
       const maxEp = Math.min(Math.max(1, s.maxEp), 60);
@@ -305,7 +327,7 @@ export async function loadAxisMobileSeriesDetail(
           title: `Episode ${epNum}`,
           description: "",
           duration_minutes: 0,
-          thumbnail_url: backdrop,
+          thumbnail_url: episodeThumb,
         });
       }
     }

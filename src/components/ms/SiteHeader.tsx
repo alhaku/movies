@@ -112,14 +112,14 @@ export function SiteHeader() {
     return TRANSLATED_NAV;
   }, [user, contentPreference]);
 
-  const activeProviderMeta =
-    user && contentPreference ? CATALOGUE_PROVIDERS[contentPreference] : null;
-  const targetPreference: ContentPreference | null =
-    user && contentPreference
-      ? contentPreference === "translated"
-        ? "non_translated"
-        : "translated"
-      : null;
+  const effectivePreference: ContentPreference =
+    contentPreference === "non_translated" ? "non_translated" : "translated";
+  const activeProviderMeta = user ? CATALOGUE_PROVIDERS[effectivePreference] : null;
+  const targetPreference: ContentPreference | null = user
+    ? effectivePreference === "translated"
+      ? "non_translated"
+      : "translated"
+    : null;
 
   async function handleQuickSwitchCatalogue() {
     if (!targetPreference || switchingCatalogue) return;
@@ -268,7 +268,7 @@ export function SiteHeader() {
                   </div>
                   {activeProviderMeta && (
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-primary">
-                      {contentPreference === "translated" ? (
+                      {effectivePreference === "translated" ? (
                         <Languages className="size-3 shrink-0" />
                       ) : (
                         <Globe2 className="size-3 shrink-0" />
@@ -338,7 +338,7 @@ export function SiteHeader() {
                 )}
                 {activeProviderMeta && (
                   <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
-                    {contentPreference === "translated" ? (
+                    {effectivePreference === "translated" ? (
                       <Languages className="size-3 shrink-0" />
                     ) : (
                       <Globe2 className="size-3 shrink-0" />

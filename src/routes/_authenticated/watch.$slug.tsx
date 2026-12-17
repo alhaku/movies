@@ -35,15 +35,11 @@ import {
   type PlaybackSourceId,
 } from "@/components/ms/PlaybackSourceSelector";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
-import { useAuth } from "@/hooks/use-auth";
 import { useMiniPlayer } from "@/hooks/use-mini-player";
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
   loader: ({ context, params }) => {
-    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
-    if (prefEntries.some(([, val]) => val === "non_translated")) return;
     preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(movieQuery(params.slug)).catch(() => null);
     const cachedMovie = getMoviePreview(params.slug);
@@ -64,16 +60,8 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
       .catch(() => null);
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
-  component: WatchMovieGuard,
+  component: WatchMovie,
 });
-
-function WatchMovieGuard() {
-  const { user, contentPreference } = useAuth();
-  if (user && contentPreference === "non_translated") {
-    return <ProviderRestrictedNotice required="translated" />;
-  }
-  return <WatchMovie />;
-}
 
 function WatchMovie() {
   const { slug } = Route.useParams();

@@ -2,6 +2,7 @@ import "./lib/error-capture";
 
 import { HIDE_ALL_PUBLIC_CATALOG } from "./lib/catalog";
 import { isCdnEligiblePath } from "./lib/cdn";
+import { hydrateCloudflareImagesBinding } from "./lib/cloudflare-images.server";
 import {
   assertNoClientSecretLeak,
   ensureLocalEnvLoaded,
@@ -224,7 +225,12 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
     headers.set("CDN-Cache-Control", "public, max-age=31536000, immutable");
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Timing-Allow-Origin", "*");
-  } else if (path.startsWith("/images/") || PUBLIC_STATIC_EXT_RE.test(path) || path === "/robots.txt") {
+  } else if (
+    path.startsWith("/cdn-cgi/image/") ||
+    path.startsWith("/images/") ||
+    PUBLIC_STATIC_EXT_RE.test(path) ||
+    path === "/robots.txt"
+  ) {
     headers.set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
     headers.set("CDN-Cache-Control", "public, max-age=2592000, stale-while-revalidate=86400");
     if (path !== "/robots.txt") {
@@ -406,6 +412,7 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureLocalEnvLoaded();
     hydrateRuntimeEnv(env);
+    hydrateCloudflareImagesBinding(env);
     if (!runtimeEnvChecked) {
       assertNoClientSecretLeak();
       runtimeEnvChecked = true;

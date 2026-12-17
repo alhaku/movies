@@ -61,13 +61,19 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
         onCreate(db)
     }
 
-    fun saveCatalog(catalog: CatalogResponse) {
+    private fun catalogCacheKey(catalogue: String): String {
+        val normalized = catalogue.trim().lowercase().ifBlank { "translated" }
+        return "${KEY_CATALOG}_$normalized"
+    }
+
+    fun saveCatalog(catalog: CatalogResponse, catalogue: String = "translated") {
         val db = writableDatabase
         val now = System.currentTimeMillis()
+        val cacheKey = catalogCacheKey(catalogue)
         db.beginTransaction()
         try {
             val kv = ContentValues().apply {
-                put("cache_key", KEY_CATALOG)
+                put("cache_key", cacheKey)
                 put("payload", gson.toJson(catalog))
                 put("updated_at", now)
             }
@@ -85,13 +91,13 @@ class MovieStreamLocalDb(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun loadCachedCatalog(): CatalogResponse? {
-        val raw = readKv(KEY_CATALOG)?.first ?: return null
+    fun loadCachedCatalog(catalogue: String = "translated"): CatalogResponse? {
+        val raw = readKv(catalogCacheKey(catalogue))?.first ?: return null
         return runCatching { gson.fromJson(raw, CatalogResponse::class.java) }.getOrNull()
     }
 
-    fun isCatalogFresh(maxAgeMs: Long): Boolean {
-        val updatedAt = readKv(KEY_CATALOG)?.second ?: return false
+    fun isCatalogFresh(maxAgeMs: Long, catalogue: String = "translated"): Boolean {
+        val updatedAt = readKv(catalogCacheKey(catalogue))?.second ?: return false
         return (System.currentTimeMillis() - updatedAt) in 0..maxAgeMs
     }
 

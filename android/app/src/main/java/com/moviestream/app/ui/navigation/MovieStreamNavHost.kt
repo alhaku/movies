@@ -23,7 +23,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.moviestream.app.data.local.CatalogueCategory
 import com.moviestream.app.ui.components.BottomTab
+import com.moviestream.app.ui.components.CategorySwitcherDialog
 import com.moviestream.app.ui.components.MovieStreamBottomBar
 import com.moviestream.app.ui.components.WelcomePromoDialog
 import com.moviestream.app.ui.screens.AuthScreen
@@ -115,6 +117,21 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     val isRedeemingPromo by remember(viewModel) {
         viewModel.uiState.map { it.isRedeemingPromo }.distinctUntilChanged()
     }.collectAsState(initial = false)
+    val selectedCatalogue by remember(viewModel) {
+        viewModel.uiState.map { it.selectedCatalogue }.distinctUntilChanged()
+    }.collectAsState(initial = CatalogueCategory.TRANSLATED)
+    val showCategorySwitcher by remember(viewModel) {
+        viewModel.uiState.map { it.showCategorySwitcher }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val isCategorySignInPrompt by remember(viewModel) {
+        viewModel.uiState.map { it.isCategorySignInPrompt }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val availableGenres by remember(viewModel) {
+        viewModel.uiState.map { it.catalog.genres }.distinctUntilChanged()
+    }.collectAsState(initial = emptyList())
+    val selectedMovieGenre by remember(viewModel) {
+        viewModel.uiState.map { it.selectedMovieGenre }.distinctUntilChanged()
+    }.collectAsState(initial = null)
 
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage ?: return@LaunchedEffect
@@ -168,6 +185,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                 TvNavigationRail(
                     currentRoute = currentRoute,
                     isPremium = isPremium,
+                    selectedCatalogue = selectedCatalogue,
+                    onSwitchCategory = { viewModel.openCategorySwitcher() },
                     onSelect = { dest ->
                         if (dest.route != currentRoute) {
                             navController.navigate(dest.route) {
@@ -274,7 +293,8 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                                     navController.navigate(
                                         Routes.player(cid, isEp, h.title, h.progressSeconds)
                                     )
-                                }
+                                },
+                                onOpenCategorySwitcher = { viewModel.openCategorySwitcher() }
                             )
                         }
                     }
@@ -503,8 +523,34 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
         }
     }
 
+    // Language / Category Switcher dialog (Android TV D-pad + Mobile touch)
+    if (showCategorySwitcher &&
+        currentRoute != Routes.SPLASH &&
+        currentRoute != Routes.AUTH &&
+        currentRoute != Routes.PLAYER
+    ) {
+        CategorySwitcherDialog(
+            selectedCategory = selectedCatalogue,
+            availableGenres = availableGenres,
+            selectedGenreSlug = selectedMovieGenre,
+            isSignInPrompt = isCategorySignInPrompt,
+            onSelectCategory = { category ->
+                viewModel.selectCatalogueCategory(category)
+            },
+            onSelectGenre = { genreSlug ->
+                viewModel.dismissCategorySwitcher()
+                viewModel.clearMovieFilters()
+                viewModel.selectMovieGenre(genreSlug)
+                navController.navigate(Routes.MOVIES) {
+                    launchSingleTop = true
+                }
+            },
+            onDismiss = { viewModel.dismissCategorySwitcher() }
+        )
+    }
+
     // One-time Welcome Promo Code popup after registration (manual entry only)
-    if (shouldShowWelcomePromo && currentRoute == Routes.HOME) {
+    if (shouldShowWelcomePromo && currentRoute == Routes.HOME && !showCategorySwitcher) {
         var promoError by remember { mutableStateOf<String?>(null) }
         WelcomePromoDialog(
             isSubmitting = isRedeemingPromo,

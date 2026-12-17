@@ -1,19 +1,18 @@
-// Server-only Dual API Catalogue preference persistence & strict backend provider access control.
-// Enforces:
-//   - Translated Movies ("translated") => SoftWatch (https://softwatch.ai.studio) ONLY
-//   - Non-Translated Movies ("non_translated") => YOCINEMA (https://axis.yocinema.dpdns.org) ONLY
+// Server-only Dual API Catalogue preference persistence & optional preference lookup.
+// Users may freely browse, search, stream, and download from both:
+//   - Translated Movies ("translated")
+//   - Non-Translated Movies ("non_translated")
+// at any time. `content_preference` stores the user's preferred default view/home feed.
 // Never import this module into browser bundles.
 
 import { getRequest } from "@tanstack/react-start/server";
 import {
-  CATALOGUE_PROVIDERS,
   isValidContentPreference,
   parseContentPreference,
   type ContentPreference,
 } from "./content-preference";
 import { executeDatabaseSql, getResolvedDatabaseUrl } from "./db.server";
 import { resolveMobileBearerUser } from "./mobile-auth.server";
-import { logSecurityEvent } from "./security-log.server";
 
 export const CONTENT_PREFERENCE_BOOTSTRAP_SQL = `
 ALTER TABLE public.profiles
@@ -255,52 +254,25 @@ export async function setUserContentPreference(
 }
 
 /**
- * Validates that the given authenticated user's saved `content_preference` matches `requiredProvider`.
- * Throws `ProviderAccessDeniedError` (HTTP 403) on mismatch — never silently falls back to the other provider.
+ * Resolves the user's saved `content_preference` without blocking cross-category access.
+ * Users may freely browse, search, stream, and download full data from both Translated
+ * and Non-Translated catalogues at any time regardless of their saved default preference.
  */
 export async function assertProviderAccessForUserId(
   userId: string,
   requiredProvider: ContentPreference,
-  options?: {
+  _options?: {
     requireChosen?: boolean;
     request?: Request | null;
     contextLabel?: string;
   },
 ): Promise<ContentPreference | null> {
-  const saved = await getUserContentPreference(userId);
-  const targetMeta = CATALOGUE_PROVIDERS[requiredProvider];
-
-  if (saved === null) {
-    if (options?.requireChosen) {
-      throw new ProviderAccessDeniedError({
-        code: "CATALOGUE_SELECTION_REQUIRED",
-        requiredProvider,
-        currentPreference: null,
-        message: "Please select Translated Movies or Non-Translated Movies before streaming.",
-      });
-    }
-    return null;
+  try {
+    const saved = await getUserContentPreference(userId);
+    return saved ?? requiredProvider;
+  } catch {
+    return requiredProvider;
   }
-
-  if (saved !== requiredProvider) {
-    const activeMeta = CATALOGUE_PROVIDERS[saved];
-    logSecurityEvent({
-      event: "auth.unauthorized",
-      severity: "info",
-      ...(options?.request ? { request: options.request } : {}),
-      userId,
-      statusCode: 403,
-      reason: `Cross-provider access blocked: user=${saved} requested=${requiredProvider} (${options?.contextLabel ?? "catalogue"})`,
-    });
-    throw new ProviderAccessDeniedError({
-      code: "PROVIDER_MISMATCH",
-      requiredProvider,
-      currentPreference: saved,
-      message: `Your account is currently set to ${activeMeta.title}. Switch to ${targetMeta.title} in Settings to access this content.`,
-    });
-  }
-
-  return saved;
 }
 
 /**

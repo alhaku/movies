@@ -603,7 +603,8 @@ fun AuthScreen(
                                     viewModel.swapBlockedDeviceAndRetryLogin(
                                         deviceRecordId = dev.id,
                                         identifier = identifier,
-                                        password = password
+                                        password = password,
+                                        preferredCategory = preferredCategory
                                     ) { swapRes ->
                                         swapRes.onSuccess { onAuthSuccess() }
                                             .onFailure { err -> errorMessage = err.message }

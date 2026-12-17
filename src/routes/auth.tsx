@@ -28,8 +28,6 @@ import { normalizeReferralCode } from "@/lib/referral-rules";
 import { claimReferralAtSignupFn, validateReferralCodeFn } from "@/lib/referrals.functions";
 import { registerOrVerifyDeviceFn, removeMyDeviceFn } from "@/lib/devices.functions";
 import { markPromoOnboardingPendingFn } from "@/lib/promo.functions";
-import { getMyContentPreferenceFn } from "@/lib/content-preference.functions";
-import { isNonTranslatedOnlyPath, isTranslatedOnlyPath } from "@/lib/content-preference";
 import type { PublicDeviceItem } from "@/lib/devices.server";
 import {
   getOrCreateWebDeviceId,
@@ -164,7 +162,6 @@ function AuthPage() {
   const registerDeviceFn = useServerFn(registerOrVerifyDeviceFn);
   const removeDeviceFn = useServerFn(removeMyDeviceFn);
   const markPromoPendingFn = useServerFn(markPromoOnboardingPendingFn);
-  const getPrefFn = useServerFn(getMyContentPreferenceFn);
 
   // Preserve intended movie/destination across URL search params and sessionStorage
   const dest = sanitizeAuthRedirect(search.redirect) ?? storedIntent?.redirect ?? "/";
@@ -284,35 +281,6 @@ function AuthPage() {
         // Proceed with standard navigation if status check fails transiently
       }
 
-      // Check saved catalogue preference immediately after authentication.
-      // First-time users (no saved preference) must pick between Translated (SoftWatch)
-      // and Non-Translated (YOCINEMA) before browsing.
-      const isAdminTarget = safeTarget === "/admin" || safeTarget.startsWith("/admin/");
-      if (!isAdminTarget) {
-        try {
-          const prefRes = await withAuthTimeout(getPrefFn(), 4000, null);
-          const pref = prefRes?.preference ?? null;
-          if (pref === null) {
-            await router.navigate({
-              to: "/choose-catalogue",
-              search: safeTarget && safeTarget !== "/" ? { redirect: safeTarget } : {},
-              replace: true,
-            });
-            return;
-          }
-          // Ensure post-login redirect never lands a user on the opposite provider's page
-          const targetPath = safeTarget.split("?")[0] ?? "/";
-          if (
-            (pref === "translated" && isNonTranslatedOnlyPath(targetPath)) ||
-            (pref === "non_translated" && isTranslatedOnlyPath(targetPath))
-          ) {
-            safeTarget = "/";
-          }
-        } catch {
-          // CataloguePreferenceGuard in __root.tsx will enforce selection if this transient check fails
-        }
-      }
-
       try {
         await router.navigate({ href: safeTarget, replace: true });
       } catch {
@@ -320,7 +288,7 @@ function AuthPage() {
         await router.navigate({ to: "/", replace: true });
       }
     },
-    [router, getPrefFn],
+    [router],
   );
 
   // Only auto-redirect when the user holds a genuinely valid, unexpired session (prevents loops)

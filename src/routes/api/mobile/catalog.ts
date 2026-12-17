@@ -17,6 +17,10 @@ import {
   normaliseMovie,
   type Movie,
 } from "@/lib/catalog";
+import {
+  getCloudflareImageCacheVariantKey,
+  resolveCachedCloudflareImageUrl,
+} from "@/lib/cloudflare-images.server";
 import { getBunnyCdnOriginServer } from "@/lib/env.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import {
@@ -123,12 +127,17 @@ export const Route = createFileRoute("/api/mobile/catalog")({
         }
 
         const assetOrigin = getMobileRequestOrigin(request);
+        const cfImageKey = getCloudflareImageCacheVariantKey(request);
 
         const withMobileMovieAssets = (m: Movie): Movie => ({
           ...m,
-          poster_url: resolveMobileAssetUrl(m.poster_url, request),
-          backdrop_url: resolveMobileAssetUrl(m.backdrop_url || m.poster_url, request),
-          stills_url: resolveMobileAssetUrl(m.stills_url, request),
+          poster_url: resolveCachedCloudflareImageUrl(m.poster_url, request, "poster"),
+          backdrop_url: resolveCachedCloudflareImageUrl(
+            m.backdrop_url || m.poster_url,
+            request,
+            "banner",
+          ),
+          stills_url: resolveCachedCloudflareImageUrl(m.stills_url, request, "thumbnail"),
           trailer_url: resolveMobileAssetUrl(m.trailer_url, request),
         });
 
@@ -146,9 +155,10 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             )
             .map((ep) => ({
               ...ep,
-              thumbnail_url: resolveMobileAssetUrl(
+              thumbnail_url: resolveCachedCloudflareImageUrl(
                 String(ep["thumbnail_url"] ?? row["backdrop_url"] ?? row["poster_url"] ?? ""),
                 request,
+                "thumbnail",
               ),
             }));
           return {
@@ -156,10 +166,15 @@ export const Route = createFileRoute("/api/mobile/catalog")({
             vj_name: String(row["vj_name"] ?? ""),
             episode_count: episodes.length,
             rating: Number(row["rating"] ?? 0),
-            poster_url: resolveMobileAssetUrl(String(row["poster_url"] ?? ""), request),
-            backdrop_url: resolveMobileAssetUrl(
+            poster_url: resolveCachedCloudflareImageUrl(
+              String(row["poster_url"] ?? ""),
+              request,
+              "poster",
+            ),
+            backdrop_url: resolveCachedCloudflareImageUrl(
               String(row["backdrop_url"] ?? row["poster_url"] ?? ""),
               request,
+              "banner",
             ),
             trailer_url: resolveMobileAssetUrl(String(row["trailer_url"] ?? ""), request),
             episodes,
@@ -327,7 +342,7 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           }
           const axisFeedMode = isNigeriaAxisRequest ? "nigeria" : "non-translated";
           const axisPayload = await catalogCache.getOrLoad(
-            `mobile:axis:resp:v2:${axisFeedMode}:${assetOrigin}:${JSON.stringify([type, q, genreSlug, yearFilter, sort, page, limit])}`,
+            `mobile:axis:resp:v3:${axisFeedMode}:${assetOrigin}:${cfImageKey}:${JSON.stringify([type, q, genreSlug, yearFilter, sort, page, limit])}`,
             async () => {
               const [{ loadAxisMobileCatalog }, { supabaseAdmin }] = await Promise.all([
                 import("@/lib/mobile-axis-catalog.server"),
@@ -361,9 +376,9 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           return buildCachedCatalogResponse(axisPayload, request, maxAge, sMaxAge, 300);
         }
 
-        // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN origin
+        // Cache pre-filtered, paginated response per normalized query key + connected asset origin + CDN/CF image config
         const cdnOriginKey = getBunnyCdnOriginServer() ?? "origin";
-        const responseCacheKey = `mobile:resp:v6:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${JSON.stringify([
+        const responseCacheKey = `mobile:resp:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${assetOrigin}:${cdnOriginKey}:${cfImageKey}:${JSON.stringify([
           type,
           catalogue,
           q,

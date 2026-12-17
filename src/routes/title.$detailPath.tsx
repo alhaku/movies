@@ -26,9 +26,7 @@ import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 import { fetchAxisTitleDetailsFn } from "@/lib/yocinema-axis.functions";
 import { preconnectKnownAxisCdn, warmAxisStream } from "@/lib/stream-warm";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
-import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/title/$detailPath")({
@@ -40,16 +38,8 @@ export const Route = createFileRoute("/title/$detailPath")({
   head: () => ({
     meta: [{ title: "Watch on MovieStream" }],
   }),
-  component: AxisTitleDetailGuard,
+  component: AxisTitleDetailPage,
 });
-
-function AxisTitleDetailGuard() {
-  const { user, contentPreference } = useAuth();
-  if (user && contentPreference === "translated") {
-    return <ProviderRestrictedNotice required="non_translated" />;
-  }
-  return <AxisTitleDetailPage />;
-}
 
 function AxisTitleDetailPage() {
   const { detailPath } = Route.useParams();

@@ -26,8 +26,6 @@ import {
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
-import { useAuth } from "@/hooks/use-auth";
 import { useMiniPlayer } from "@/hooks/use-mini-player";
 
 type WatchTitleSearch = {
@@ -64,8 +62,6 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
     episode: search.type === "tv" ? search.episode ?? 1 : undefined,
   }),
   loader: ({ context, params, deps }) => {
-    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
-    if (prefEntries.some(([, val]) => val === "translated")) return;
     preconnectKnownAxisCdn();
     void context.queryClient
       .prefetchQuery({
@@ -87,16 +83,8 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
   head: () => ({
     meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }],
   }),
-  component: WatchAxisTitleGuard,
+  component: WatchAxisTitlePage,
 });
-
-function WatchAxisTitleGuard() {
-  const { user, contentPreference } = useAuth();
-  if (user && contentPreference === "translated") {
-    return <ProviderRestrictedNotice required="non_translated" />;
-  }
-  return <WatchAxisTitlePage />;
-}
 
 function buildDownloadFilename(
   title: string,

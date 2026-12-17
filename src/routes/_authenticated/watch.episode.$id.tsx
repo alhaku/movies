@@ -34,9 +34,7 @@ import {
   type PlaybackSourceId,
 } from "@/components/ms/PlaybackSourceSelector";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { useSaveProgress } from "@/hooks/use-progress";
-import { useAuth } from "@/hooks/use-auth";
 import { useMiniPlayer } from "@/hooks/use-mini-player";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
 
@@ -51,8 +49,6 @@ const episodeDetailQuery = (id: string) =>
 
 export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
   loader: ({ context, params }) => {
-    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
-    if (prefEntries.some(([, val]) => val === "non_translated")) return;
     preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(episodeDetailQuery(params.id)).catch(() => null);
     void context.queryClient
@@ -65,16 +61,8 @@ export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
       .catch(() => null);
   },
   head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
-  component: WatchEpisodeGuard,
+  component: WatchEpisode,
 });
-
-function WatchEpisodeGuard() {
-  const { user, contentPreference } = useAuth();
-  if (user && contentPreference === "non_translated") {
-    return <ProviderRestrictedNotice required="translated" />;
-  }
-  return <WatchEpisode />;
-}
 
 function WatchEpisode() {
   const { id } = Route.useParams();

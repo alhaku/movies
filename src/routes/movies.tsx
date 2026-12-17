@@ -1,8 +1,6 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { createFileRoute } from "@tanstack/react-router";
 import { MovieBrowser, type BrowseFilters } from "@/components/ms/MovieBrowser";
-import { PageHeader, Spinner } from "@/components/ms/PageHeader";
-import { useAuth } from "@/hooks/use-auth";
+import { PageHeader } from "@/components/ms/PageHeader";
 import { fetchCatalogSearch } from "@/lib/catalog.functions";
 import { clean, parseBrowseSearch } from "@/lib/search-params";
 
@@ -11,8 +9,6 @@ export const Route = createFileRoute("/movies")({
   loaderDeps: ({ search }) => search,
   loader: ({ context, deps }) => {
     if (typeof window === "undefined") return;
-    const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
-    if (prefEntries.some(([, val]) => val === "non_translated")) return;
     void context.queryClient
       .prefetchInfiniteQuery({
         queryKey: [
@@ -63,26 +59,6 @@ export const Route = createFileRoute("/movies")({
 function MoviesPage() {
   const filters = Route.useSearch();
   const navigate = Route.useNavigate();
-  const rootNavigate = useNavigate();
-  const { user, contentPreference } = useAuth();
-  const isNonTranslated = Boolean(user && contentPreference === "non_translated");
-
-  useEffect(() => {
-    if (!isNonTranslated) return;
-    void rootNavigate({
-      to: "/originals",
-      search: {
-        view: "browse",
-        type: "movie",
-        ...(filters.q ? { q: filters.q } : {}),
-      },
-      replace: true,
-    });
-  }, [isNonTranslated, filters.q, rootNavigate]);
-
-  if (isNonTranslated) {
-    return <Spinner />;
-  }
 
   return (
     <>

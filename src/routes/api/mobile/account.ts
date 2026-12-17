@@ -2,10 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
 import { FREE_PREVIEW_SECONDS, normaliseUgPhone } from "@/lib/subscription-rules";
+import { resolveCachedCloudflareImageUrl } from "@/lib/cloudflare-images.server";
 import {
   mobileJson,
   mobileOptions,
-  resolveMobileAssetUrl,
   resolveMobileBearerUser,
   verifyMobileDeviceHeader,
 } from "@/lib/mobile-auth.server";
@@ -98,10 +98,15 @@ export const Route = createFileRoute("/api/mobile/account")({
                 ? {
                     ...m,
                     rating: Number(m["rating"] ?? 0),
-                    poster_url: resolveMobileAssetUrl(String(m["poster_url"] ?? ""), request),
-                    backdrop_url: resolveMobileAssetUrl(
+                    poster_url: resolveCachedCloudflareImageUrl(
+                      String(m["poster_url"] ?? ""),
+                      request,
+                      "poster",
+                    ),
+                    backdrop_url: resolveCachedCloudflareImageUrl(
                       String(m["backdrop_url"] ?? m["poster_url"] ?? ""),
                       request,
+                      "banner",
                     ),
                   }
                 : null,
@@ -136,7 +141,7 @@ export const Route = createFileRoute("/api/mobile/account")({
               ? `S${ep["season_number"]} · E${ep["episode_number"]}${ep["title"] ? ` · ${ep["title"]}` : ""}`
               : null,
             slug: m ? String(m["slug"] ?? "") : epSeries ? String(epSeries["slug"] ?? "") : "",
-            poster_url: resolveMobileAssetUrl(
+            poster_url: resolveCachedCloudflareImageUrl(
               String(
                 m?.["poster_url"] ??
                   ep?.["thumbnail_url"] ??
@@ -144,8 +149,9 @@ export const Route = createFileRoute("/api/mobile/account")({
                   "",
               ),
               request,
+              "poster",
             ),
-            backdrop_url: resolveMobileAssetUrl(
+            backdrop_url: resolveCachedCloudflareImageUrl(
               String(
                 m?.["backdrop_url"] ??
                   ep?.["thumbnail_url"] ??
@@ -154,6 +160,7 @@ export const Route = createFileRoute("/api/mobile/account")({
                   "",
               ),
               request,
+              "banner",
             ),
           };
         });
@@ -196,7 +203,7 @@ export const Route = createFileRoute("/api/mobile/account")({
               full_name: profileRes.data?.full_name ?? "",
               phone: profileRes.data?.phone ?? "",
               avatar_url: profileRes.data?.avatar_url
-                ? resolveMobileAssetUrl(profileRes.data.avatar_url, request)
+                ? resolveCachedCloudflareImageUrl(profileRes.data.avatar_url, request, "avatar")
                 : null,
               content_preference: parseContentPreference(
                 (profileRes.data as { content_preference?: unknown } | null)?.content_preference,

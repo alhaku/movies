@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.moviestream.app.BuildConfig
 import com.moviestream.app.data.downloads.DownloadDestination
 import com.moviestream.app.data.downloads.DownloadRepository
+import com.moviestream.app.data.local.CatalogueCategory
 import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.local.UserPreferencesStore
@@ -46,12 +47,22 @@ data class PaymentFlowState(
     val message: String? = null
 )
 
+private data class BootstrapHydration(
+    val activeCatalogue: CatalogueCategory,
+    val hasSession: Boolean,
+    val cachedCatalog: CatalogResponse?,
+    val cachedAccount: AccountResponse?
+)
+
 data class AppUiState(
     val isBooting: Boolean = true,
     val isAuthenticated: Boolean = false,
     val isLoadingCatalog: Boolean = false,
     val isRefreshing: Boolean = false,
     val catalogError: String? = null,
+    val selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
+    val showCategorySwitcher: Boolean = false,
+    val isCategorySignInPrompt: Boolean = false,
     val catalog: CatalogResponse = CatalogResponse(),
     val browseMovies: List<MovieDto> = emptyList(),
     val browseMoviesPage: Int = 1,
@@ -140,7 +151,8 @@ class AppViewModel(
                         downloadLocationMode = prefs.downloadLocationMode,
                         customDownloadFolderUri = prefs.customDownloadFolderUri,
                         customDownloadFolderLabel = prefs.customDownloadFolderLabel,
-                        activeDownloadLocationLabel = prefs.activeDownloadLocationLabel
+                        activeDownloadLocationLabel = prefs.activeDownloadLocationLabel,
+                        selectedCatalogue = prefs.selectedCatalogue
                     )
                 }
             }
@@ -186,19 +198,28 @@ class AppViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isBooting = true) }
 
-            // 1. Parallel off-main-thread local hydration (Keystore + SQLite)
-            val (hasSession, cachedCatalog, cachedAccount) = withContext(Dispatchers.IO) {
+            // 1. Parallel off-main-thread local hydration (Preferences + Keystore + SQLite)
+            val (activeCatalogue, hasSession, cachedCatalog, cachedAccount) = withContext(Dispatchers.IO) {
+                val prefsSnapshot = preferencesStore.getSnapshot()
+                val catalogue = prefsSnapshot.selectedCatalogue
                 coroutineScope {
                     val tokenWarmup = async {
                         tokenStore.warmUp()
                         tokenStore.hasSession()
                     }
-                    val catalogDeferred = async { repository.loadCachedCatalog() }
+                    val catalogDeferred = async {
+                        repository.loadCachedCatalog(catalogue = catalogue.apiValue)
+                    }
                     val loggedInNow = tokenWarmup.await()
                     val accountDeferred = async {
                         if (loggedInNow) repository.loadCachedAccount() else null
                     }
-                    Triple(loggedInNow, catalogDeferred.await(), accountDeferred.await())
+                    BootstrapHydration(
+                        activeCatalogue = catalogue,
+                        hasSession = loggedInNow,
+                        cachedCatalog = catalogDeferred.await(),
+                        cachedAccount = accountDeferred.await()
+                    )
                 }
             }
 
@@ -215,6 +236,7 @@ class AppViewModel(
                         state.selectedSeriesSort == "latest"
                     state.copy(
                         isAuthenticated = hasSession,
+                        selectedCatalogue = activeCatalogue,
                         catalog = cachedCatalog ?: state.catalog,
                         browseMovies = if (cachedCatalog != null && noMovieFilters) cachedCatalog.movies else state.browseMovies,
                         browseSeries = if (cachedCatalog != null && noSeriesFilters) cachedCatalog.series else state.browseSeries,
@@ -236,7 +258,10 @@ class AppViewModel(
 
             val hasCachedCatalog = cachedCatalog != null
             val isCatalogFresh = hasCachedCatalog && withContext(Dispatchers.IO) {
-                repository.isCatalogCacheFresh(maxAgeMs = 120_000L)
+                repository.isCatalogCacheFresh(
+                    maxAgeMs = 120_000L,
+                    catalogue = activeCatalogue.apiValue
+                )
             }
 
             // 2. Display Home (or Auth) immediately without blocking on live network calls!
@@ -244,6 +269,7 @@ class AppViewModel(
                 it.copy(
                     isBooting = false,
                     isAuthenticated = hasSession,
+                    selectedCatalogue = activeCatalogue,
                     isLoadingCatalog = !hasCachedCatalog
                 )
             }
@@ -350,18 +376,116 @@ class AppViewModel(
         }
     }
 
+    fun openCategorySwitcher() {
+        _uiState.update {
+            it.copy(
+                showCategorySwitcher = true,
+                isCategorySignInPrompt = false
+            )
+        }
+    }
+
+    fun dismissCategorySwitcher() {
+        val wasSignInPrompt = _uiState.value.isCategorySignInPrompt
+        _uiState.update {
+            it.copy(
+                showCategorySwitcher = false,
+                isCategorySignInPrompt = false
+            )
+        }
+        if (wasSignInPrompt) {
+            viewModelScope.launch {
+                preferencesStore.markCategoryPromptSeen()
+            }
+        }
+    }
+
+    fun selectCatalogueCategory(category: CatalogueCategory) {
+        val changed = _uiState.value.selectedCatalogue != category
+        _uiState.update {
+            it.copy(
+                selectedCatalogue = category,
+                showCategorySwitcher = false,
+                isCategorySignInPrompt = false,
+                selectedMovieGenre = null,
+                selectedMovieCategory = null,
+                selectedMovieVj = null,
+                selectedMovieYear = null,
+                selectedMovieSort = "latest",
+                selectedSeriesGenre = null,
+                selectedSeriesVj = null,
+                selectedSeriesYear = null,
+                selectedSeriesSort = "latest",
+                searchMovies = emptyList(),
+                searchSeries = emptyList(),
+                catalogError = null
+            )
+        }
+        viewModelScope.launch {
+            preferencesStore.setSelectedCatalogue(category)
+            if (!changed) return@launch
+
+            val cached = repository.loadCachedCatalog(catalogue = category.apiValue)
+            if (cached != null) {
+                _uiState.update { state ->
+                    if (state.selectedCatalogue != category) return@update state
+                    state.copy(
+                        catalog = cached,
+                        browseMovies = cached.movies,
+                        browseMoviesPage = 1,
+                        hasMoreMovies = cached.hasMoreMovies || cached.totalMovies > cached.movies.size,
+                        browseSeries = cached.series,
+                        browseSeriesPage = 1,
+                        hasMoreSeries = cached.hasMoreSeries || cached.totalSeries > cached.series.size,
+                        isLoadingCatalog = false
+                    )
+                }
+            } else {
+                _uiState.update { state ->
+                    if (state.selectedCatalogue != category) return@update state
+                    state.copy(
+                        catalog = state.catalog.copy(
+                            movies = emptyList(),
+                            series = emptyList(),
+                            genreSections = emptyList(),
+                            totalMovies = 0,
+                            totalSeries = 0,
+                            hasMoreMovies = false,
+                            hasMoreSeries = false
+                        ),
+                        browseMovies = emptyList(),
+                        browseMoviesPage = 1,
+                        hasMoreMovies = false,
+                        browseSeries = emptyList(),
+                        browseSeriesPage = 1,
+                        hasMoreSeries = false,
+                        isLoadingCatalog = true
+                    )
+                }
+            }
+            refreshCatalog(forceRefresh = true, silent = cached != null)
+            showMessage("Switched to ${category.title}")
+        }
+    }
+
     fun refreshCatalog(
         query: String? = null,
         forceRefresh: Boolean = false,
         silent: Boolean = false
     ) {
+        val activeCatalogue = _uiState.value.selectedCatalogue
         viewModelScope.launch {
             if (!silent) {
                 _uiState.update { it.copy(isLoadingCatalog = true, catalogError = null) }
             }
-            repository.loadCatalog(query = query, forceRefresh = forceRefresh)
+            repository.loadCatalog(
+                query = query,
+                catalogue = activeCatalogue.apiValue,
+                forceRefresh = forceRefresh
+            )
                 .onSuccess { data ->
                     _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
                         val nextHasMoreMovies = data.hasMoreMovies || data.totalMovies > data.movies.size
                         val nextHasMoreSeries = data.hasMoreSeries || data.totalSeries > data.series.size
                         val noMovieFilters = state.selectedMovieGenre == null &&
@@ -387,6 +511,7 @@ class AppViewModel(
                 }
                 .onFailure { err ->
                     _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
                         state.copy(
                             isLoadingCatalog = false,
                             catalogError = if (state.catalog.movies.isEmpty()) {
@@ -465,6 +590,7 @@ class AppViewModel(
                 isLoadingMoreMovies = true
             )
         }
+        val activeCatalogue = _uiState.value.selectedCatalogue
         viewModelScope.launch {
             repository.loadMoviesPage(
                 page = 1,
@@ -473,11 +599,13 @@ class AppViewModel(
                 category = category,
                 vj = vj,
                 year = year,
-                sort = sort
+                sort = sort,
+                catalogue = activeCatalogue.apiValue
             )
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedMovieGenre != genre ||
+                        if (state.selectedCatalogue != activeCatalogue ||
+                            state.selectedMovieGenre != genre ||
                             state.selectedMovieCategory != category ||
                             state.selectedMovieVj != vj ||
                             state.selectedMovieYear != year ||
@@ -494,7 +622,10 @@ class AppViewModel(
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(isLoadingMoreMovies = false, hasMoreMovies = false) }
+                    _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
+                        state.copy(isLoadingMoreMovies = false, hasMoreMovies = false)
+                    }
                 }
         }
     }
@@ -536,6 +667,7 @@ class AppViewModel(
     fun loadMoreMovies() {
         val snapshot = _uiState.value
         if (snapshot.isLoadingMoreMovies || !snapshot.hasMoreMovies) return
+        val activeCatalogue = snapshot.selectedCatalogue
         val nextPage = snapshot.browseMoviesPage + 1
         val genre = snapshot.selectedMovieGenre
         val category = snapshot.selectedMovieCategory
@@ -552,11 +684,13 @@ class AppViewModel(
                 category = category,
                 vj = vj,
                 year = year,
-                sort = sort
+                sort = sort,
+                catalogue = activeCatalogue.apiValue
             )
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedMovieGenre != genre ||
+                        if (state.selectedCatalogue != activeCatalogue ||
+                            state.selectedMovieGenre != genre ||
                             state.selectedMovieCategory != category ||
                             state.selectedMovieVj != vj ||
                             state.selectedMovieYear != year ||
@@ -574,7 +708,10 @@ class AppViewModel(
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(isLoadingMoreMovies = false) }
+                    _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
+                        state.copy(isLoadingMoreMovies = false)
+                    }
                 }
         }
     }
@@ -615,6 +752,7 @@ class AppViewModel(
                 isLoadingMoreSeries = true
             )
         }
+        val activeCatalogue = _uiState.value.selectedCatalogue
         viewModelScope.launch {
             repository.loadSeriesPage(
                 page = 1,
@@ -622,11 +760,13 @@ class AppViewModel(
                 genre = genre,
                 vj = vj,
                 year = year,
-                sort = sort
+                sort = sort,
+                catalogue = activeCatalogue.apiValue
             )
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedSeriesGenre != genre ||
+                        if (state.selectedCatalogue != activeCatalogue ||
+                            state.selectedSeriesGenre != genre ||
                             state.selectedSeriesVj != vj ||
                             state.selectedSeriesYear != year ||
                             state.selectedSeriesSort != sort
@@ -642,7 +782,10 @@ class AppViewModel(
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(isLoadingMoreSeries = false, hasMoreSeries = false) }
+                    _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
+                        state.copy(isLoadingMoreSeries = false, hasMoreSeries = false)
+                    }
                 }
         }
     }
@@ -678,6 +821,7 @@ class AppViewModel(
     fun loadMoreSeries() {
         val snapshot = _uiState.value
         if (snapshot.isLoadingMoreSeries || !snapshot.hasMoreSeries) return
+        val activeCatalogue = snapshot.selectedCatalogue
         val nextPage = snapshot.browseSeriesPage + 1
         val genre = snapshot.selectedSeriesGenre
         val vj = snapshot.selectedSeriesVj
@@ -692,11 +836,13 @@ class AppViewModel(
                 genre = genre,
                 vj = vj,
                 year = year,
-                sort = sort
+                sort = sort,
+                catalogue = activeCatalogue.apiValue
             )
                 .onSuccess { res ->
                     _uiState.update { state ->
-                        if (state.selectedSeriesGenre != genre ||
+                        if (state.selectedCatalogue != activeCatalogue ||
+                            state.selectedSeriesGenre != genre ||
                             state.selectedSeriesVj != vj ||
                             state.selectedSeriesYear != year ||
                             state.selectedSeriesSort != sort
@@ -713,7 +859,10 @@ class AppViewModel(
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(isLoadingMoreSeries = false) }
+                    _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
+                        state.copy(isLoadingMoreSeries = false)
+                    }
                 }
         }
     }
@@ -727,13 +876,15 @@ class AppViewModel(
             }
             return
         }
+        val activeCatalogue = _uiState.value.selectedCatalogue
         searchJob = viewModelScope.launch {
             _uiState.update { it.copy(isSearching = true) }
             delay(300)
-            repository.loadCatalog(query = trimmed)
+            repository.loadCatalog(query = trimmed, catalogue = activeCatalogue.apiValue)
                 .onSuccess { res ->
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
+                        state.copy(
                             isSearching = false,
                             searchMovies = res.movies,
                             searchSeries = res.series
@@ -741,7 +892,10 @@ class AppViewModel(
                     }
                 }
                 .onFailure {
-                    _uiState.update { it.copy(isSearching = false) }
+                    _uiState.update { state ->
+                        if (state.selectedCatalogue != activeCatalogue) return@update state
+                        state.copy(isSearching = false)
+                    }
                 }
         }
     }
@@ -792,15 +946,17 @@ class AppViewModel(
     fun login(
         identifier: String,
         password: String,
+        preferredCategory: CatalogueCategory? = null,
         onResult: (Result<Unit>) -> Unit
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(deviceLimitBlock = null, remoteRevocationNotice = null) }
             repository.login(identifier, password)
                 .onSuccess {
+                    applyPostAuthCategoryPreference(preferredCategory)
                     _uiState.update { it.copy(isAuthenticated = true, deviceLimitBlock = null) }
                     refreshAccount()
-                    refreshCatalog()
+                    refreshCatalog(forceRefresh = true)
                     onResult(Result.success(Unit))
                 }
                 .onFailure { err ->
@@ -816,6 +972,7 @@ class AppViewModel(
         deviceRecordId: String,
         identifier: String,
         password: String,
+        preferredCategory: CatalogueCategory? = null,
         onResult: (Result<Unit>) -> Unit
     ) {
         val block = _uiState.value.deviceLimitBlock ?: return
@@ -831,6 +988,7 @@ class AppViewModel(
                     // Retry login immediately now that a slot is free
                     repository.login(identifier, password)
                         .onSuccess {
+                            applyPostAuthCategoryPreference(preferredCategory)
                             _uiState.update {
                                 it.copy(
                                     isAuthenticated = true,
@@ -840,7 +998,7 @@ class AppViewModel(
                                 )
                             }
                             refreshAccount()
-                            refreshCatalog()
+                            refreshCatalog(forceRefresh = true)
                             onResult(Result.success(Unit))
                         }
                         .onFailure { loginErr ->
@@ -860,6 +1018,30 @@ class AppViewModel(
         }
     }
 
+    private suspend fun applyPostAuthCategoryPreference(preferredCategory: CatalogueCategory?) {
+        if (preferredCategory != null) {
+            preferencesStore.setSelectedCatalogue(preferredCategory)
+            _uiState.update {
+                it.copy(
+                    selectedCatalogue = preferredCategory,
+                    showCategorySwitcher = false,
+                    isCategorySignInPrompt = false
+                )
+            }
+        } else {
+            val prefs = preferencesStore.getSnapshot()
+            if (!prefs.hasSeenCategoryPrompt) {
+                _uiState.update {
+                    it.copy(
+                        selectedCatalogue = prefs.selectedCatalogue,
+                        showCategorySwitcher = true,
+                        isCategorySignInPrompt = true
+                    )
+                }
+            }
+        }
+    }
+
     fun clearDeviceLimitBlock() {
         _uiState.update { it.copy(deviceLimitBlock = null) }
     }
@@ -874,15 +1056,19 @@ class AppViewModel(
         phone: String,
         password: String,
         referralCode: String? = null,
+        preferredCategory: CatalogueCategory? = null,
         onResult: (Result<Boolean>) -> Unit
     ) {
         viewModelScope.launch {
             repository.signUp(fullName, email, phone, password, referralCode)
                 .onSuccess { res ->
                     if (!res.needsEmailConfirmation && res.accessToken.isNotBlank()) {
+                        applyPostAuthCategoryPreference(preferredCategory)
                         _uiState.update { it.copy(isAuthenticated = true) }
                         refreshAccount()
-                        refreshCatalog()
+                        refreshCatalog(forceRefresh = true)
+                    } else if (preferredCategory != null) {
+                        preferencesStore.setSelectedCatalogue(preferredCategory)
                     }
                     onResult(Result.success(res.needsEmailConfirmation))
                 }

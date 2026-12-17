@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.DownloadDone
@@ -119,7 +120,8 @@ fun HomeScreen(
     onMovieClick: (MovieDto) -> Unit,
     onSeriesClick: (SeriesDto) -> Unit,
     onWatchMovie: (MovieDto) -> Unit,
-    onResumeHistory: (WatchHistoryEntryDto) -> Unit
+    onResumeHistory: (WatchHistoryEntryDto) -> Unit,
+    onOpenCategorySwitcher: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
     val movies = state.catalog.movies
@@ -185,18 +187,55 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MsBgPrimary)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MovieStreamPlayIcon(size = 30.dp)
-                Spacer(Modifier.width(8.dp))
-                MovieStreamWordmark(fontSize = 22.sp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
+                MovieStreamPlayIcon(size = 28.dp)
+                Spacer(Modifier.width(6.dp))
+                MovieStreamWordmark(fontSize = 19.sp)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onSearchClick) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MsCardBg)
+                        .border(1.dp, MsRed.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .clickable(onClick = onOpenCategorySwitcher)
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SwapHoriz,
+                        contentDescription = "Switch Category",
+                        tint = MsRed,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = state.selectedCatalogue.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MsTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onSearchClick,
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Icon(Icons.Outlined.Search, contentDescription = "Search", tint = MsTextPrimary)
                 }
-                IconButton(onClick = { showNotificationsSheet = true }) {
+                IconButton(
+                    onClick = { showNotificationsSheet = true },
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Box {
                         Icon(
                             Icons.Outlined.Notifications,
@@ -214,7 +253,10 @@ fun HomeScreen(
                         }
                     }
                 }
-                IconButton(onClick = onProfileClick) {
+                IconButton(
+                    onClick = onProfileClick,
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Icon(Icons.Outlined.Person, contentDescription = "Profile", tint = MsTextPrimary)
                 }
             }

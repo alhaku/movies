@@ -36,18 +36,18 @@ describe("Dual API Catalogue System — preference validation & provider metadat
     expect(parseContentPreference("invalid")).toBeNull();
   });
 
-  it("assigns SoftWatch exclusively to Translated Movies and YOCINEMA exclusively to Non-Translated Movies", () => {
+  it("provides clean MovieStream metadata for Translated and Non-Translated catalogues", () => {
     expect(CATALOGUE_PROVIDERS.translated.title).toBe("Translated Movies");
-    expect(CATALOGUE_PROVIDERS.translated.providerName).toBe("SoftWatch");
-    expect(CATALOGUE_PROVIDERS.translated.providerLine).toBe("Powered by SoftWatch.");
+    expect(CATALOGUE_PROVIDERS.translated.providerName).toBe("MovieStream");
+    expect(CATALOGUE_PROVIDERS.translated.providerLine).toBe("MovieStream Translated Library.");
 
     expect(CATALOGUE_PROVIDERS.non_translated.title).toBe("Non-Translated Movies");
-    expect(CATALOGUE_PROVIDERS.non_translated.providerName).toBe("YOCINEMA");
-    expect(CATALOGUE_PROVIDERS.non_translated.providerLine).toBe("Powered by YOCINEMA.");
+    expect(CATALOGUE_PROVIDERS.non_translated.providerName).toBe("MovieStream");
+    expect(CATALOGUE_PROVIDERS.non_translated.providerLine).toBe("MovieStream Originals Library.");
   });
 
   it("classifies translated-only and non-translated-only routes without overlap", () => {
-    // Translated (SoftWatch) routes
+    // Translated routes
     expect(isTranslatedOnlyPath("/movie/some-movie")).toBe(true);
     expect(isTranslatedOnlyPath("/series/some-series")).toBe(true);
     expect(isTranslatedOnlyPath("/categories")).toBe(true);
@@ -55,7 +55,7 @@ describe("Dual API Catalogue System — preference validation & provider metadat
     expect(isTranslatedOnlyPath("/watch/episode/ep-123")).toBe(true);
     expect(isTranslatedOnlyPath("/watch/title/axis-123")).toBe(false);
 
-    // Non-Translated (YOCINEMA) routes — includes Nigerian/Nollywood and Sports
+    // Non-Translated routes — includes Nigerian/Nollywood and Sports
     expect(isNonTranslatedOnlyPath("/originals")).toBe(true);
     expect(isNonTranslatedOnlyPath("/nollywood")).toBe(true);
     expect(isNonTranslatedOnlyPath("/title/inception-2010")).toBe(true);
@@ -73,15 +73,15 @@ describe("Dual API Catalogue System — preference validation & provider metadat
     expect(isCatalogueSelectionExemptPath("/originals")).toBe(false);
   });
 
-  it("covers both SoftWatch and YOCINEMA query keys for cache invalidation on preference switch", () => {
-    // SoftWatch keys
+  it("covers both Translated and Non-Translated query keys for cache invalidation on preference switch", () => {
+    // Translated keys
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("homepage")).toBe(true);
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("catalog-search-infinite")).toBe(true);
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("quick-search")).toBe(true);
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("stream")).toBe(true);
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("stream-ep")).toBe(true);
 
-    // YOCINEMA keys (movies, series, Nigerian/Nollywood, Sports, playback)
+    // Non-Translated keys (movies, series, Nigerian/Nollywood, Sports, playback)
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("axis-home")).toBe(true);
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("axis-browse")).toBe(true);
     expect(PROVIDER_SCOPED_QUERY_KEYS.has("axis-search")).toBe(true);
@@ -101,7 +101,7 @@ describe("Dual API Catalogue System — preference validation & provider metadat
   });
 });
 
-describe("Dual API Catalogue System — strict backend provider enforcement", () => {
+describe("Dual API Catalogue System — flexible cross-category access & preference persistence", () => {
   const store = new Map<string, ContentPreference | null>();
 
   beforeEach(() => {
@@ -123,103 +123,82 @@ describe("Dual API Catalogue System — strict backend provider enforcement", ()
     clearContentPreferenceCacheForTests();
   });
 
-  it("allows translated users on SoftWatch and blocks them with 403 on YOCINEMA", async () => {
+  it("allows translated users to access both Translated and Non-Translated catalogues without 403", async () => {
     await expect(
       assertProviderAccessForUserId("user-translated", "translated", {
         requireChosen: true,
-        contextLabel: "softwatch-playback",
+        contextLabel: "translated-playback",
       }),
     ).resolves.toBe("translated");
 
-    let caught: unknown = null;
-    try {
-      await assertProviderAccessForUserId("user-translated", "non_translated", {
+    await expect(
+      assertProviderAccessForUserId("user-translated", "non_translated", {
         requireChosen: true,
-        contextLabel: "yocinema-playback",
-      });
-    } catch (err) {
-      caught = err;
-    }
-
-    expect(isProviderAccessDeniedError(caught)).toBe(true);
-    expect(caught).toBeInstanceOf(ProviderAccessDeniedError);
-    const denied = caught as ProviderAccessDeniedError;
-    expect(denied.status).toBe(403);
-    expect(denied.code).toBe("PROVIDER_MISMATCH");
-    expect(denied.requiredProvider).toBe("non_translated");
-    expect(denied.currentPreference).toBe("translated");
-
-    const response = buildProviderDeniedJsonResponse(denied);
-    expect(response.status).toBe(403);
-    const body = (await response.json()) as Record<string, unknown>;
-    expect(body["ok"]).toBe(false);
-    expect(body["code"]).toBe("PROVIDER_MISMATCH");
+        contextLabel: "non-translated-playback",
+      }),
+    ).resolves.toBe("translated");
   });
 
-  it("allows non-translated users on YOCINEMA (movies, series, Nigerian, Sports) and blocks them with 403 on SoftWatch", async () => {
+  it("allows non-translated users to access both Non-Translated and Translated catalogues without 403", async () => {
     await expect(
       assertProviderAccessForUserId("user-nontranslated", "non_translated", {
         requireChosen: true,
-        contextLabel: "yocinema-nollywood-and-sports",
+        contextLabel: "non-translated-nollywood-and-sports",
       }),
     ).resolves.toBe("non_translated");
 
     await expect(
       assertProviderAccessForUserId("user-nontranslated", "translated", {
         requireChosen: true,
-        contextLabel: "softwatch-stream",
+        contextLabel: "translated-stream",
       }),
-    ).rejects.toMatchObject({
-      status: 403,
-      code: "PROVIDER_MISMATCH",
-      requiredProvider: "translated",
-      currentPreference: "non_translated",
-    });
+    ).resolves.toBe("non_translated");
   });
 
-  it("blocks playback when an authenticated user has not chosen a catalogue yet", async () => {
+  it("allows users with no saved preference to browse and stream either catalogue freely", async () => {
     await expect(
       assertProviderAccessForUserId("user-unset", "translated", {
         requireChosen: true,
       }),
-    ).rejects.toMatchObject({
-      status: 403,
-      code: "CATALOGUE_SELECTION_REQUIRED",
-      currentPreference: null,
-    });
+    ).resolves.toBe("translated");
 
     await expect(
       assertProviderAccessForUserId("user-unset", "non_translated", {
         requireChosen: true,
       }),
-    ).rejects.toMatchObject({
-      status: 403,
-      code: "CATALOGUE_SELECTION_REQUIRED",
-      currentPreference: null,
-    });
+    ).resolves.toBe("non_translated");
   });
 
-  it("applies preference changes immediately on the backend without stale provider access", async () => {
-    // Initially translated -> allowed on SoftWatch, blocked on YOCINEMA
-    expect(await getUserContentPreference("user-translated")).toBe("translated");
-    await expect(
-      assertProviderAccessForUserId("user-translated", "non_translated", { requireChosen: true }),
-    ).rejects.toMatchObject({ status: 403, code: "PROVIDER_MISMATCH" });
+  it("keeps ProviderAccessDeniedError helpers intact for backward compatibility", async () => {
+    const err = new ProviderAccessDeniedError({
+      code: "PROVIDER_MISMATCH",
+      requiredProvider: "non_translated",
+      currentPreference: "translated",
+      message: "Sample mismatch",
+    });
+    expect(isProviderAccessDeniedError(err)).toBe(true);
+    const response = buildProviderDeniedJsonResponse(err);
+    expect(response.status).toBe(403);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body["ok"]).toBe(false);
+    expect(body["code"]).toBe("PROVIDER_MISMATCH");
+  });
 
-    // Switch preference to non_translated (Settings action, no logout)
+  it("persists preference switches immediately and rejects invalid values", async () => {
+    expect(await getUserContentPreference("user-translated")).toBe("translated");
+
     const saved = await setUserContentPreference("user-translated", "non_translated");
     expect(saved.preference).toBe("non_translated");
     expect(await getUserContentPreference("user-translated")).toBe("non_translated");
 
-    // Immediately allowed on YOCINEMA and immediately blocked on SoftWatch
+    // Switching preference updates the default while keeping full access to both catalogues
     await expect(
       assertProviderAccessForUserId("user-translated", "non_translated", { requireChosen: true }),
     ).resolves.toBe("non_translated");
     await expect(
       assertProviderAccessForUserId("user-translated", "translated", { requireChosen: true }),
-    ).rejects.toMatchObject({ status: 403, code: "PROVIDER_MISMATCH" });
+    ).resolves.toBe("non_translated");
 
-    // Rejects invalid values
     await expect(
       setUserContentPreference("user-translated", "mixed" as unknown as ContentPreference),
     ).rejects.toThrow(/Invalid catalogue preference/i);

@@ -173,9 +173,9 @@ export function isCdnEligiblePath(pathOrUrl: string | null | undefined): boolean
     return false;
   }
 
-  // Under /api/, ONLY the public poster/thumbnail image proxy is CDN-cacheable
+  // Under /api/, ONLY the public poster/thumbnail image proxies are CDN-cacheable
   if (pathname.startsWith("/api/")) {
-    return pathname === "/api/yocinema/image";
+    return pathname === "/api/yocinema/image" || pathname === "/api/yocinema-axis/poster";
   }
 
   if (pathname.startsWith("/assets/") || pathname.startsWith("/images/")) {
@@ -206,6 +206,7 @@ export function isCloudflareResizableImageUrl(rawUrl: string | null | undefined)
   if (/^https:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return false;
       const host = parsed.hostname.toLowerCase();
       if (!host || !host.includes(".") || PRIVATE_OR_LOCAL_HOST_RE.test(host) || host.endsWith(".local")) {
         return false;

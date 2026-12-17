@@ -22,15 +22,11 @@ import { Spinner } from "@/components/ms/PageHeader";
 import { BackButton } from "@/components/ms/BackButton";
 import { WatchlistButton } from "@/components/ms/WatchlistButton";
 import { DownloadButton } from "@/components/ms/Premium";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
-import { useAuth } from "@/hooks/use-auth";
 
 export const Route = createFileRoute("/movie/$slug")({
   loader: async ({ context, params }) => {
     if (typeof window !== "undefined") {
-      const prefEntries = context.queryClient.getQueriesData({ queryKey: ["content-preference"] });
-      if (prefEntries.some(([, val]) => val === "non_translated")) return null;
       const cached =
         context.queryClient.getQueryData(movieQuery(params.slug).queryKey) ??
         getMoviePreview(params.slug);
@@ -53,16 +49,8 @@ export const Route = createFileRoute("/movie/$slug")({
       : [{ title: "MovieStream — Watch Movies Online" }],
   }),
   pendingComponent: Spinner,
-  component: MovieDetailsGuard,
+  component: MovieDetails,
 });
-
-function MovieDetailsGuard() {
-  const { user, contentPreference } = useAuth();
-  if (user && contentPreference === "non_translated") {
-    return <ProviderRestrictedNotice required="translated" />;
-  }
-  return <MovieDetails />;
-}
 
 function MovieDetails() {
   const { slug } = Route.useParams();

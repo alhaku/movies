@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moviestream.app.data.local.CatalogueCategory
 import com.moviestream.app.ui.components.MovieStreamPlayIcon
 import com.moviestream.app.ui.components.MovieStreamWordmark
 import com.moviestream.app.ui.navigation.Routes
@@ -93,7 +95,9 @@ fun TvNavigationRail(
     currentRoute: String?,
     onSelect: (TvNavDestination) -> Unit,
     modifier: Modifier = Modifier,
-    isPremium: Boolean = false
+    isPremium: Boolean = false,
+    selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
+    onSwitchCategory: () -> Unit = {}
 ) {
     Row(
         modifier = modifier
@@ -118,7 +122,14 @@ fun TvNavigationRail(
                 MovieStreamWordmark(fontSize = 17.sp)
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+
+            TvCategorySwitchItem(
+                selectedCatalogue = selectedCatalogue,
+                onClick = onSwitchCategory
+            )
+
+            Spacer(Modifier.height(4.dp))
 
             TvNavDestination.entries.forEach { dest ->
                 val selected = currentRoute == dest.route
@@ -218,5 +229,74 @@ private fun TvNavRailItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun TvCategorySwitchItem(
+    selectedCatalogue: CatalogueCategory,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    val bgColor by animateColorAsState(
+        targetValue = if (isFocused) MsRed else MsCardBg,
+        animationSpec = tween(100),
+        label = "tvCategoryBg"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isFocused) MsTextPrimary else MsRed,
+        animationSpec = tween(100),
+        label = "tvCategoryIcon"
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(TvRailItemShape)
+            .background(bgColor)
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = if (isFocused) MsTextPrimary else MsRed.copy(alpha = 0.45f),
+                shape = TvRailItemShape
+            )
+            .focusable(interactionSource = interactionSource)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp && TvRemoteKeyMapper.isSelectKey(event.key.nativeKeyCode)) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.SwapHoriz,
+            contentDescription = "Switch Category",
+            tint = iconTint,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Category",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isFocused) MsTextPrimary.copy(alpha = 0.9f) else MsTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = selectedCatalogue.shortLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MsTextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

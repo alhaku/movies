@@ -18,8 +18,6 @@ import {
 } from "@/lib/axis-client-cache";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
-import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
 type NollywoodSearch = {
@@ -59,16 +57,8 @@ export const Route = createFileRoute("/nollywood")({
       },
     ],
   }),
-  component: NollywoodPageGuard,
+  component: NollywoodPage,
 });
-
-function NollywoodPageGuard() {
-  const { user, contentPreference } = useAuth();
-  if (user && contentPreference === "translated") {
-    return <ProviderRestrictedNotice required="non_translated" />;
-  }
-  return <NollywoodPage />;
-}
 
 function NollywoodPage() {
   const search = Route.useSearch();

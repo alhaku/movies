@@ -5,8 +5,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { sanitizeAuthRedirect } from "@/lib/auth-guard";
 import {
   CATALOGUE_PROVIDERS,
-  isNonTranslatedOnlyPath,
-  isTranslatedOnlyPath,
   type ContentPreference,
 } from "@/lib/content-preference";
 
@@ -26,19 +24,9 @@ export const Route = createFileRoute("/_authenticated/choose-catalogue")({
   component: ChooseCataloguePage,
 });
 
-function resolveSafePostSelectionHref(
-  redirect: string | undefined,
-  preference: ContentPreference,
-): string {
+function resolveSafePostSelectionHref(redirect: string | undefined): string {
   const clean = sanitizeAuthRedirect(redirect);
   if (!clean || clean === "/choose-catalogue" || clean.startsWith("/choose-catalogue?")) {
-    return "/";
-  }
-  const pathname = clean.split("?")[0] ?? "/";
-  if (preference === "translated" && isNonTranslatedOnlyPath(pathname)) {
-    return "/";
-  }
-  if (preference === "non_translated" && isTranslatedOnlyPath(pathname)) {
     return "/";
   }
   return clean;
@@ -54,7 +42,7 @@ function ChooseCataloguePage() {
     if (!ok) return;
     const provider = CATALOGUE_PROVIDERS[preference];
     toast.success(`${provider.title} selected.`);
-    const target = resolveSafePostSelectionHref(search.redirect, preference);
+    const target = resolveSafePostSelectionHref(search.redirect);
     await router.invalidate();
     await router.navigate({ href: target, replace: true });
   }

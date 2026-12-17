@@ -18,8 +18,6 @@ import {
   fetchAxisSportsFeedFn,
   type AxisSportsMatch,
 } from "@/lib/yocinema-axis.functions";
-import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
-import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
 type SportsTab = "live" | "fixtures" | "replays" | "highlights";
@@ -39,11 +37,7 @@ export const Route = createFileRoute("/sports")({
 });
 
 function SportsLayout() {
-  const { user, contentPreference } = useAuth();
   const match = useMatchRoute();
-  if (user && contentPreference === "translated") {
-    return <ProviderRestrictedNotice required="non_translated" />;
-  }
   if (match({ to: "/sports/$matchId", fuzzy: true })) return <Outlet />;
   return <SportsHubPage />;
 }

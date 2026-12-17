@@ -244,12 +244,15 @@ class MovieStreamRepository(
         }
     }
 
-    suspend fun loadCachedCatalog(): CatalogResponse? = withContext(Dispatchers.IO) {
-        runCatching { localDb.loadCachedCatalog() }.getOrNull()
+    suspend fun loadCachedCatalog(catalogue: String = "translated"): CatalogResponse? = withContext(Dispatchers.IO) {
+        runCatching { localDb.loadCachedCatalog(catalogue) }.getOrNull()
     }
 
-    suspend fun isCatalogCacheFresh(maxAgeMs: Long = 120_000L): Boolean = withContext(Dispatchers.IO) {
-        runCatching { localDb.isCatalogFresh(maxAgeMs) }.getOrDefault(false)
+    suspend fun isCatalogCacheFresh(
+        maxAgeMs: Long = 120_000L,
+        catalogue: String = "translated"
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching { localDb.isCatalogFresh(maxAgeMs, catalogue) }.getOrDefault(false)
     }
 
     suspend fun loadCachedAccount(): AccountResponse? = withContext(Dispatchers.IO) {
@@ -262,17 +265,19 @@ class MovieStreamRepository(
         category: String? = null,
         vj: String? = null,
         year: Int? = null,
+        catalogue: String = "translated",
         page: Int = 1,
         limit: Int = 30,
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
+        val normalizedCatalogue = catalogue.trim().lowercase().ifBlank { "translated" }
         val isHome = query.isNullOrBlank() &&
             genre.isNullOrBlank() &&
             category.isNullOrBlank() &&
             vj.isNullOrBlank() &&
             year == null &&
             page == 1
-        val normalizedKey = "cat:${if (isHome) "home" else "search"}:${query.orEmpty().trim().lowercase()}:${genre.orEmpty().lowercase()}:${category.orEmpty().lowercase()}:${vj.orEmpty().lowercase()}:${year ?: ""}:$page:$limit"
+        val normalizedKey = "cat:${if (isHome) "home" else "search"}:$normalizedCatalogue:${query.orEmpty().trim().lowercase()}:${genre.orEmpty().lowercase()}:${category.orEmpty().lowercase()}:${vj.orEmpty().lowercase()}:${year ?: ""}:$page:$limit"
 
         if (forceRefresh) {
             clearCatalogCaches()
@@ -290,6 +295,7 @@ class MovieStreamRepository(
                 category = category?.takeIf { it.isNotBlank() },
                 vj = vj?.takeIf { it.isNotBlank() },
                 year = year,
+                catalogue = normalizedCatalogue,
                 page = page,
                 limit = limit
             )
@@ -299,7 +305,7 @@ class MovieStreamRepository(
 
             if (isHome) {
                 withContext(Dispatchers.IO) {
-                    runCatching { localDb.saveCatalog(body) }
+                    runCatching { localDb.saveCatalog(body, normalizedCatalogue) }
                 }
             }
             body
@@ -314,13 +320,15 @@ class MovieStreamRepository(
         vj: String? = null,
         year: Int? = null,
         sort: String? = null,
+        catalogue: String = "translated",
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
+        val normalizedCatalogue = catalogue.trim().lowercase().ifBlank { "translated" }
         val normalizedGenre = genre?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         val normalizedCategory = category?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         val normalizedVj = vj?.trim()?.takeIf { it.isNotBlank() }
         val normalizedSort = sort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-        val cacheKey = "movies:${normalizedGenre.orEmpty()}:${normalizedCategory.orEmpty()}:${normalizedVj.orEmpty().lowercase()}:${year ?: ""}:${normalizedSort.orEmpty()}:$page:$limit"
+        val cacheKey = "movies:$normalizedCatalogue:${normalizedGenre.orEmpty()}:${normalizedCategory.orEmpty()}:${normalizedVj.orEmpty().lowercase()}:${year ?: ""}:${normalizedSort.orEmpty()}:$page:$limit"
         if (!forceRefresh) {
             catalogQueryCache.get(cacheKey)?.let { cached ->
                 return@runCatching cached
@@ -335,6 +343,7 @@ class MovieStreamRepository(
                 vj = normalizedVj,
                 year = year,
                 sort = normalizedSort,
+                catalogue = normalizedCatalogue,
                 page = page,
                 limit = limit
             )
@@ -359,12 +368,14 @@ class MovieStreamRepository(
         vj: String? = null,
         year: Int? = null,
         sort: String? = null,
+        catalogue: String = "translated",
         forceRefresh: Boolean = false
     ): Result<CatalogResponse> = runCatching {
+        val normalizedCatalogue = catalogue.trim().lowercase().ifBlank { "translated" }
         val normalizedGenre = genre?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         val normalizedVj = vj?.trim()?.takeIf { it.isNotBlank() }
         val normalizedSort = sort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-        val cacheKey = "series:${normalizedGenre.orEmpty()}:${normalizedVj.orEmpty().lowercase()}:${year ?: ""}:${normalizedSort.orEmpty()}:$page:$limit"
+        val cacheKey = "series:$normalizedCatalogue:${normalizedGenre.orEmpty()}:${normalizedVj.orEmpty().lowercase()}:${year ?: ""}:${normalizedSort.orEmpty()}:$page:$limit"
         if (!forceRefresh) {
             catalogQueryCache.get(cacheKey)?.let { cached ->
                 return@runCatching cached
@@ -378,6 +389,7 @@ class MovieStreamRepository(
                 vj = normalizedVj,
                 year = year,
                 sort = normalizedSort,
+                catalogue = normalizedCatalogue,
                 page = page,
                 limit = limit
             )

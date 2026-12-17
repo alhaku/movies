@@ -76,7 +76,7 @@ enum class CatalogueCategory(
     fun quickToggleTarget(): CatalogueCategory = when (this) {
         TRANSLATED -> NON_TRANSLATED
         NON_TRANSLATED -> TRANSLATED
-        ALL -> NON_TRANSLATED
+        ALL -> TRANSLATED
     }
 
     companion object {
