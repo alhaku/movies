@@ -616,9 +616,10 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       const epId = toAxisMobileEpisodeId("lucifer-abc", 1, 3);
       const tvStream = await resolveAxisMobileStream({ episodeId: epId, premium: true });
       expect(tvStream.ok).toBe(true);
-      expect(tvStream.url).toBe("https://stream.yocinema.dpdns.org/m/lucifer-1080");
-      expect(tvStream.fallbackUrl).toBe("https://stream.yocinema.dpdns.org/m/lucifer-720");
+      expect(tvStream.url).toBe("https://stream.yocinema.dpdns.org/m/lucifer-720");
+      expect(tvStream.fallbackUrl).toBe("https://stream.yocinema.dpdns.org/m/lucifer-1080");
       expect(tvStream.qualities).toHaveLength(2);
+      expect(tvStream.qualities?.map((q) => q.resolution)).toEqual([1080, 720]);
       expect(tvStream.captions).toHaveLength(2);
       expect(tvStream.subtitleUrl).toBe("https://edge.jeliostarrdev.qzz.io/m/en.srt");
       expect(tvStream.subtitleLabel).toBe("English");

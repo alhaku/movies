@@ -184,7 +184,9 @@ export function preconnectKnownAxisCdn(): void {
   preconnectMediaOrigin(KNOWN_AXIS_STREAM_ORIGIN);
 }
 
-function shouldWarm(key: string): boolean {
+const AXIS_WARM_TTL_MS = 45_000; // 45s (strictly within 60s Axis stream cache TTL)
+
+function shouldWarm(key: string, ttlMs = WARM_TTL_MS): boolean {
   const now = Date.now();
   const expiresAt = warmedTargets.get(key);
   if (expiresAt && now < expiresAt) return false;
@@ -192,7 +194,7 @@ function shouldWarm(key: string): boolean {
     const oldest = warmedTargets.keys().next().value;
     if (oldest !== undefined) warmedTargets.delete(oldest);
   }
-  warmedTargets.set(key, now + WARM_TTL_MS);
+  warmedTargets.set(key, now + ttlMs);
   return true;
 }
 
@@ -254,7 +256,7 @@ export function warmAxisStream(params: {
     params.type === "tv"
       ? `axis:tv:${cleanPath}:s${params.season ?? 1}e${params.episode ?? 1}`
       : `axis:movie:${cleanPath}`;
-  if (!shouldWarm(key)) return;
+  if (!shouldWarm(key, AXIS_WARM_TTL_MS)) return;
 
   void warmAxisStreamFn({
     data: {

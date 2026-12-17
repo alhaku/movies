@@ -106,19 +106,19 @@ object PlaybackBufferProfile {
     fun forDevice(isLowRamOrTv: Boolean): PlaybackBufferConfig {
         return if (isLowRamOrTv) {
             PlaybackBufferConfig(
-                minBufferMs = 10_000,
-                maxBufferMs = 28_000,
-                bufferForPlaybackMs = 1_000,
-                bufferForPlaybackAfterRebufferMs = 2_000,
+                minBufferMs = 12_000,
+                maxBufferMs = 30_000,
+                bufferForPlaybackMs = 500,
+                bufferForPlaybackAfterRebufferMs = 1_200,
                 backBufferDurationMs = 5_000,
                 targetBufferBytes = 24 * 1024 * 1024
             )
         } else {
             PlaybackBufferConfig(
-                minBufferMs = 12_000,
+                minBufferMs = 15_000,
                 maxBufferMs = 45_000,
-                bufferForPlaybackMs = 1_200,
-                bufferForPlaybackAfterRebufferMs = 2_500,
+                bufferForPlaybackMs = 600,
+                bufferForPlaybackAfterRebufferMs = 1_500,
                 backBufferDurationMs = 8_000,
                 targetBufferBytes = 48 * 1024 * 1024
             )

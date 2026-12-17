@@ -112,6 +112,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.model.StreamQualityDto
 import com.moviestream.app.data.model.SubtitleTrackDto
 import com.moviestream.app.data.remote.ApiClient
 import com.moviestream.app.ui.components.BunnyStreamWebPlayer
@@ -215,6 +216,8 @@ fun VideoPlayerScreen(
     var subtitleUrl by remember { mutableStateOf<String?>(null) }
     var subtitleLabel by remember { mutableStateOf<String?>(null) }
     var captionTracks by remember { mutableStateOf<List<SubtitleTrackDto>>(emptyList()) }
+    var remoteQualities by remember { mutableStateOf<List<StreamQualityDto>>(emptyList()) }
+    var selectedRemoteQualityUrl by remember { mutableStateOf<String?>(null) }
     var previewRemaining by remember { mutableStateOf<Int?>(null) } // null = unlimited subscriber
     var showSubscriptionModal by remember { mutableStateOf(false) }
     var subscriptionModalVariant by remember { mutableStateOf("preview-ended") }
@@ -335,6 +338,9 @@ fun VideoPlayerScreen(
         fallbackRemoteUrl = null
         triedPrimaryRemote = false
         triedFallbackRemote = false
+        remoteQualities = emptyList()
+        selectedRemoteQualityUrl = null
+        selectedVideoQualityAuto = true
         showSubscriptionModal = false
         subscriptionModalVariant = "preview-ended"
         previewStartedOnServer = false
@@ -394,6 +400,8 @@ fun VideoPlayerScreen(
             subtitleUrl = resolvedSub
             subtitleLabel = auth.subtitleLabel
             captionTracks = auth.captions
+            remoteQualities = auth.qualities.filter { !it.url.isNullOrBlank() }
+                .sortedByDescending { it.resolution ?: 0 }
 
             val initial = localOffline ?: resolvedPrimary ?: resolvedFallback
             if (initial.isNullOrBlank()) {
@@ -522,6 +530,34 @@ fun VideoPlayerScreen(
             delay(4000)
             controlsVisible = false
         }
+    }
+
+    // Automatic buffering step-down for multi-quality progressive MP4s in Auto mode:
+    // if buffering persists > 6s on a slower network, step down to the next lighter resolution
+    // and resume smoothly at the exact current position.
+    LaunchedEffect(isBuffering, streamUrl, selectedVideoQualityAuto, remoteQualities) {
+        if (!isBuffering || !selectedVideoQualityAuto || remoteQualities.size < 2) return@LaunchedEffect
+        val currentUrl = streamUrl ?: return@LaunchedEffect
+        delay(6_000L)
+        if (!isBuffering || !selectedVideoQualityAuto) return@LaunchedEffect
+        val currentQuality = remoteQualities.firstOrNull {
+            Validators.resolveAbsoluteUrl(it.url, BuildConfig.API_BASE_URL) == currentUrl
+        }
+        val currentRes = currentQuality?.resolution ?: 720
+        val lighter = remoteQualities
+            .filter { (it.resolution ?: 0) in 1 until currentRes }
+            .maxByOrNull { it.resolution ?: 0 }
+            ?: return@LaunchedEffect
+        val lighterUrl = Validators.resolveAbsoluteUrl(lighter.url, BuildConfig.API_BASE_URL)
+            ?.takeIf { it.isNotBlank() && it != currentUrl }
+            ?: return@LaunchedEffect
+        val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+        if (savedPos > 0L) {
+            currentPosMs = savedPos
+        }
+        streamUrl = lighterUrl
+        val label = lighter.label?.takeIf { it.isNotBlank() } ?: "${lighter.resolution}p"
+        seekFeedbackLabel = "Switched to $label for smoother playback"
     }
 
     // Listen to ExoPlayer events -> track selection, auto-fallback, auto-next, preview heartbeats
@@ -1281,18 +1317,52 @@ fun VideoPlayerScreen(
                             modifier = Modifier.verticalScroll(rememberScrollState())
                         ) {
                             TrackOptionRow(
-                                label = "Auto (Recommended)",
+                                label = "Auto (Fast Start)",
                                 selected = selectedVideoQualityAuto,
                                 onClick = {
                                     selectedVideoQualityAuto = true
-                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                        .buildUpon()
-                                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                        .build()
+                                    selectedRemoteQualityUrl = null
+                                    if (remoteQualities.isNotEmpty() && !primaryRemoteUrl.isNullOrBlank() && streamUrl != primaryRemoteUrl) {
+                                        val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+                                        if (savedPos > 0L) currentPosMs = savedPos
+                                        streamUrl = primaryRemoteUrl
+                                    } else {
+                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                            .buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                            .build()
+                                    }
                                     showTrackDialog = null
                                 }
                             )
-                            if (videoTracks.isEmpty()) {
+                            if (remoteQualities.isNotEmpty()) {
+                                remoteQualities.forEach { q ->
+                                    val resolvedQ = Validators.resolveAbsoluteUrl(q.url, BuildConfig.API_BASE_URL)
+                                        ?.takeIf { it.isNotBlank() } ?: return@forEach
+                                    val baseLabel = q.label?.takeIf { it.isNotBlank() }
+                                        ?: q.resolution?.let { "${it}p" }
+                                        ?: "HD"
+                                    val sizeTag = q.sizeMb?.takeIf { it > 0 }?.let { mb ->
+                                        if (mb >= 1024.0) String.format(java.util.Locale.US, " · %.1f GB", mb / 1024.0)
+                                        else " · ${mb.toInt()} MB"
+                                    }.orEmpty()
+                                    TrackOptionRow(
+                                        label = "$baseLabel$sizeTag",
+                                        selected = !selectedVideoQualityAuto && selectedRemoteQualityUrl == resolvedQ,
+                                        onClick = {
+                                            selectedVideoQualityAuto = false
+                                            selectedRemoteQualityUrl = resolvedQ
+                                            if (streamUrl != resolvedQ) {
+                                                val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+                                                if (savedPos > 0L) currentPosMs = savedPos
+                                                streamUrl = resolvedQ
+                                                seekFeedbackLabel = "Quality: $baseLabel"
+                                            }
+                                            showTrackDialog = null
+                                        }
+                                    )
+                                }
+                            } else if (videoTracks.isEmpty()) {
                                 Text(
                                     "Adaptive streaming is active for this video.",
                                     style = MaterialTheme.typography.bodySmall,

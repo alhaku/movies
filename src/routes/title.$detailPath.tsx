@@ -24,7 +24,7 @@ import {
 } from "@/components/ms/AxisCatalog";
 import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 import { fetchAxisTitleDetailsFn } from "@/lib/yocinema-axis.functions";
-import { warmAxisStream } from "@/lib/stream-warm";
+import { preconnectKnownAxisCdn, warmAxisStream } from "@/lib/stream-warm";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { ProviderRestrictedNotice } from "@/components/ms/CatalogueSelectionScreen";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
@@ -76,6 +76,10 @@ function AxisTitleDetailPage() {
     loadedSeasons?.seasons.find((s) => s.season === selectedSeason)?.season ??
     loadedSeasons?.seasons[0]?.season ??
     1;
+
+  useEffect(() => {
+    preconnectKnownAxisCdn();
+  }, []);
 
   useEffect(() => {
     if (!loadedPlayPath || !loadedDetails?.hasResource) return;

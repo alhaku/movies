@@ -509,10 +509,13 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       import("./yocinema-axis.server"),
     ]);
 
-    // Kick off read-only subscription/preview verification immediately in parallel with provider check
-    // (never touches any movie provider API until assertProviderAccessForUserId strictly succeeds).
+    // Kick off read-only subscription, preview, and unpublished checks immediately in parallel
+    // with provider verification (never touches any movie provider API until access succeeds).
     const verificationPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
     const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+    const unpublishedPromise = import("./unpublished-movies.server").then((m) =>
+      m.getUnpublishedMoviesSnapshot(),
+    );
 
     try {
       await assertProviderAccessForUserId(context.userId, "non_translated", {
@@ -523,6 +526,7 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       // Swallow background promise rejections if provider access was denied
       void verificationPromise.catch(() => null);
       void previewPromise.catch(() => null);
+      void unpublishedPromise.catch(() => null);
       const e = toSafeError(err);
       return {
         ok: false,
@@ -548,7 +552,7 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       verificationPromise,
       previewPromise,
       streamPromise,
-      import("./unpublished-movies.server").then((m) => m.getUnpublishedMoviesSnapshot()),
+      unpublishedPromise,
     ]);
 
     const isAdmin = verification.reason === "admin";

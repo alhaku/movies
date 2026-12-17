@@ -176,6 +176,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
         let isLiveMunowatchTarget = false;
         let liveMunowatchEpisodeId: string | null = null;
+        let cachedEpRow: Awaited<ReturnType<typeof loadCachedEpisodeStreamBundle>>["episode"] = null;
 
         if (resolvedMovieId) {
           const isUuid = /^[0-9a-f-]{36}$/i.test(resolvedMovieId);
@@ -217,6 +218,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
         } else if (body.episodeId) {
           const epBundle = await loadCachedEpisodeStreamBundle(body.episodeId);
           cachedSrcRow = epBundle.mediaSource;
+          cachedEpRow = epBundle.episode;
           if (!epBundle.episode && !HIDE_MUNOWATCH_CATALOG) {
             const { lookupLiveMunowatchStreamRef } = await import("@/lib/munowatch-live.server");
             const liveEp = await lookupLiveMunowatchStreamRef({ episodeId: body.episodeId });
@@ -231,13 +233,19 @@ export const Route = createFileRoute("/api/mobile/stream")({
           .from("watch_history")
           .select("position_seconds, duration_seconds")
           .eq("user_id", authUser.userId);
+        const historyPromise = Promise.race([
+          Promise.resolve(
+            (resolvedMovieId
+              ? historyQuery.eq("movie_id", resolvedMovieId)
+              : historyQuery.eq("episode_id", body.episodeId!)
+            ).maybeSingle(),
+          ).catch(() => ({ data: null })),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
+        ]);
         const [verification, rawPreviewRemaining, historyRes] = await Promise.all([
           accessPromise,
           previewPromise,
-          (resolvedMovieId
-            ? historyQuery.eq("movie_id", resolvedMovieId)
-            : historyQuery.eq("episode_id", body.episodeId!)
-          ).maybeSingle(),
+          historyPromise,
         ]);
         const srcRes = { data: cachedSrcRow };
 
@@ -269,11 +277,15 @@ export const Route = createFileRoute("/api/mobile/stream")({
             );
           }
           if (body.episodeId && !liveMunowatchEpisodeId) {
-            const { data: epPub } = await supabaseAdmin
-              .from("episodes")
-              .select("id, series(published, yocinema_id)")
-              .eq("id", body.episodeId)
-              .maybeSingle();
+            const epPub =
+              cachedEpRow ??
+              (
+                await supabaseAdmin
+                  .from("episodes")
+                  .select("id, series(published, yocinema_id)")
+                  .eq("id", body.episodeId)
+                  .maybeSingle()
+              ).data;
             const seriesPub = epPub?.series as
               | { published?: boolean; yocinema_id?: string | null }
               | null

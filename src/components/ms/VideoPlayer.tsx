@@ -239,6 +239,7 @@ export function VideoPlayer({
   const [quality, setQuality] = useState("-1");
   const [autoHlsHeight, setAutoHlsHeight] = useState<number | null>(null);
   const [selectedExternalQualityUrl, setSelectedExternalQualityUrl] = useState<string | null>(null);
+  const [autoStepDownUrl, setAutoStepDownUrl] = useState<string | null>(null);
   const [subs, setSubs] = useState<{ id: string; label: string }[]>([]);
   const [sub, setSub] = useState("off");
   const [subDelaySec, setSubDelaySec] = useState(0);
@@ -292,23 +293,50 @@ export function VideoPlayer({
   const selectedAltSource = activeAltAudioId
     ? alternateAudioSources?.find((a) => a.id === activeAltAudioId) ?? null
     : null;
+  const effectiveAutoQuality = autoStepDownUrl
+    ? qualitySources?.find((q) => q.url === autoStepDownUrl) ?? autoExternalQuality
+    : autoExternalQuality;
   const activeQualityObj = selectedExternalQualityUrl
     ? qualitySources?.find((q) => q.url === selectedExternalQualityUrl) ?? null
-    : autoExternalQuality;
+    : effectiveAutoQuality;
   const activeQualitySource = activeQualityObj?.url ?? null;
   const activeSrc =
     selectedAltSource?.url ??
-    activeQualitySource ??
-    (currentFallbackSrc ?? src);
+    (selectedExternalQualityUrl
+      ? activeQualitySource
+      : currentFallbackSrc ?? activeQualitySource) ??
+    src;
 
   activeResolutionRef.current =
     activeQualityObj?.resolution ??
     (quality !== "-1" ? levels.find((l) => String(l.index) === quality)?.height : autoHlsHeight ?? undefined);
 
+  // Automatically step down one quality tier in Auto mode if progressive MP4 startup or playback stalls.
+  const stepDownExternalQuality = useCallback((): boolean => {
+    if (selectedExternalQualityUrl !== null || !qualitySources || qualitySources.length < 2) {
+      return false;
+    }
+    const currentRes = activeQualityObj?.resolution ?? 1080;
+    const lighter = [...qualitySources]
+      .filter((q) => q.resolution > 0 && q.resolution < currentRes && q.url !== activeSrc)
+      .sort((a, b) => b.resolution - a.resolution)[0];
+    if (!lighter) return false;
+    const v = video.current;
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 1) {
+      lastKnownTimeRef.current = v.currentTime;
+    }
+    rebufferCountRef.current = 0;
+    setAutoStepDownUrl(lighter.url);
+    setLongBuffering(false);
+    toast.info(`Switched to ${lighter.label} for smoother playback`);
+    return true;
+  }, [selectedExternalQualityUrl, qualitySources, activeQualityObj?.resolution, activeSrc]);
+
   useEffect(() => {
     setFallbackIndex(-1);
     setRetryAttemptUi(0);
     setSelectedExternalQualityUrl(null);
+    setAutoStepDownUrl(null);
     setActiveAltAudioId(null);
     setSelectedAudioTrack("primary");
     setAudioTracks([]);
@@ -779,14 +807,16 @@ export function VideoPlayer({
             startFragPrefetch: true,
             progressive: true,
             testBandwidth: true,
-            // Start fast on a bandwidth-matched rendition before ABR scales cleanly to HD
-            abrEwmaDefaultEstimate: constrained ? 350_000 : 1_200_000,
+            // Start fast on a lighter rendition so first frame renders quickly, then ABR scales up to HD
+            abrEwmaDefaultEstimate: constrained ? 250_000 : 500_000,
+            abrEwmaFastLive: 3,
+            abrEwmaSlowLive: 9,
             abrBandWidthFactor: 0.9,
             abrBandWidthUpFactor: 0.7,
             maxBufferHole: 0.5,
             nudgeMaxRetry: 5,
-            maxBufferLength: constrained ? 15 : 25,
-            maxMaxBufferLength: constrained ? 30 : 45,
+            maxBufferLength: constrained ? 12 : 20,
+            maxMaxBufferLength: constrained ? 24 : 36,
             backBufferLength: 20,
             manifestLoadingMaxRetry: 3,
             levelLoadingMaxRetry: 4,
@@ -1829,9 +1859,12 @@ export function VideoPlayer({
               longBufferingTimer.current = window.setTimeout(() => {
                 const cur = video.current;
                 if (cur && (wantsToPlayRef.current || !cur.paused) && cur.readyState < 3 && !locked) {
+                  if (!hlsRef.current && stepDownExternalQuality()) {
+                    return;
+                  }
                   setLongBuffering(true);
                 }
-              }, 6_000);
+              }, 5_500);
             }
           }, 350);
         }}

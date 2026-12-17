@@ -10,6 +10,7 @@ import {
   getAxisStream,
   getAxisTrending,
   pickPlayableQualities,
+  pickRecommendedAxisQuality,
   searchAxis,
   type AxisCaptionTrack,
   type AxisQuality,
@@ -732,18 +733,36 @@ export async function resolveAxisMobileStream(params: {
       forceRefresh: params.forceRefresh,
     });
     const playable = pickPlayableQualities(streamRes);
-    const primary = playable.best?.url ?? playable.qualities[0]?.url ?? streamRes.best_free?.url;
-    const fallback = playable.qualities.find((q) => q.url !== primary)?.url;
+    // Pick a fast-starting default rendition (<= 720p) so multi-GB 1080p progressive MP4s
+    // don't stall startup on mobile/TV networks; full 1080p remains selectable in qualities.
+    const fastStart =
+      pickRecommendedAxisQuality(playable.qualities, 720) ??
+      playable.best ??
+      playable.qualities[0] ??
+      streamRes.best_free;
+    const primary = fastStart?.url;
+    const lighterFallback = playable.qualities.find(
+      (q) => q.url !== primary && q.resolution > 0 && q.resolution < (fastStart?.resolution || 720),
+    );
+    const fallback =
+      lighterFallback?.url ?? playable.qualities.find((q) => q.url !== primary)?.url;
     if (!primary) {
       return { ok: false, message: "No playable source is currently available for this title." };
     }
 
-    // Guide step 2: fetch captions AFTER stream returns — optional, never blocks playback
-    // Movies omit season & episode; TV passes the real season & episode.
-    const captionsRes = await getAxisCaptions({
+    // Guide step 2: fetch captions AFTER stream returns — strictly non-blocking.
+    // Race against a 350ms budget so cached/fast captions attach immediately while slow upstream
+    // caption lookups finish in the background without delaying video startup.
+    const captionsPromise = getAxisCaptions({
       detailPath,
       ...(type === "tv" ? { season, episode } : {}),
     }).catch(() => ({ captions: [] as AxisCaptionTrack[] }));
+    const captionsRes = await Promise.race([
+      captionsPromise,
+      new Promise<{ captions: AxisCaptionTrack[] }>((resolve) =>
+        setTimeout(() => resolve({ captions: [] }), 350),
+      ),
+    ]);
 
     const mappedCaptions = (captionsRes.captions ?? []).map((c) => ({
       id: c.id,
