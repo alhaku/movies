@@ -227,6 +227,7 @@ const API_ROUTE_METHOD_RULES: readonly RouteMethodRule[] = [
   { match: (p) => p === "/api/mobile/devices", methods: ["GET", "POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/referrals", methods: ["GET", "POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/catalog", methods: ["GET", "OPTIONS"] },
+  { match: (p) => p === "/api/mobile/sports", methods: ["GET", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/stream", methods: ["GET", "POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/download", methods: ["POST", "OPTIONS"] },
   { match: (p) => p === "/api/mobile/preview-heartbeat", methods: ["POST", "OPTIONS"] },
@@ -296,8 +297,15 @@ export function enforceAllowedHttpMethods(request: Request): Response | null {
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-// Narrow HTML CSP: omit `default-src` and `frame-src` because VidSrc embeds a nested iframe
-// from dynamic player domains that `frame-src` / `default-src` would block.
+// Parent media domains required by the Non-Translated, Nigerian & Sports media hosts
+// (media-src, img-src, connect-src) — never hardcode individual CDN subdomains.
+export const AXIS_CSP_MEDIA_SOURCES = [
+  "https://*.yocinema.dpdns.org",
+  "https://*.jeliostarrdev.qzz.io",
+] as const;
+
+// Narrow HTML CSP: omit `default-src` and `frame-src` so embedded players and dynamic
+// media hosts (*.yocinema.dpdns.org, *.jeliostarrdev.qzz.io) are never blocked.
 const HTML_CSP = "base-uri 'self'; object-src 'none'";
 
 /**
@@ -359,9 +367,9 @@ export function resolveRequestTimeoutMs(pathname: string): number | null {
     return 35_000;
   }
   if (pathname.startsWith("/api/") || pathname.startsWith("/_serverFn")) {
-    return 25_000;
+    return 35_000;
   }
-  return 30_000;
+  return 35_000;
 }
 
 /**

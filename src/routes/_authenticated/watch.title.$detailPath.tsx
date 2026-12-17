@@ -70,8 +70,8 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
     void context.queryClient
       .prefetchQuery({
         queryKey: ["axis-stream", params.detailPath, deps.type, deps.season ?? 0, deps.episode ?? 0, 0],
-        staleTime: 180_000,
-        gcTime: 300_000,
+        staleTime: 60_000,
+        gcTime: 90_000,
         queryFn: () =>
           getAxisPlaybackStreamFn({
             data: {
@@ -170,8 +170,8 @@ function WatchAxisTitlePage() {
   // 1. Request stream first (/api/movie or /api/tv)
   const streamQuery = useQuery({
     queryKey: ["axis-stream", detailPath, isTv ? "tv" : "movie", season ?? 0, episode ?? 0, refreshNonce],
-    staleTime: 180_000,
-    gcTime: 300_000,
+    staleTime: 60_000,
+    gcTime: 90_000,
     retry: (failureCount, error) => !isUnauthorizedAuthError(error) && failureCount < 1,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -230,6 +230,18 @@ function WatchAxisTitlePage() {
         },
       }),
   });
+
+  // Guide: if captions returned 404 ("No playable video id found"), wait 2–3 minutes and retry once
+  const captionsRetriedRef = useRef(false);
+  useEffect(() => {
+    const retryAfterMs = captionsQuery.data?.retryAfterMs;
+    if (!retryAfterMs || captionsRetriedRef.current) return;
+    captionsRetriedRef.current = true;
+    const t = window.setTimeout(() => {
+      void captionsQuery.refetch();
+    }, retryAfterMs);
+    return () => window.clearTimeout(t);
+  }, [captionsQuery.data?.retryAfterMs, captionsQuery.refetch]);
 
   const isAuthErr = isUnauthorizedAuthError(streamQuery.error);
 

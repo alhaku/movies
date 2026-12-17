@@ -656,32 +656,45 @@ const captionsInput = z
 export const getAxisCaptionsFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => captionsInput.parse(d))
-  .handler(async ({ data, context }): Promise<{ ok: true; captions: AxisClientCaption[] }> => {
-    if (HIDE_AXIS_MOVIES) return { ok: true, captions: [] };
-    try {
-      const { assertProviderAccessForUserId } = await import("./content-preference.server");
-      await assertProviderAccessForUserId(context.userId, "non_translated", {
-        requireChosen: true,
-        contextLabel: "getAxisCaptionsFn",
-      });
-      const axis = await import("./yocinema-axis.server");
-      const res = await axis.getAxisCaptions(data);
-      return {
-        ok: true,
-        captions: res.captions.map((c) => ({
-          id: c.id,
-          lan: c.lan,
-          lanName: c.lanName,
-          vttUrl: `/api/yocinema-axis/subtitle?url=${encodeURIComponent(c.url)}`,
-          delay: c.delay,
-          isDefault: c.isDefault,
-        })),
-      };
-    } catch {
-      // Never block playback on captions
-      return { ok: true, captions: [] };
-    }
-  });
+  .handler(
+    async ({
+      data,
+      context,
+    }): Promise<{ ok: true; captions: AxisClientCaption[]; retryAfterMs?: number }> => {
+      if (HIDE_AXIS_MOVIES) return { ok: true, captions: [] };
+      try {
+        const { assertProviderAccessForUserId } = await import("./content-preference.server");
+        await assertProviderAccessForUserId(context.userId, "non_translated", {
+          requireChosen: true,
+          contextLabel: "getAxisCaptionsFn",
+        });
+        const axis = await import("./yocinema-axis.server");
+        const res = await axis.getAxisCaptions(data);
+        return {
+          ok: true,
+          captions: res.captions.map((c) => ({
+            id: c.id,
+            lan: c.lan,
+            lanName: c.lanName,
+            vttUrl: `/api/yocinema-axis/subtitle?url=${encodeURIComponent(c.url)}`,
+            delay: c.delay,
+            isDefault: c.isDefault,
+          })),
+        };
+      } catch (err) {
+        // Guide: never block playback on captions; if captions return 404 ("No playable video id found"),
+        // signal client to retry after 2–3 minutes.
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status: unknown }).status)
+            : 0;
+        if (status === 404) {
+          return { ok: true, captions: [], retryAfterMs: 150_000 };
+        }
+        return { ok: true, captions: [] };
+      }
+    },
+  );
 
 // ============================================================================
 // Sports Server Functions
@@ -847,6 +860,7 @@ export const getAxisSportsLivePlaybackFn = createServerFn({ method: "POST" })
       const axis = await import("./yocinema-axis.server");
       const match = await axis.getAxisSportsEvent(data.matchId, {
         forceRefresh: data.forceRefresh,
+        liveRefresh: true,
       });
       if (!match) {
         return { ok: false, reason: "not-found", message: "Match not found.", status: 404 };

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  AXIS_CACHE_TTLS,
   cleanAxisFeed,
   friendlyAxisErrorMessage,
+  getAxisCatalog,
   isAllowedAxisMediaUrl,
   isNigerianSubject,
   isPlayableSubject,
@@ -142,7 +144,7 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     expect(sanitizeAxisHttpUrl("data:text/html,<script>alert(1)</script>")).toBe("");
   });
 
-  it("defensively parses API errors and maps status codes cleanly", () => {
+  it("defensively parses API errors, maps status codes cleanly, and never exposes provider names", () => {
     expect(parseAxisErrorPayload({ error: "API key required", code: "KEY_REQUIRED" }, 401)).toEqual({
       message: "API key required",
       code: "KEY_REQUIRED",
@@ -150,10 +152,25 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     expect(parseAxisErrorPayload({ data: { message: "Nested error" } }, 500)).toEqual({
       message: "Nested error",
     });
-    expect(friendlyAxisErrorMessage(403, "not enabled for movies-demo access")).toContain(
-      "not yet enabled",
-    );
-    expect(friendlyAxisErrorMessage(429, "Rate limit")).toContain("Daily YoCinema API request limit");
+
+    const cases = [
+      friendlyAxisErrorMessage(401, "API key required"),
+      friendlyAxisErrorMessage(403, "not enabled for movies-demo access"),
+      friendlyAxisErrorMessage(403, "key revoked"),
+      friendlyAxisErrorMessage(410, "Link expired"),
+      friendlyAxisErrorMessage(429, "Rate limit"),
+      friendlyAxisErrorMessage(503, "Verification busy"),
+      friendlyAxisErrorMessage(502, "Bad gateway"),
+      friendlyAxisErrorMessage(500, ""),
+    ];
+    for (const msg of cases) {
+      expect(msg.toLowerCase()).not.toContain("yocinema");
+      expect(msg.toLowerCase()).not.toContain("rivestream");
+      expect(msg.toLowerCase()).not.toContain("vidsrc");
+      expect(msg.toLowerCase()).not.toContain("jeliostarr");
+    }
+    expect(friendlyAxisErrorMessage(429, "Rate limit").toLowerCase()).toContain("daily");
+    expect(friendlyAxisErrorMessage(410, "Link expired").toLowerCase()).toContain("expired");
   });
 
   it("serves Non-Translated home, Nollywood browse, filters, and Sports endpoints cleanly and clears caches", async () => {
@@ -448,5 +465,191 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       selectAdaptiveMp4Quality(qualities, { effectiveType: "4g", downlink: 12 })?.resolution,
     ).toBe(1080);
   });
+
+  it("matches every integration guide cache TTL and CSP parent media domain", async () => {
+    expect(AXIS_CACHE_TTLS.homeMs).toBe(5 * 60_000);
+    expect(AXIS_CACHE_TTLS.browseMs).toBe(5 * 60_000);
+    expect(AXIS_CACHE_TTLS.trendingMs).toBe(5 * 60_000);
+    expect(AXIS_CACHE_TTLS.catalogMs).toBe(5 * 60_000);
+    expect(AXIS_CACHE_TTLS.filtersMs).toBe(30 * 60_000);
+    expect(AXIS_CACHE_TTLS.detailsMs).toBe(30 * 60_000);
+    expect(AXIS_CACHE_TTLS.seasonsMs).toBe(60 * 60_000);
+    expect(AXIS_CACHE_TTLS.captionsMs).toBe(30 * 60_000);
+    expect(AXIS_CACHE_TTLS.streamMs).toBe(60_000);
+    expect(AXIS_CACHE_TTLS.streamStaleMs).toBe(0);
+    expect(AXIS_CACHE_TTLS.sportsLeaguesMs).toBe(60 * 60_000);
+    expect(AXIS_CACHE_TTLS.sportsLiveMs).toBe(20_000);
+    expect(AXIS_CACHE_TTLS.sportsScheduleMs).toBe(3 * 60_000);
+    expect(AXIS_CACHE_TTLS.sportsMediaMs).toBe(10 * 60_000);
+    expect(AXIS_CACHE_TTLS.sportsEventMs).toBe(45_000);
+    expect(AXIS_CACHE_TTLS.sportsLiveStreamMs).toBe(30_000);
+
+    const { AXIS_CSP_MEDIA_SOURCES } = await import("./http-security.server");
+    expect(AXIS_CSP_MEDIA_SOURCES).toContain("https://*.yocinema.dpdns.org");
+    expect(AXIS_CSP_MEDIA_SOURCES).toContain("https://*.jeliostarrdev.qzz.io");
+  });
+
+  it("supports /api/catalog and resolves mobile Axis streams, captions, and downloads cleanly", async () => {
+    const { clearAxisCaches } = await import("./yocinema-axis.server");
+    const {
+      resolveAxisMobileDownload,
+      resolveAxisMobileStream,
+      toAxisMobileEpisodeId,
+      toAxisMobileMovieSlug,
+    } = await import("./mobile-axis-catalog.server");
+
+    const origFetch = globalThis.fetch;
+    const origKey = process.env["YOCINEMA_AXIS_API_KEY"];
+    process.env["YOCINEMA_AXIS_API_KEY"] = "axis-test-key";
+
+    const calledUrls: string[] = [];
+    try {
+      clearAxisCaches();
+      globalThis.fetch = (async (url: RequestInfo | URL) => {
+        const u = String(url);
+        calledUrls.push(u);
+        if (u.includes("/api/catalog?type=animation")) {
+          return new Response(
+            JSON.stringify({
+              type: "animation",
+              page: 1,
+              count: 1,
+              results: [
+                {
+                  title: "Spirited Away",
+                  subjectId: "901",
+                  subjectType: 1,
+                  type: "movie",
+                  detailPath: "spirited-away-jp",
+                  country: "Japan",
+                  hasResource: true,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/tv/lucifer-abc?season=1&episode=3")) {
+          return new Response(
+            JSON.stringify({
+              title: "Lucifer",
+              detailPath: "lucifer-abc",
+              season: 1,
+              episode: 3,
+              qualities: [
+                {
+                  resolution: 1080,
+                  size_mb: 950,
+                  duration_sec: 2700,
+                  codec: "h264",
+                  vipLocked: false,
+                  url: "https://stream.yocinema.dpdns.org/m/lucifer-1080",
+                  downloadUrl: "https://stream.yocinema.dpdns.org/m/lucifer-1080-dl",
+                },
+                {
+                  resolution: 720,
+                  size_mb: 500,
+                  duration_sec: 2700,
+                  codec: "h264",
+                  vipLocked: false,
+                  url: "https://stream.yocinema.dpdns.org/m/lucifer-720",
+                  downloadUrl: "https://stream.yocinema.dpdns.org/m/lucifer-720-dl",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/captions/lucifer-abc?season=1&episode=3")) {
+          return new Response(
+            JSON.stringify({
+              detailPath: "lucifer-abc",
+              captions: [
+                {
+                  id: "c-fr",
+                  lan: "fr",
+                  lanName: "French",
+                  url: "https://edge.jeliostarrdev.qzz.io/m/fr.srt",
+                },
+                {
+                  id: "c-en",
+                  lan: "en",
+                  lanName: "English",
+                  url: "https://edge.jeliostarrdev.qzz.io/m/en.srt",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/movie/oppenheimer-abc")) {
+          return new Response(
+            JSON.stringify({
+              title: "Oppenheimer",
+              detailPath: "oppenheimer-abc",
+              qualities: [],
+              best_free: {
+                resolution: 720,
+                size_mb: 1200,
+                duration_sec: 10800,
+                codec: "h264",
+                vipLocked: false,
+                url: "https://stream.yocinema.dpdns.org/m/opp-720",
+                downloadUrl: "https://stream.yocinema.dpdns.org/m/opp-720-dl",
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes("/api/captions/oppenheimer-abc")) {
+          return new Response(JSON.stringify({ error: "No playable video id found" }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const cat = await getAxisCatalog({ type: "animation", page: 1, limit: 20 });
+      expect(cat.results.map((r) => r.detailPath)).toEqual(["spirited-away-jp"]);
+
+      const epId = toAxisMobileEpisodeId("lucifer-abc", 1, 3);
+      const tvStream = await resolveAxisMobileStream({ episodeId: epId, premium: true });
+      expect(tvStream.ok).toBe(true);
+      expect(tvStream.url).toBe("https://stream.yocinema.dpdns.org/m/lucifer-1080");
+      expect(tvStream.fallbackUrl).toBe("https://stream.yocinema.dpdns.org/m/lucifer-720");
+      expect(tvStream.qualities).toHaveLength(2);
+      expect(tvStream.captions).toHaveLength(2);
+      expect(tvStream.subtitleUrl).toBe("https://edge.jeliostarrdev.qzz.io/m/en.srt");
+      expect(tvStream.subtitleLabel).toBe("English");
+
+      // Stream must be requested BEFORE captions per guide
+      const tvStreamIdx = calledUrls.findIndex((u) => u.includes("/api/tv/lucifer-abc"));
+      const tvCapsIdx = calledUrls.findIndex((u) => u.includes("/api/captions/lucifer-abc"));
+      expect(tvStreamIdx).toBeGreaterThanOrEqual(0);
+      expect(tvCapsIdx).toBeGreaterThan(tvStreamIdx);
+
+      const tvDl = await resolveAxisMobileDownload({ episodeId: epId });
+      expect(tvDl.ok).toBe(true);
+      expect(tvDl.url).toBe("https://stream.yocinema.dpdns.org/m/lucifer-1080-dl");
+      expect(tvDl.filename).toBe("Lucifer_S1E3_1080P.mp4");
+
+      // Movie with 404 captions still plays cleanly (captions never block playback) and omits season/episode
+      const movieSlug = toAxisMobileMovieSlug("oppenheimer-abc");
+      const movieStream = await resolveAxisMobileStream({ movieId: movieSlug, premium: true });
+      expect(movieStream.ok).toBe(true);
+      expect(movieStream.url).toBe("https://stream.yocinema.dpdns.org/m/opp-720");
+      expect(movieStream.captions).toEqual([]);
+      const movieCapCall = calledUrls.find((u) => u.includes("/api/captions/oppenheimer-abc"));
+      expect(movieCapCall).toBeTruthy();
+      expect(movieCapCall).not.toContain("season=");
+      expect(movieCapCall).not.toContain("episode=");
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
+      else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
+    }
+  });
 });
+
 

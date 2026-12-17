@@ -131,13 +131,14 @@ export const Route = createFileRoute("/api/mobile/stream")({
             movieId: body.movieId ?? null,
             episodeId: body.episodeId ?? null,
             premium,
+            forceRefresh: Boolean(body.forceRefresh),
           });
           if (!resolved.ok || !resolved.url) {
             return mobileJson(
               {
                 ok: false,
                 reason: "stream-unavailable",
-                message: resolved.message ?? "Stream is temporarily unavailable.",
+                message: resolved.message ?? "No playable source is currently available.",
               },
               404,
               request,
@@ -148,6 +149,10 @@ export const Route = createFileRoute("/api/mobile/stream")({
               ok: true,
               url: resolved.url,
               fallbackUrl: resolved.fallbackUrl ?? null,
+              qualities: resolved.qualities ?? [],
+              captions: resolved.captions ?? [],
+              subtitleUrl: resolved.subtitleUrl ?? null,
+              subtitleLabel: resolved.subtitleLabel ?? null,
               previewRemaining,
               resumePosition: 0,
               provider: "moviestream",

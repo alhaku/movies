@@ -295,7 +295,12 @@ export const Route = createFileRoute("/api/mobile/catalog")({
           return buildCachedCatalogResponse({ plans }, request, 120, 300, 900);
         }
 
-        if (catalogue === "non_translated") {
+        const isNigeriaAxisRequest =
+          catalogue === "nigeria" ||
+          ((catalogue === "non_translated" || catalogue === "") &&
+            (categorySlug === "nigeria" || categorySlug === "nollywood"));
+
+        if (catalogue === "non_translated" || isNigeriaAxisRequest) {
           if (HIDE_ALL_PUBLIC_CATALOG) {
             return buildCachedCatalogResponse(
               {
@@ -320,8 +325,9 @@ export const Route = createFileRoute("/api/mobile/catalog")({
               120,
             );
           }
+          const axisFeedMode = isNigeriaAxisRequest ? "nigeria" : "non-translated";
           const axisPayload = await catalogCache.getOrLoad(
-            `mobile:axis:resp:v1:${assetOrigin}:${JSON.stringify([type, q, genreSlug, yearFilter, sort, page, limit])}`,
+            `mobile:axis:resp:v2:${axisFeedMode}:${assetOrigin}:${JSON.stringify([type, q, genreSlug, yearFilter, sort, page, limit])}`,
             async () => {
               const [{ loadAxisMobileCatalog }, { supabaseAdmin }] = await Promise.all([
                 import("@/lib/mobile-axis-catalog.server"),
@@ -345,9 +351,10 @@ export const Route = createFileRoute("/api/mobile/catalog")({
                 limit,
                 plans: plansRes.data ?? [],
                 request,
+                feedMode: axisFeedMode,
               });
             },
-            { ttlMs: 45_000, staleTtlMs: 240_000 },
+            { ttlMs: 5 * 60_000, staleTtlMs: 15 * 60_000 },
           );
           const maxAge = type === "search" ? 30 : 45;
           const sMaxAge = type === "search" ? 90 : 180;

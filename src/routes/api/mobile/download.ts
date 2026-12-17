@@ -45,6 +45,76 @@ export const Route = createFileRoute("/api/mobile/download")({
         const access = await verifyActiveSubscription(supabaseAdmin, authUser.userId);
         const isAdmin = access.reason === "admin";
 
+        // Non-Translated & Nigerian titles use direct self-authorizing media links (no gateway video proxying)
+        if (
+          (body.movieId && body.movieId.startsWith("axis_m_")) ||
+          (body.episodeId && body.episodeId.startsWith("axis_e_"))
+        ) {
+          if (!access.hasUnlimitedAccess) {
+            const isPromoExpired = access.reason === "promo-expired";
+            logSecurityEvent({
+              event: "video.entitlement_denied",
+              severity: "warn",
+              request,
+              userId: authUser.userId,
+              statusCode: 403,
+              reason: isPromoExpired ? "promo_expired_download" : "premium_required_download",
+            });
+            return mobileJson(
+              {
+                ok: false,
+                reason: isPromoExpired ? "promo-expired" : "premium-required",
+                error: isPromoExpired
+                  ? "Your promotional access has expired."
+                  : "Active premium subscription required for downloads",
+                message: isPromoExpired
+                  ? "Your promotional access has expired. Subscribe to continue downloading movies and episodes on Movie Stream."
+                  : "Subscribe to a Movie Stream plan to download movies and episodes for offline viewing.",
+              },
+              403,
+              request,
+            );
+          }
+
+          const { resolveAxisMobileDownload } = await import("@/lib/mobile-axis-catalog.server");
+          const resolvedAxis = await resolveAxisMobileDownload({
+            movieId: body.movieId ?? null,
+            episodeId: body.episodeId ?? null,
+            forceRefresh: Boolean(body.forceRefresh),
+          });
+          if (!resolvedAxis.ok || !resolvedAxis.url) {
+            return mobileJson(
+              {
+                ok: false,
+                reason: "not-found",
+                message: resolvedAxis.message ?? "Download is not available for this title.",
+                error: resolvedAxis.message ?? "Download is not available for this title.",
+              },
+              404,
+              request,
+            );
+          }
+
+          return mobileJson(
+            {
+              ok: true,
+              url: resolvedAxis.url,
+              resumable: true,
+              supportsRange: true,
+              filename: resolvedAxis.filename ?? "MovieStream.mp4",
+              sizeBytes: resolvedAxis.sizeBytes ?? null,
+              retryPolicy: {
+                treatNetworkIoAsPaused: true,
+                maxAutoRetries: 5,
+                initialBackoffMs: 2000,
+                androidNetworkConstraint: "CONNECTED",
+              },
+            },
+            200,
+            request,
+          );
+        }
+
         let resolvedMovieId = body.movieId ?? null;
         if (resolvedMovieId) {
           const isUuid = /^[0-9a-f-]{36}$/i.test(resolvedMovieId);

@@ -1,14 +1,18 @@
-// Server-only mapper bridging MovieStream's Non-Translated (Original-Language) catalog
+// Server-only mapper bridging MovieStream's Non-Translated & Nigerian catalogs
 // into the unified Mobile/TV API response format (`MovieDto`, `SeriesDto`, `CatalogResponse`, `StreamResponse`).
 import {
   browseAxis,
+  getAxisCaptions,
   getAxisDetails,
   getAxisFilters,
   getAxisHome,
   getAxisSeasons,
   getAxisStream,
+  getAxisTrending,
   pickPlayableQualities,
   searchAxis,
+  type AxisCaptionTrack,
+  type AxisQuality,
   type AxisSubject,
   type AxisTitleDetails,
 } from "./yocinema-axis.server";
@@ -113,10 +117,29 @@ function splitGenres(raw?: string | null): Array<{ id: string; name: string; slu
   return out;
 }
 
+function buildAxisDownloadFilename(
+  title: string,
+  type: "movie" | "tv",
+  season?: number,
+  episode?: number,
+  resolution?: number,
+): string {
+  const safe =
+    title
+      .replace(/[^a-zA-Z0-9\s._-]/g, "")
+      .trim()
+      .replace(/\s+/g, "_")
+      .slice(0, 72) || "MovieStream";
+  const epTag = type === "tv" && season && episode ? `_S${season}E${episode}` : "";
+  const resTag = resolution && resolution > 0 ? `_${resolution}P` : "";
+  return `${safe}${epTag}${resTag}.mp4`;
+}
+
 function mapAxisSubjectToMobileMovie(
   item: AxisSubject,
   request: Request,
   isFeatured = false,
+  isNigerian = false,
 ): Movie {
   const slug = toAxisMobileMovieSlug(item.detailPath);
   const genres = splitGenres(item.genre);
@@ -145,7 +168,11 @@ function mapAxisSubjectToMobileMovie(
     published: true,
     created_at: new Date().toISOString(),
     genres,
-    categories: [{ id: "cat_non_translated", name: "Original Language", slug: "non-translated" }],
+    categories: [
+      isNigerian
+        ? { id: "cat_nigeria", name: "Nigerian Cinema", slug: "nigeria" }
+        : { id: "cat_non_translated", name: "Original Language", slug: "non-translated" },
+    ],
   };
 }
 
@@ -177,11 +204,29 @@ function mapAxisSubjectToMobileSeries(
   };
 }
 
-function mapAxisDetailsToMobileMovie(details: AxisTitleDetails, request: Request): Movie {
+function mapAudioDubsForMobile(details: AxisTitleDetails, isTv: boolean) {
+  // Guide: Offer ONLY type === 0 (audio dubs) as a language switcher.
+  // Choosing a dub replaces the original detailPath for all playback & caption calls.
+  return (details.dubs ?? [])
+    .filter((d) => d.type === 0 && Boolean(d.detailPath))
+    .map((d) => ({
+      lanName: d.lanName,
+      lanCode: d.lanCode,
+      detailPath: d.detailPath,
+      slug: isTv ? toAxisMobileSeriesSlug(d.detailPath) : toAxisMobileMovieSlug(d.detailPath),
+    }));
+}
+
+function mapAxisDetailsToMobileMovie(
+  details: AxisTitleDetails,
+  request: Request,
+): Movie & { dubs?: Array<{ lanName: string; lanCode: string; detailPath: string; slug: string }> } {
   const slug = toAxisMobileMovieSlug(details.detailPath);
   const genres = splitGenres(details.genre);
   const poster = resolveMobileAssetUrl(details.cover || "", request);
   const backdrop = resolveMobileAssetUrl(details.trailer?.cover || details.cover || "", request);
+  const isNigerian = (details.country || "").trim().toLowerCase() === "nigeria";
+  const dubs = mapAudioDubsForMobile(details, false);
   return {
     id: slug,
     slug,
@@ -205,7 +250,12 @@ function mapAxisDetailsToMobileMovie(details: AxisTitleDetails, request: Request
     published: true,
     created_at: new Date().toISOString(),
     genres,
-    categories: [{ id: "cat_non_translated", name: "Original Language", slug: "non-translated" }],
+    categories: [
+      isNigerian
+        ? { id: "cat_nigeria", name: "Nigerian Cinema", slug: "nigeria" }
+        : { id: "cat_non_translated", name: "Original Language", slug: "non-translated" },
+    ],
+    ...(dubs.length > 0 ? { dubs } : {}),
   };
 }
 
@@ -259,6 +309,8 @@ export async function loadAxisMobileSeriesDetail(
       }
     }
 
+    const dubs = mapAudioDubsForMobile(details, true);
+
     return {
       id: toAxisMobileSeriesSlug(details.detailPath),
       slug: toAxisMobileSeriesSlug(details.detailPath),
@@ -276,6 +328,7 @@ export async function loadAxisMobileSeriesDetail(
       trailer_url: details.trailer?.url ? resolveMobileAssetUrl(details.trailer.url, request) : "",
       is_featured: false,
       episodes,
+      ...(dubs.length > 0 ? { dubs } : {}),
     };
   } catch {
     return null;
@@ -292,31 +345,46 @@ export async function loadAxisMobileCatalog(params: {
   limit: number;
   plans: unknown[];
   request: Request;
+  feedMode?: "non-translated" | "nigeria";
 }): Promise<Record<string, unknown>> {
   const { type, q, genreSlug, yearFilter, sort, page, limit, plans, request } = params;
+  const feedMode = params.feedMode ?? "non-translated";
+  const isNigerianFeed = feedMode === "nigeria";
 
+  // Guide: exact Axis API sort values are PascalCase: Latest, Hottest, ForYou, Rating
   const axisSort =
     sort === "rating"
-      ? "rating"
-      : sort === "popular"
-        ? "trending"
-        : sort === "newest" || sort === "latest"
-          ? "latest"
-          : undefined;
+      ? "Rating"
+      : sort === "popular" || sort === "hottest"
+        ? "Hottest"
+        : sort === "foryou"
+          ? "ForYou"
+          : sort === "newest" || sort === "latest"
+            ? "Latest"
+            : isNigerianFeed
+              ? "Latest"
+              : "Hottest";
 
   if (q) {
     const res = await searchAxis({
       q,
-      type: type === "movies" ? "movie" : type === "series" ? "tv" : undefined,
-      page,
-    }).catch(() => ({ page, count: 0, hasMore: false, results: [] as AxisSubject[] }));
+      limit: 30,
+      feedMode,
+    }).catch(() => ({ query: q, count: 0, total: 0, results: [] as AxisSubject[] }));
 
-    const movies = res.results
+    const filteredByType =
+      type === "movies"
+        ? res.results.filter((r) => r.type !== "tv")
+        : type === "series"
+          ? res.results.filter((r) => r.type === "tv")
+          : res.results;
+
+    const movies = filteredByType
       .filter((r) => r.type !== "tv")
-      .map((r) => mapAxisSubjectToMobileMovie(r, request));
-    const series = res.results
+      .map((r) => mapAxisSubjectToMobileMovie(r, request, false, isNigerianFeed));
+    const series = filteredByType
       .filter((r) => r.type === "tv")
-      .map((r) => mapAxisSubjectToMobileSeries(r, request));
+      .map((r) => mapAxisSubjectToMobileSeries(r, request, false));
 
     return {
       movies,
@@ -331,8 +399,38 @@ export async function loadAxisMobileCatalog(params: {
       totalSeries: series.length,
       page,
       limit,
-      hasMoreMovies: res.hasMore && movies.length > 0,
-      hasMoreSeries: res.hasMore && series.length > 0,
+      hasMoreMovies: false,
+      hasMoreSeries: false,
+    };
+  }
+
+  // Guide: Search landing page before the user types shows GET /api/trending?limit=30
+  if (type === "search") {
+    const trending = await getAxisTrending(30, isNigerianFeed ? "Nigeria" : null).catch(
+      () => [] as AxisSubject[],
+    );
+    const movies = trending
+      .filter((r) => r.type !== "tv")
+      .map((r) => mapAxisSubjectToMobileMovie(r, request, false, isNigerianFeed));
+    const series = trending
+      .filter((r) => r.type === "tv")
+      .map((r) => mapAxisSubjectToMobileSeries(r, request, false));
+
+    return {
+      movies,
+      series,
+      genres: [],
+      categories: [],
+      vjs: [],
+      years: [],
+      genreSections: [],
+      plans: [],
+      totalMovies: movies.length,
+      totalSeries: series.length,
+      page: 1,
+      limit: 30,
+      hasMoreMovies: false,
+      hasMoreSeries: false,
     };
   }
 
@@ -340,18 +438,21 @@ export async function loadAxisMobileCatalog(params: {
     const browseRes = await browseAxis({
       type: type === "series" ? "tv" : "movie",
       genre: genreSlug || undefined,
+      country: isNigerianFeed ? "Nigeria" : undefined,
       year: yearFilter ? String(yearFilter) : undefined,
       sort: axisSort,
       page,
+      limit: Math.min(50, limit),
+      feedMode,
     }).catch(() => ({ page, count: 0, hasMore: false, results: [] as AxisSubject[] }));
 
     const movies =
       type === "movies"
-        ? browseRes.results.map((r) => mapAxisSubjectToMobileMovie(r, request))
+        ? browseRes.results.map((r) => mapAxisSubjectToMobileMovie(r, request, false, isNigerianFeed))
         : [];
     const series =
       type === "series"
-        ? browseRes.results.map((r) => mapAxisSubjectToMobileSeries(r, request))
+        ? browseRes.results.map((r) => mapAxisSubjectToMobileSeries(r, request, false))
         : [];
 
     return {
@@ -372,22 +473,110 @@ export async function loadAxisMobileCatalog(params: {
     };
   }
 
-  // Home / Facets: combine Axis home banners + sections + filters
+  // Nigerian home feed uses GET /api/browse?country=Nigeria&sort=Latest&page=1&limit=...
+  if (isNigerianFeed) {
+    const [filtersRes, ngMoviesRes, ngSeriesRes] = await Promise.all([
+      getAxisFilters().catch(() => ({ genres: [], countries: [], years: [], sortOptions: [] })),
+      browseAxis({
+        type: "movie",
+        country: "Nigeria",
+        sort: "Latest",
+        page: 1,
+        limit: Math.min(50, Math.max(limit, 24)),
+        feedMode: "nigeria",
+      }).catch(() => ({ page: 1, count: 0, hasMore: false, results: [] as AxisSubject[] })),
+      browseAxis({
+        type: "tv",
+        country: "Nigeria",
+        sort: "Latest",
+        page: 1,
+        limit: 24,
+        feedMode: "nigeria",
+      }).catch(() => ({ page: 1, count: 0, hasMore: false, results: [] as AxisSubject[] })),
+    ]);
+
+    const movies = ngMoviesRes.results.map((r, idx) =>
+      mapAxisSubjectToMobileMovie(r, request, idx < 6, true),
+    );
+    const series = ngSeriesRes.results.map((r, idx) =>
+      mapAxisSubjectToMobileSeries(r, request, idx < 4),
+    );
+    const genres = filtersRes.genres
+      .map((name) => name.trim())
+      .filter(Boolean)
+      .map((name) => {
+        const slug = slugifyCatalogLabel(name);
+        return { id: `genre_${slug}`, name, slug, count: 0 };
+      });
+    const years = filtersRes.years
+      .map((y) => Number.parseInt(y, 10))
+      .filter((y) => Number.isFinite(y) && y >= 1900 && y <= 2100)
+      .map((year) => ({ year, movieCount: 0, seriesCount: 0, totalCount: 0 }));
+
+    return {
+      movies: movies.slice(0, limit),
+      series: series.slice(0, Math.min(limit, 24)),
+      genres,
+      categories: [
+        {
+          id: "cat_nigeria",
+          name: "Nigerian Cinema",
+          slug: "nigeria",
+          description: "Latest Nigerian movies and TV series",
+          count: movies.length,
+        },
+        {
+          id: "cat_non_translated",
+          name: "Original Language",
+          slug: "non-translated",
+          description: "Original-language international movies and series",
+          count: 0,
+        },
+      ],
+      vjs: [],
+      years,
+      genreSections:
+        movies.length > 0
+          ? [
+              {
+                id: "axis_sec_nigerian_latest",
+                name: "Latest Nigerian Releases",
+                slug: "nigerian-latest",
+                count: movies.length,
+                movies: movies.slice(0, 15),
+              },
+            ]
+          : [],
+      plans,
+      totalMovies: Math.max(movies.length, ngMoviesRes.hasMore ? movies.length + 24 : movies.length),
+      totalSeries: Math.max(series.length, ngSeriesRes.hasMore ? series.length + 24 : series.length),
+      page,
+      limit,
+      hasMoreMovies: ngMoviesRes.hasMore || movies.length > limit,
+      hasMoreSeries: ngSeriesRes.hasMore || series.length > 24,
+    };
+  }
+
+  // Non-Translated Home / Facets: combine Axis home banners + sections + filters
   const [homeRes, filtersRes, browseMoviesRes, browseSeriesRes] = await Promise.all([
     getAxisHome().catch(() => ({ bannerCount: 0, banners: [], sections: [], hasSportLive: false })),
     getAxisFilters().catch(() => ({ genres: [], countries: [], years: [], sortOptions: [] })),
-    browseAxis({ type: "movie", page: 1 }).catch(() => ({
-      page: 1,
-      count: 0,
-      hasMore: false,
-      results: [] as AxisSubject[],
-    })),
-    browseAxis({ type: "tv", page: 1 }).catch(() => ({
-      page: 1,
-      count: 0,
-      hasMore: false,
-      results: [] as AxisSubject[],
-    })),
+    browseAxis({ type: "movie", sort: "Hottest", page: 1, limit: 24, feedMode: "non-translated" }).catch(
+      () => ({
+        page: 1,
+        count: 0,
+        hasMore: false,
+        results: [] as AxisSubject[],
+      }),
+    ),
+    browseAxis({ type: "tv", sort: "Hottest", page: 1, limit: 24, feedMode: "non-translated" }).catch(
+      () => ({
+        page: 1,
+        count: 0,
+        hasMore: false,
+        results: [] as AxisSubject[],
+      }),
+    ),
   ]);
 
   const seenMovies = new Set<string>();
@@ -404,7 +593,7 @@ export async function loadAxisMobileCatalog(params: {
     } else {
       if (seenMovies.has(item.detailPath)) return;
       seenMovies.add(item.detailPath);
-      movies.push(mapAxisSubjectToMobileMovie(item, request, featured));
+      movies.push(mapAxisSubjectToMobileMovie(item, request, featured, false));
     }
   };
 
@@ -425,7 +614,7 @@ export async function loadAxisMobileCatalog(params: {
       const secMovies = sec.items
         .filter((i) => i.type !== "tv")
         .slice(0, 15)
-        .map((i) => mapAxisSubjectToMobileMovie(i, request));
+        .map((i) => mapAxisSubjectToMobileMovie(i, request, false, false));
       return {
         id: `axis_sec_${slug}`,
         name: sec.title,
@@ -461,6 +650,13 @@ export async function loadAxisMobileCatalog(params: {
         description: "Original-language international movies and series",
         count: movies.length,
       },
+      {
+        id: "cat_nigeria",
+        name: "Nigerian Cinema",
+        slug: "nigeria",
+        description: "Latest Nigerian movies and TV series",
+        count: 0,
+      },
     ],
     vjs: [],
     years,
@@ -475,11 +671,36 @@ export async function loadAxisMobileCatalog(params: {
   };
 }
 
+export type AxisMobileStreamResult = {
+  ok: boolean;
+  url?: string;
+  fallbackUrl?: string;
+  qualities?: Array<{
+    resolution: number;
+    label: string;
+    url: string;
+    downloadUrl: string | null;
+    sizeMb: number | null;
+    codec: string | null;
+  }>;
+  captions?: Array<{
+    id: string;
+    lan: string;
+    lanName: string;
+    url: string;
+    isDefault: boolean;
+  }>;
+  subtitleUrl?: string | null;
+  subtitleLabel?: string | null;
+  message?: string;
+};
+
 export async function resolveAxisMobileStream(params: {
   movieId?: string | null;
   episodeId?: string | null;
   premium: boolean;
-}): Promise<{ ok: boolean; url?: string; fallbackUrl?: string; message?: string }> {
+  forceRefresh?: boolean;
+}): Promise<AxisMobileStreamResult> {
   let detailPath: string | null = null;
   let type: "movie" | "tv" = "movie";
   let season: number | undefined;
@@ -502,22 +723,130 @@ export async function resolveAxisMobileStream(params: {
   }
 
   try {
-    const streamRes = await getAxisStream({ detailPath, type, season, episode });
+    // Guide step 1: request the stream (/api/movie or /api/tv) FIRST
+    const streamRes = await getAxisStream({
+      detailPath,
+      type,
+      season,
+      episode,
+      forceRefresh: params.forceRefresh,
+    });
     const playable = pickPlayableQualities(streamRes);
-    const primary = playable.recommended?.url ?? playable.qualities[0]?.url ?? streamRes.best_free?.url;
+    const primary = playable.best?.url ?? playable.qualities[0]?.url ?? streamRes.best_free?.url;
     const fallback = playable.qualities.find((q) => q.url !== primary)?.url;
     if (!primary) {
-      return { ok: false, message: "No playable stream is currently available for this title." };
+      return { ok: false, message: "No playable source is currently available for this title." };
     }
+
+    // Guide step 2: fetch captions AFTER stream returns — optional, never blocks playback
+    // Movies omit season & episode; TV passes the real season & episode.
+    const captionsRes = await getAxisCaptions({
+      detailPath,
+      ...(type === "tv" ? { season, episode } : {}),
+    }).catch(() => ({ captions: [] as AxisCaptionTrack[] }));
+
+    const mappedCaptions = (captionsRes.captions ?? []).map((c) => ({
+      id: c.id,
+      lan: c.lan,
+      lanName: c.lanName,
+      url: c.url,
+      isDefault: c.isDefault,
+    }));
+    const defaultCap = mappedCaptions.find((c) => c.isDefault) ?? null;
+
+    const mappedQualities = playable.qualities.map((q: AxisQuality) => ({
+      resolution: q.resolution,
+      label: q.resolution > 0 ? `${q.resolution}p` : "HD",
+      url: q.url,
+      downloadUrl: q.downloadUrl ?? q.url,
+      sizeMb: q.size_mb ?? null,
+      codec: q.codec ?? null,
+    }));
+
     return {
       ok: true,
       url: primary,
       fallbackUrl: fallback,
+      qualities: mappedQualities,
+      captions: mappedCaptions,
+      subtitleUrl: defaultCap?.url ?? null,
+      subtitleLabel: defaultCap?.lanName ?? null,
     };
   } catch {
     return {
       ok: false,
       message: "Stream is temporarily unavailable. Please try again in a moment.",
+    };
+  }
+}
+
+export async function resolveAxisMobileDownload(params: {
+  movieId?: string | null;
+  episodeId?: string | null;
+  forceRefresh?: boolean;
+}): Promise<{
+  ok: boolean;
+  url?: string;
+  filename?: string;
+  sizeBytes?: number | null;
+  message?: string;
+}> {
+  let detailPath: string | null = null;
+  let type: "movie" | "tv" = "movie";
+  let season: number | undefined;
+  let episode: number | undefined;
+
+  if (params.episodeId && isAxisMobileEpisodeId(params.episodeId)) {
+    const parsed = parseAxisMobileEpisodeId(params.episodeId);
+    if (!parsed) return { ok: false, message: "Episode not found." };
+    detailPath = parsed.detailPath;
+    type = "tv";
+    season = parsed.season;
+    episode = parsed.episode;
+  } else if (params.movieId && isAxisMobileMovieId(params.movieId)) {
+    detailPath = parseAxisMobileMovieSlug(params.movieId);
+    type = "movie";
+  }
+
+  if (!detailPath) {
+    return { ok: false, message: "Title not found." };
+  }
+
+  try {
+    const streamRes = await getAxisStream({
+      detailPath,
+      type,
+      season,
+      episode,
+      forceRefresh: params.forceRefresh,
+    });
+    const playable = pickPlayableQualities(streamRes);
+    const chosen = playable.best ?? playable.qualities[0] ?? streamRes.best_free;
+    const downloadUrl = chosen?.downloadUrl || chosen?.url;
+    if (!downloadUrl) {
+      return { ok: false, message: "Download is not available for this title." };
+    }
+    const sizeBytes =
+      chosen?.size_mb != null && Number.isFinite(chosen.size_mb) && chosen.size_mb > 0
+        ? Math.round(chosen.size_mb * 1024 * 1024)
+        : null;
+    const filename = buildAxisDownloadFilename(
+      streamRes.title || detailPath,
+      type,
+      season,
+      episode,
+      chosen?.resolution,
+    );
+    return {
+      ok: true,
+      url: downloadUrl,
+      filename,
+      sizeBytes,
+    };
+  } catch {
+    return {
+      ok: false,
+      message: "Download is temporarily unavailable. Please try again shortly.",
     };
   }
 }

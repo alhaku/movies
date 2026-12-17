@@ -423,6 +423,7 @@ export const MobileMediaTargetSchema = z
   .object({
     movieId: StrictSlugOrIdSchema.optional(),
     episodeId: StrictSlugOrIdSchema.optional(),
+    forceRefresh: z.boolean().optional(),
   })
   .strict()
   .refine((d) => Boolean(d.movieId || d.episodeId), {
@@ -472,9 +473,9 @@ export const MobileCatalogQuerySchema = z
       .regex(/^(\d{4})?$/, "Invalid year filter")
       .default(""),
     sort: z
-      .enum(["", "category", "newest", "latest", "rating", "popular", "title"])
+      .enum(["", "category", "newest", "latest", "rating", "popular", "title", "hottest", "foryou"])
       .default(""),
-    catalogue: z.enum(["", "translated", "non_translated", "all"]).default(""),
+    catalogue: z.enum(["", "translated", "non_translated", "nigeria", "all"]).default(""),
     page: z.coerce.number().int().min(1).max(5000).default(1),
     limit: z.coerce.number().int().min(1).max(120).optional(),
   })

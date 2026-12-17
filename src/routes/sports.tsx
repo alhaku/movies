@@ -245,7 +245,11 @@ function SportsHubPage() {
     queryFn: () => fetchFeed({ data: { leagueId: leagueId || undefined, days: 3 } }),
   });
 
-  const data = feedQuery.data?.ok ? feedQuery.data : null;
+  const lastGoodFeedRef = useRef<Extract<typeof feedQuery.data, { ok: true }> | null>(null);
+  if (feedQuery.data?.ok) {
+    lastGoodFeedRef.current = feedQuery.data;
+  }
+  const data = feedQuery.data?.ok ? feedQuery.data : lastGoodFeedRef.current;
   const liveMatches = data?.live ?? [];
   const fixtures = data?.fixtures ?? [];
   const replays = data?.replays ?? [];
@@ -348,34 +352,36 @@ function SportsHubPage() {
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
-                { id: "live", label: "Live Now", count: liveMatches.length, icon: Radio },
-                { id: "fixtures", label: "Fixtures", count: fixtures.length, icon: Calendar },
-                { id: "replays", label: "Replays", count: replays.length, icon: Film },
-                { id: "highlights", label: "Highlights", count: highlights.length, icon: Flame },
+                { id: "live", label: "Live Now", count: liveMatches.length, icon: Radio, show: true },
+                { id: "fixtures", label: "Fixtures", count: fixtures.length, icon: Calendar, show: true },
+                { id: "replays", label: "Replays", count: replays.length, icon: Film, show: !data || replays.length > 0 },
+                { id: "highlights", label: "Highlights", count: highlights.length, icon: Flame, show: !data || highlights.length > 0 },
               ] as const
-            ).map((t) => {
-              const Icon = t.icon;
-              const active = tab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTab(t.id)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm",
-                    active
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-surface text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Icon className="size-3.5" />
-                  {t.label}
-                  <span className="rounded bg-black/20 px-1.5 py-0.5 text-[11px] tabular-nums">
-                    {t.count}
-                  </span>
-                </button>
-              );
-            })}
+            )
+              .filter((t) => t.show)
+              .map((t) => {
+                const Icon = t.icon;
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTab(t.id)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm",
+                      active
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-surface text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="size-3.5" />
+                    {t.label}
+                    <span className="rounded bg-black/20 px-1.5 py-0.5 text-[11px] tabular-nums">
+                      {t.count}
+                    </span>
+                  </button>
+                );
+              })}
           </div>
 
           <Button

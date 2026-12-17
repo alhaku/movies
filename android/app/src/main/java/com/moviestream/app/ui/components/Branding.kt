@@ -197,6 +197,17 @@ fun MovieRoomGradientButton(
     }
 }
 
+internal fun stableCoverCacheKey(cacheId: String?, title: String, posterUrl: String): String {
+    val explicit = cacheId?.trim().orEmpty()
+    if (explicit.isNotEmpty()) return "subject:$explicit:cover"
+    val normalizedTitle = title.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_")
+    return if (normalizedTitle.isNotEmpty()) {
+        "subject:$normalizedTitle:cover"
+    } else {
+        "subject:${posterUrl.hashCode()}:cover"
+    }
+}
+
 @Composable
 fun MoviePosterCard(
     title: String,
@@ -204,6 +215,7 @@ fun MoviePosterCard(
     rating: Double = 0.0,
     badge: String? = null,
     width: Dp? = 126.dp,
+    cacheId: String? = null,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -214,9 +226,14 @@ fun MoviePosterCard(
     val (targetW, targetH) = remember(effectiveWidthDp, density, isTvMode) {
         ImageSizingPolicy.posterTargetPx(effectiveWidthDp, density, isTvMode)
     }
-    val imageRequest = remember(posterUrl, targetW, targetH, isTvMode) {
+    val stableKey = remember(cacheId, title, posterUrl, targetW, targetH) {
+        "${stableCoverCacheKey(cacheId, title, posterUrl)}:${targetW}x${targetH}"
+    }
+    val imageRequest = remember(posterUrl, stableKey, targetW, targetH, isTvMode) {
         ImageRequest.Builder(context)
             .data(posterUrl)
+            .memoryCacheKey(stableKey)
+            .diskCacheKey(stableKey)
             .size(targetW, targetH)
             .precision(Precision.INEXACT)
             .allowRgb565(isTvMode)

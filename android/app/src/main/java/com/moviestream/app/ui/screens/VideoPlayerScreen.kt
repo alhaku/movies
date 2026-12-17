@@ -105,12 +105,14 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.model.SubtitleTrackDto
 import com.moviestream.app.data.remote.ApiClient
 import com.moviestream.app.ui.components.BunnyStreamWebPlayer
 import com.moviestream.app.ui.components.ShimmerBox
@@ -209,8 +211,10 @@ fun VideoPlayerScreen(
     var triedPrimaryRemote by remember { mutableStateOf(false) }
     var triedFallbackRemote by remember { mutableStateOf(false) }
     var retryNonce by remember { mutableIntStateOf(0) }
+    var expiredAutoRefreshAttempts by remember(contentId) { mutableIntStateOf(0) }
     var subtitleUrl by remember { mutableStateOf<String?>(null) }
     var subtitleLabel by remember { mutableStateOf<String?>(null) }
+    var captionTracks by remember { mutableStateOf<List<SubtitleTrackDto>>(emptyList()) }
     var previewRemaining by remember { mutableStateOf<Int?>(null) } // null = unlimited subscriber
     var showSubscriptionModal by remember { mutableStateOf(false) }
     var subscriptionModalVariant by remember { mutableStateOf("preview-ended") }
@@ -389,10 +393,11 @@ fun VideoPlayerScreen(
             fallbackRemoteUrl = resolvedFallback
             subtitleUrl = resolvedSub
             subtitleLabel = auth.subtitleLabel
+            captionTracks = auth.captions
 
             val initial = localOffline ?: resolvedPrimary ?: resolvedFallback
             if (initial.isNullOrBlank()) {
-                streamError = "No playable video source was returned for this title."
+                streamError = "No playable source was returned for this title."
                 isLoading = false
                 return@onSuccess
             }
@@ -408,7 +413,7 @@ fun VideoPlayerScreen(
     }
 
     // Load MediaItem into ExoPlayer once streamUrl is ready
-    LaunchedEffect(streamUrl, subtitleUrl) {
+    LaunchedEffect(streamUrl, subtitleUrl, captionTracks) {
         val url = streamUrl ?: return@LaunchedEffect
         isBuffering = true
         streamError = null
@@ -418,17 +423,59 @@ fun VideoPlayerScreen(
             url.contains(".m3u8", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
             url.contains(".mpd", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
-        if (!subtitleUrl.isNullOrBlank()) {
-            val mime = if (subtitleUrl!!.endsWith(".srt", ignoreCase = true)) {
-                MimeTypes.APPLICATION_SUBRIP
-            } else {
+
+        // Guide: attach .srt captions directly via Media3 SubtitleConfiguration (no headers needed).
+        // Auto-select English (lan == "en" or lanName == "English"); otherwise start subtitles off.
+        val multiSubs = captionTracks.mapNotNull { cap ->
+            val capUrl = Validators.resolveAbsoluteUrl(cap.url, BuildConfig.API_BASE_URL)
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val isEnglish = cap.isDefault ||
+                cap.lan.equals("en", ignoreCase = true) ||
+                cap.lanName.equals("English", ignoreCase = true)
+            val mime = if (capUrl.contains(".vtt", ignoreCase = true)) {
                 MimeTypes.TEXT_VTT
+            } else {
+                MimeTypes.APPLICATION_SUBRIP
+            }
+            val langCode = cap.lan?.takeIf { it.isNotBlank() }
+                ?: cap.lanName?.takeIf { it.isNotBlank() }
+                ?: "und"
+            val labelText = cap.lanName?.takeIf { it.isNotBlank() }
+                ?: cap.lan?.takeIf { it.isNotBlank() }
+                ?: "Subtitles"
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(capUrl))
+                .setMimeType(mime)
+                .setLanguage(langCode)
+                .setLabel(labelText)
+                .setSelectionFlags(
+                    if (isEnglish) C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_AUTOSELECT else 0
+                )
+                .build()
+        }
+
+        if (multiSubs.isNotEmpty()) {
+            builder.setSubtitleConfigurations(multiSubs)
+            val hasEnglishDefault = captionTracks.any {
+                it.isDefault ||
+                    it.lan.equals("en", ignoreCase = true) ||
+                    it.lanName.equals("English", ignoreCase = true)
+            }
+            subtitlesEnabled = hasEnglishDefault
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !hasEnglishDefault)
+                .build()
+        } else if (!subtitleUrl.isNullOrBlank()) {
+            val mime = if (subtitleUrl!!.contains(".vtt", ignoreCase = true)) {
+                MimeTypes.TEXT_VTT
+            } else {
+                MimeTypes.APPLICATION_SUBRIP
             }
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
                 .setMimeType(mime)
                 .setLanguage("en")
                 .setLabel(subtitleLabel ?: "English")
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_AUTOSELECT)
                 .build()
             builder.setSubtitleConfigurations(listOf(subConfig))
         }
@@ -512,11 +559,31 @@ fun VideoPlayerScreen(
                     streamUrl = primary
                     return
                 }
-                // 2. If direct upstream URL failed, fall back seamlessly to Movie Stream's HTTPS proxy stream
+                // 2. If direct upstream URL failed, fall back seamlessly to secondary quality / proxy stream
                 val fallback = fallbackRemoteUrl
                 if (!triedFallbackRemote && !fallback.isNullOrBlank() && fallback != streamUrl) {
                     triedFallbackRemote = true
                     streamUrl = fallback
+                    return
+                }
+                // 3. Guide: If playback fails mid-stream with 403/404/410/429 (expired media link),
+                // request fresh links from the gateway and resume at the exact current position.
+                var cause: Throwable? = error.cause
+                var httpCode = -1
+                while (cause != null) {
+                    if (cause is HttpDataSource.InvalidResponseCodeException) {
+                        httpCode = cause.responseCode
+                        break
+                    }
+                    cause = cause.cause
+                }
+                if (httpCode in setOf(403, 404, 410, 429) && expiredAutoRefreshAttempts < 2) {
+                    val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+                    if (savedPos > 0L) {
+                        currentPosMs = savedPos
+                    }
+                    expiredAutoRefreshAttempts += 1
+                    retryNonce += 1
                     return
                 }
                 val detail = error.cause?.localizedMessage ?: error.localizedMessage

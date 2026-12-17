@@ -22,6 +22,8 @@ import com.moviestream.app.data.model.DevicesListResponse
 import com.moviestream.app.data.model.ReferralActionRequest
 import com.moviestream.app.data.model.ReferralDashboardResponse
 import com.moviestream.app.data.model.ReferralWithdrawResponse
+import com.moviestream.app.data.model.SportsEventResponse
+import com.moviestream.app.data.model.SportsFeedResponse
 import com.moviestream.app.data.model.ViewingAccessStatusDto
 import retrofit2.Response
 import retrofit2.http.Body
@@ -101,4 +103,20 @@ interface MovieStreamApi {
 
     @POST("api/mobile/devices")
     suspend fun deviceAction(@Body request: DeviceActionRequest): Response<DevicesListResponse>
+
+    @GET("api/mobile/sports")
+    suspend fun getSportsFeed(
+        @Query("action") action: String = "feed",
+        @Query("leagueId") leagueId: String? = null,
+        @Query("sport") sport: String? = null,
+        @Query("days") days: Int = 3
+    ): Response<SportsFeedResponse>
+
+    @GET("api/mobile/sports")
+    suspend fun getSportsEvent(
+        @Query("action") action: String = "event",
+        @Query("id") matchId: String,
+        @Query("live") live: Int? = null,
+        @Query("refresh") refresh: Int? = null
+    ): Response<SportsEventResponse>
 }

@@ -19,21 +19,23 @@ export const AXIS_ALLOWED_MEDIA_SUFFIXES = [
 ] as const;
 
 export const AXIS_CACHE_TTLS = {
-  homeMs: 10 * 60_000,
-  browseMs: 8 * 60_000,
-  trendingMs: 8 * 60_000,
+  homeMs: 5 * 60_000,
+  browseMs: 5 * 60_000,
+  trendingMs: 5 * 60_000,
+  catalogMs: 5 * 60_000,
   searchMs: 5 * 60_000,
-  filtersMs: 60 * 60_000,
+  filtersMs: 30 * 60_000,
   detailsMs: 30 * 60_000,
   seasonsMs: 60 * 60_000,
   captionsMs: 30 * 60_000,
-  streamMs: 5 * 60_000,
-  streamStaleMs: 2 * 60_000,
+  streamMs: 60_000,
+  streamStaleMs: 0,
   sportsLeaguesMs: 60 * 60_000,
   sportsLiveMs: 20_000,
   sportsScheduleMs: 3 * 60_000,
   sportsMediaMs: 10 * 60_000,
-  sportsEventMs: 30_000,
+  sportsEventMs: 45_000,
+  sportsLiveStreamMs: 30_000,
 } as const;
 
 export type AxisSubject = {
@@ -463,7 +465,7 @@ export function friendlyAxisErrorMessage(status: number, rawMessage: string): st
     return "Media link expired. Refreshing a new link…";
   }
   if (status === 429) {
-    return "Catalog service is temporarily busy. Please try again shortly.";
+    return "Daily catalog limit reached. Please try again shortly.";
   }
   if (status === 503) {
     return "Streaming service is temporarily busy. Please try again shortly.";
@@ -472,9 +474,9 @@ export function friendlyAxisErrorMessage(status: number, rawMessage: string): st
     return "This title or stream is not available.";
   }
   if (status === 502 || status === 504 || status >= 500) {
-    return "YoCinema catalog service is temporarily unreachable. Please retry in a moment.";
+    return "Catalog service is temporarily unreachable. Please retry in a moment.";
   }
-  return rawMessage || "Unable to reach YoCinema catalog.";
+  return rawMessage || "Unable to reach catalog service.";
 }
 
 const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
@@ -486,7 +488,7 @@ async function axisFetchJson<T>(
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   if (!AXIS_NON_TRANSLATED_ENABLED && !isAxisSportsPath(normalizedPath)) {
     throw new YocinemaAxisError(
-      "Non-Translated movie & TV API is disabled. Only Sports is enabled.",
+      "Non-Translated movie & TV catalog is currently disabled.",
       410,
       "API_DISCONNECTED",
     );
@@ -494,14 +496,16 @@ async function axisFetchJson<T>(
   const apiKey = getYocinemaAxisApiKey();
   if (!apiKey) {
     throw new YocinemaAxisError(
-      "YOCINEMA_API_KEY is not configured in server environment secrets.",
+      "Catalog API key is not configured in server environment secrets.",
       401,
       "KEY_REQUIRED",
     );
   }
 
-  const { retries = 2, timeoutMs = 25_000 } = options;
-  const url = `${yocinemaAxisBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
+  // Guide: retry 502/504/500 up to 2–3 times with exponential backoff (1s, 2s, 4s),
+  // respect Retry-After on 503, never retry 4xx, use ~30s read timeout.
+  const { retries = 3, timeoutMs = 30_000 } = options;
+  const url = `${yocinemaAxisBaseUrl()}${normalizedPath}`;
 
   let attempt = 0;
   while (true) {
@@ -531,14 +535,14 @@ async function axisFetchJson<T>(
       }
     } catch (err) {
       if (attempt <= retries) {
-        const backoff = Math.min(2_500, 500 * Math.pow(2, attempt - 1));
+        const backoff = Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
         await new Promise((r) => setTimeout(r, backoff));
         continue;
       }
       const msg =
-        err instanceof Error ? err.message : "Network error reaching YoCinema API";
+        err instanceof Error ? err.message : "Network error reaching catalog service";
       recordAxisError(path, 504, msg, "NETWORK_TIMEOUT");
-      throw new YocinemaAxisError(msg, 504, "NETWORK_TIMEOUT");
+      throw new YocinemaAxisError("Catalog service is temporarily unreachable. Please retry in a moment.", 504, "NETWORK_TIMEOUT");
     }
 
     if (res.ok) {
@@ -554,8 +558,8 @@ async function axisFetchJson<T>(
     if (RETRYABLE_STATUSES.has(res.status) && attempt <= retries) {
       const delayMs =
         res.status === 503 && retryAfterSec
-          ? Math.min(3_000, retryAfterSec * 1_000)
-          : Math.min(2_500, 500 * Math.pow(2, attempt - 1));
+          ? Math.min(10_000, retryAfterSec * 1_000)
+          : Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
       await new Promise((r) => setTimeout(r, delayMs));
       continue;
     }
@@ -1239,6 +1243,58 @@ export async function browseAxis(params: {
   };
 }
 
+/**
+ * Simple catalog list endpoint: GET /api/catalog?type=movie|tv|animation&page=1&limit=20
+ */
+export async function getAxisCatalog(params: {
+  type: "movie" | "tv" | "animation";
+  page?: number | undefined;
+  limit?: number | undefined;
+  feedMode?: "non-translated" | "nigeria" | "any" | undefined;
+}): Promise<AxisBrowseResponse> {
+  const page = Math.max(1, Math.floor(params.page ?? 1));
+  const limit = Math.min(50, Math.max(1, Math.floor(params.limit ?? 20)));
+  const qs = new URLSearchParams({
+    type: params.type,
+    page: String(page),
+    limit: String(limit),
+  }).toString();
+
+  const rawResult = await loadAxisCatalogWithDbCache(
+    `catalog:v1:${qs}`,
+    async () => {
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/catalog?${qs}`);
+      const normalized = extractRawList(raw)
+        .map(normalizeAxisSubject)
+        .filter((x): x is AxisSubject => Boolean(x));
+      const items = await rewriteSubjectsWithStablePosters(normalized);
+      const hasMore = items.length >= limit;
+      return {
+        page: asNumber(raw["page"], page),
+        hasMore,
+        ...(hasMore ? { nextPage: page + 1 } : {}),
+        items,
+      };
+    },
+    { ttlMs: AXIS_CACHE_TTLS.catalogMs, staleTtlMs: 30 * 60_000 },
+  );
+
+  const feedMode = params.feedMode ?? "non-translated";
+  const filtered =
+    feedMode === "any"
+      ? rawResult.items.filter(isPlayableSubject)
+      : cleanAxisFeed(rawResult.items, feedMode === "nigeria" ? "Nigeria" : null);
+
+  return {
+    type: params.type,
+    page: rawResult.page,
+    count: filtered.length,
+    hasMore: rawResult.hasMore,
+    ...(rawResult.nextPage !== undefined ? { nextPage: rawResult.nextPage } : {}),
+    results: filtered,
+  };
+}
+
 export async function searchAxis(params: {
   q: string;
   limit?: number | undefined;
@@ -1451,8 +1507,8 @@ export async function getAxisStream(params: {
           ? `/api/tv/${encodeURIComponent(cleanPath)}?season=${season}&episode=${episode}`
           : `/api/movie/${encodeURIComponent(cleanPath)}`;
       const raw = await axisFetchJson<Record<string, unknown>>(endpoint, {
-        retries: 1,
-        timeoutMs: 12_000,
+        retries: 2,
+        timeoutMs: 30_000,
       });
       const qualities = (Array.isArray(raw["qualities"]) ? raw["qualities"] : [])
         .map(normalizeQuality)
@@ -1572,8 +1628,13 @@ export async function getAxisSportsLeagues(): Promise<AxisSportsLeague[]> {
   );
 }
 
-export async function getAxisSportsLiveAll(leagueId?: string): Promise<AxisSportsMatch[]> {
-  const key = `sports:live:v1:${leagueId || "all"}`;
+export async function getAxisSportsLiveAll(
+  leagueIdOrParams?: string | { leagueId?: string | undefined; sport?: string | undefined },
+): Promise<AxisSportsMatch[]> {
+  const leagueId =
+    typeof leagueIdOrParams === "string" ? leagueIdOrParams : leagueIdOrParams?.leagueId;
+  const sport = typeof leagueIdOrParams === "string" ? undefined : leagueIdOrParams?.sport;
+  const key = `sports:live:v1:${leagueId || "all"}:${sport || "all"}`;
   return axisCatalogCache.getOrLoad(
     key,
     async () => {
@@ -1581,10 +1642,11 @@ export async function getAxisSportsLiveAll(leagueId?: string): Promise<AxisSport
       let cursor: string | null = null;
       let pages = 0;
 
-      while (pages < 5) {
+      while (pages < 10) {
         pages++;
         const qs = new URLSearchParams({ limit: "50" });
         if (leagueId) qs.set("leagueId", leagueId);
+        if (sport) qs.set("sport", sport);
         if (cursor) qs.set("cursor", cursor);
         const raw = await axisFetchJson<Record<string, unknown>>(`/api/sports/live?${qs.toString()}`);
         const batch = (Array.isArray(raw["items"]) ? raw["items"] : [])
@@ -1607,13 +1669,21 @@ export async function getAxisSportsLiveAll(leagueId?: string): Promise<AxisSport
 
 export async function getAxisSportsSchedule(params: {
   leagueId?: string | undefined;
+  sport?: string | undefined;
   date?: string | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+  cursor?: string | undefined;
   limit?: number | undefined;
 } = {}): Promise<AxisSportsMatch[]> {
   const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 60)));
   const qs = new URLSearchParams({ limit: String(limit) });
   if (params.leagueId) qs.set("leagueId", params.leagueId);
+  if (params.sport) qs.set("sport", params.sport);
   if (params.date) qs.set("date", params.date);
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
+  if (params.cursor) qs.set("cursor", params.cursor);
   const queryStr = qs.toString();
 
   return axisCatalogCache.getOrLoad(
@@ -1650,13 +1720,16 @@ export async function getAxisSportsMedia(params: {
 
 export async function getAxisSportsEvent(
   matchId: string,
-  options: { forceRefresh?: boolean | undefined } = {},
+  options: { forceRefresh?: boolean | undefined; liveRefresh?: boolean | undefined } = {},
 ): Promise<AxisSportsMatch | null> {
   const cleanId = matchId.trim();
   const key = `sports:event:v1:${cleanId}`;
   if (options.forceRefresh) {
     axisStreamCache.invalidate(key);
   }
+  const ttlMs = options.liveRefresh
+    ? AXIS_CACHE_TTLS.sportsLiveStreamMs
+    : AXIS_CACHE_TTLS.sportsEventMs;
   return axisStreamCache.getOrLoad(
     key,
     async () => {
@@ -1666,7 +1739,7 @@ export async function getAxisSportsEvent(
       );
       return normalizeSportsMatch(raw["item"] ?? raw);
     },
-    { ttlMs: AXIS_CACHE_TTLS.sportsEventMs, staleTtlMs: 0 },
+    { ttlMs, staleTtlMs: 0 },
   );
 }
 

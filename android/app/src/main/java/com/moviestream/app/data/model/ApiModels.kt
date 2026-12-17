@@ -108,7 +108,15 @@ data class MovieDto(
     @SerializedName("is_featured") val isFeatured: Boolean = false,
     @SerializedName("view_count") val viewCount: Int = 0,
     val genres: List<GenreDto> = emptyList(),
-    val categories: List<CategoryDto> = emptyList()
+    val categories: List<CategoryDto> = emptyList(),
+    val dubs: List<DubOptionDto> = emptyList()
+)
+
+data class DubOptionDto(
+    val lanName: String = "",
+    val lanCode: String = "",
+    val detailPath: String = "",
+    val slug: String = ""
 )
 
 data class EpisodeDto(
@@ -138,7 +146,8 @@ data class SeriesDto(
     @SerializedName("backdrop_url") val backdropUrl: String = "",
     @SerializedName("trailer_url") val trailerUrl: String = "",
     @SerializedName("is_featured") val isFeatured: Boolean = false,
-    val episodes: List<EpisodeDto> = emptyList()
+    val episodes: List<EpisodeDto> = emptyList(),
+    val dubs: List<DubOptionDto> = emptyList()
 )
 
 data class SubscriptionPlanDto(
@@ -278,7 +287,25 @@ data class AccountResponse(
 
 data class StreamRequest(
     val movieId: String? = null,
-    val episodeId: String? = null
+    val episodeId: String? = null,
+    val forceRefresh: Boolean? = null
+)
+
+data class StreamQualityDto(
+    val resolution: Int? = null,
+    val label: String? = null,
+    val url: String? = null,
+    val downloadUrl: String? = null,
+    val sizeMb: Double? = null,
+    val codec: String? = null
+)
+
+data class SubtitleTrackDto(
+    val id: String = "",
+    val lan: String? = null,
+    val lanName: String? = null,
+    val url: String? = null,
+    val isDefault: Boolean = false
 )
 
 data class StreamResponse(
@@ -288,6 +315,8 @@ data class StreamResponse(
     val bunnyLibraryId: String? = null,
     val bunnyVideoId: String? = null,
     val fallbackUrl: String? = null,
+    val qualities: List<StreamQualityDto> = emptyList(),
+    val captions: List<SubtitleTrackDto> = emptyList(),
     val subtitleUrl: String? = null,
     val subtitleLabel: String? = null,
     val previewRemaining: Int? = null,
@@ -295,6 +324,81 @@ data class StreamResponse(
     val provider: String? = null,
     val reason: String? = null,
     val message: String? = null
+)
+
+// -----------------------------------------------------------------------------
+// Sports Gateway DTOs (nullable/defaulted for defensive parsing)
+// -----------------------------------------------------------------------------
+
+data class SportsLeagueDto(
+    val id: String = "",
+    val name: String = "",
+    val localName: String? = null
+)
+
+data class SportsTeamDto(
+    val id: String = "",
+    val name: String = "",
+    val abbreviation: String? = null,
+    val score: Int? = null,
+    val logo: String? = null
+)
+
+data class SportsTeamsDto(
+    val home: SportsTeamDto = SportsTeamDto(),
+    val away: SportsTeamDto = SportsTeamDto()
+)
+
+data class SportsLiveStreamDto(
+    val available: Boolean = false,
+    val format: String? = null,
+    val url: String? = null,
+    val authorized: Boolean? = null
+)
+
+data class SportsClipDto(
+    val id: String = "",
+    val title: String = "",
+    val url: String? = null,
+    val cover: String? = null,
+    val durationSeconds: Int? = null,
+    val createdAt: String? = null
+)
+
+data class SportsMatchDto(
+    val id: String = "",
+    val sport: String = "football",
+    val league: String = "",
+    val leagueId: String = "",
+    val round: String? = null,
+    val season: String? = null,
+    val teams: SportsTeamsDto = SportsTeamsDto(),
+    val status: String = "scheduled",
+    val startTime: String = "",
+    val endTime: String? = null,
+    val liveStream: SportsLiveStreamDto? = null,
+    val replay: List<SportsClipDto> = emptyList(),
+    val highlights: List<SportsClipDto> = emptyList()
+)
+
+data class SportsFeedResponse(
+    val ok: Boolean = false,
+    val leagues: List<SportsLeagueDto> = emptyList(),
+    val live: List<SportsMatchDto> = emptyList(),
+    val fixtures: List<SportsMatchDto> = emptyList(),
+    val replays: List<SportsMatchDto> = emptyList(),
+    val highlights: List<SportsMatchDto> = emptyList(),
+    val pollIntervalSec: Int = 0,
+    val error: String? = null
+)
+
+data class SportsEventResponse(
+    val ok: Boolean = false,
+    val item: SportsMatchDto? = null,
+    val refreshIntervalSec: Int = 30,
+    val reason: String? = null,
+    val message: String? = null,
+    val error: String? = null
 )
 
 data class PreviewBeatRequest(

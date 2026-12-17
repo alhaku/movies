@@ -489,7 +489,13 @@ class MovieStreamRepository(
             }
 
             deduplicator.execute(streamKey) {
-                val res = api.authorizeStream(StreamRequest(movieId = movieId, episodeId = episodeId))
+                val res = api.authorizeStream(
+                    StreamRequest(
+                        movieId = movieId,
+                        episodeId = episodeId,
+                        forceRefresh = if (forceRefresh) true else null
+                    )
+                )
                 val body = res.body()
                 if (body != null) {
                     // Cache only verified unlimited stream tickets for 45s to avoid duplicate playback URL calls
